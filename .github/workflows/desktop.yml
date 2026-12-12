@@ -1,4 +1,4 @@
-# デスクトップ版（desktop/・Tauri）を Windows で本番の作り方（--release）で作り、本物の WebView2 で自己診断する。
+# デスクトップ版（desktop/・GPUI）を Windows で本番の作り方（--release）で作り、本物の窓（DirectX）で自己診断する。
 # 更新の通し（cargo xtask verify-update）を流し、通った exe・配る ZIP（release.json・.sha256 つき）・自己診断の結果を Artifacts に置く。
 # main に入ったとき（と手で動かしたとき）は、確かめ終えた配る ZIP を GitHub の Releases にも版の札（v<版>）で載せる（release）。
 name: desktop
@@ -26,7 +26,7 @@ jobs:
       DT_BUILD_COMMIT: ${{ github.sha }}
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.100.1
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: desktop
@@ -39,7 +39,7 @@ jobs:
       # exe の名前は program/app/brand.json の1か所（ここには書かない）
       - name: exe の名前
         run: '"EXE=" + (Get-Content program/app/brand.json -Raw -Encoding utf8 | ConvertFrom-Json).exe | Out-File -Append -Encoding utf8 $env:GITHUB_ENV'
-      - name: 自己診断（本物の WebView2・ポートなし）
+      - name: 自己診断（本物の窓・ポートなし）
         run: |
           Push-Location desktop
           cargo xtask fixture "$env:RUNNER_TEMP\fx"
@@ -60,7 +60,7 @@ jobs:
           if ($r.error) { Write-Host "ERROR: $($r.error)" }
           if (-not $r.ok) { exit 1 }
       # 更新の通し（desktop/xtask/src/verify.rs）: 共有から写る → 裏で取り込む → 次の起動で入れ替わる → 閉じている間に置いた版に 1 回の起動で入れ替わる → 開けない版は控えへ戻す → 配る版を戻す → 配る入口から新しい PC
-      - name: 更新の通し（本物の WebView2）
+      - name: 更新の通し（本物の窓）
         working-directory: desktop
         run: cargo xtask verify-update --exe "target\release\$env:EXE" --work "$env:RUNNER_TEMP\verify"
       # 配る ZIP と、GitHub Releases の説明（その版の更新履歴。release の職が使う）

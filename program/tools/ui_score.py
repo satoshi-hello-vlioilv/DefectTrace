@@ -2,7 +2,7 @@
 
     python program/tools/ui_score.py program/tools/proposals/比較.json
 
-採点は、案を作った者ではない別のエージェントが付ける。採点する者は自分で画面を撮り（ui-variants.mjs・ui-check.mjs）、
+採点は、案を作った者ではない別のエージェントが付ける。採点する者は自分で画面を撮り（desktop/ui/examples/shoot.rs。案ごとに作業ツリーの枝で撮る）、
 画像を直接見てから付ける（画面に出ない改良は、動かして測った数を見てから）。採点のファイル（JSON）:
 
     {"title": "…", "rule": "2026-10-17", "evaluator": "だれが・どう撮って採点したか",

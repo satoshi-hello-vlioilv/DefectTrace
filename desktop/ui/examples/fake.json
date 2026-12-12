@@ -1,0 +1,84 @@
+{
+ "info": {
+  "installed": true
+ },
+ "update": {
+  "state": "ready",
+  "current": "4.0.0",
+  "ready": "4.0.1",
+  "direction": "up",
+  "checkedAt": "2026-10-26 09:12",
+  "notes": [],
+  "failed": [],
+  "distributed": {
+   "version": "4.0.1",
+   "recommended": {
+    "note": "画像の読み込みの直し",
+    "setBy": "maint"
+   }
+  }
+ },
+ "install": {
+  "installed": true,
+  "runningFromApp": true,
+  "shortcut": {
+   "ask": true,
+   "declined": false,
+   "links": [],
+   "places": [
+    "Desktop",
+    "Programs"
+   ]
+  }
+ },
+ "release": {
+  "reachable": true,
+  "found": "\\\\server\\share\\90_Releases",
+  "folder": "\\\\server\\share\\90_Releases",
+  "appFolder": "\\\\server\\share\\90_Releases\\DefectTrace",
+  "distributed": {
+   "version": "4.0.1",
+   "setAt": "2026-10-26T08:40:00",
+   "setBy": "maint",
+   "previous": "4.0.0",
+   "recommended": {
+    "note": "画像の読み込みの直し",
+    "setBy": "maint"
+   }
+  },
+  "entry": {
+   "exists": true,
+   "path": "\\\\server\\share\\90_Releases\\DefectTrace\\DefectTrace.exe"
+  },
+  "versions": [
+   {
+    "version": "4.0.2",
+    "placedAt": "2026-10-26T09:00:00",
+    "placedBy": "maint",
+    "bytes": 6123456,
+    "zip": "DefectTrace-4.0.2-windows.zip"
+   },
+   {
+    "version": "4.0.1",
+    "placedAt": "2026-10-25T17:30:00",
+    "placedBy": "maint",
+    "bytes": 6100000,
+    "zip": "DefectTrace-4.0.1-windows.zip"
+   },
+   {
+    "version": "4.0.0",
+    "placedAt": "2026-10-24T10:00:00",
+    "placedBy": "maint",
+    "bytes": 6090000,
+    "zip": "DefectTrace-4.0.0-windows.zip"
+   }
+  ],
+  "problems": [],
+  "me": {
+   "canRelease": true,
+   "login": "maint",
+   "current": "4.0.0"
+  },
+  "checkedAt": "2026-10-26T09:12:00"
+ }
+}

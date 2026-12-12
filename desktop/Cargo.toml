@@ -1,35 +1,17 @@
 [package]
 name = "defecttrace-desktop"
-version = "4.14.0"
-description = "DefectTrace（検査計画像ビュワー）デスクトップ版"
+version = "5.0.0"
+description = "DefectTrace（検査計画像ビュワー）の中身（検査データ・画像・解析・更新と配布）"
 edition = "2021"
-rust-version = "1.90"
+rust-version = "1.100"
 publish = false
 
-# 窓に依らない処理（検査データ・画像・解析・更新と配布）。exe・試験・測る道具（examples）が使う
+# 窓に依らない処理（検査データ・画像・解析・更新と配布）。窓と画面（ui/。exe は ui が作る）・試験・測る道具（examples）が使う
 [lib]
 name = "dt_core"
 path = "src/lib.rs"
 
-# exe の名前は program/app/brand.json の exe と同じ（src/brand.rs の試験が食い違いを止める）
-[[bin]]
-name = "DefectTrace"
-path = "src/main.rs"
-
-[features]
-# 起動画面を exe に埋め込む本番の形。外すと Tauri の開発の形になる
-default = ["custom-protocol"]
-custom-protocol = ["tauri/custom-protocol"]
-
-[build-dependencies]
-tauri-build = { version = "2.7", features = [] }
-# アイコンを描く（作業用の道具 xtask のアイコンだけ。外のプログラムを起こさない）
-xtask = { path = "xtask", default-features = false }
-
 [dependencies]
-tauri = { version = "2.12", features = [] }
-tauri-plugin-single-instance = "2.5"
-tauri-plugin-opener = "2.7"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 # 検査計の XML（Shift_JIS も）を読む
@@ -46,13 +28,7 @@ zip = { version = "9", default-features = false, features = ["deflate"] }
 sha2 = "0.10"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 
-# ショートカットを作る（src/lnk.rs）・プロセスを PID で見る（src/proc.rs）。版は Tauri が使っているものに合わせる
-[target.'cfg(windows)'.dependencies]
-windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_System_Com", "Win32_UI_Shell", "Win32_Storage_FileSystem"] }
-
 [dev-dependencies]
-# 窓を使わずに画面を出す試しの入口（examples/serve.rs。画面の撮影・ブラウザでの確かめ）
-tiny_http = "0.12"
 # 試験で本物の MSZIP の CAB（塊をまたいで前の塊を辞書に使う）を作る
 cab = "0.6"
 # 試験のロットを作る（tests/golden.rs）・配る ZIP の形を窓の読み方で確かめる（tests/xtask.rs）
@@ -60,8 +36,8 @@ xtask = { path = "xtask" }
 
 # 作業用の道具（cargo xtask。xtask/）も同じ場所で作り、試験する（cargo build・test・clippy が両方を見る）
 [workspace]
-members = [".", "xtask"]
-default-members = [".", "xtask"]
+members = [".", "xtask", "ui"]
+default-members = [".", "xtask", "ui"]
 
 [profile.release]
 opt-level = 3
@@ -73,3 +49,6 @@ panic = "abort"
 # 試験・開発でも画像の処理は速く（縮小・展開は最適化しないと 10 倍以上遅い）
 [profile.dev.package."*"]
 opt-level = 3
+# 依存（GPUI など）のデバッグ情報は持たない。持つと試しの exe が 1 GB を超え、更新の通し（cargo xtask verify-update）で
+# 配る ZIP の上限（update.rs の MAX_BYTES）に掛かる。自分の箱（中身・画面・道具）のデバッグ情報は残る
+debug = false

@@ -1,0 +1,761 @@
+//! 画像一覧（中央）・画像のまとまりのタブと列の数・読み込みの帯（版 4.14 の app.js の renderGrid・fillCard・fitThumbs・renderTabs・renderLoad）。
+//!
+//! 数万枚でも画面を止めない: 一覧は行（CAB の見出し・読込中の枠・カードの段）の並びにし、見えている行だけを描く（GPUI の list）。
+//! 縮小画像は描いた行のカードの分だけを読み、覚えておく（古い物から捨てる）。行は画像の並び・絞り・列の数が変わったときだけ作り直し、
+//! 同じなら作り直さない（読み込み中の 0.4 秒ごとの知らせで一覧を揺らさない）。
+//!
+//! 選ぶ: クリック＝1 枚・Ctrl＋クリック＝足す／外す・Shift＋クリック＝範囲。選んだ 1 枚（model の cur）が画像情報・MAP・拡大の窓の画像。
+//! カードはドラッグで仕分けのグループへ運べる（選んだ物が複数なら、選んだ全部）。ダブルクリックで拡大の窓。
+
+mod band;
+mod card;
+pub mod fit;
+
+pub use band::LoadBand;
+
+use crate::model::{key_of, model, Item, ModelEvent, View};
+use crate::prefs::{pref, set_pref};
+use crate::theme::{fs, mono_font, pal, u, ui_font};
+use crate::views::{classify, pairs, views, DragImages, DragPreview, Scene};
+use crate::widgets::{empty, seg, seg_btn, tip};
+use gpui::prelude::*;
+use gpui::{
+    canvas, div, list, px, rgb, AnyElement, App, ClickEvent, Context, Entity, FontWeight, Hsla, Image, ListAlignment, ListOffset,
+    ListState, SharedString, Subscription, Task, TextRun, Window,
+};
+use serde_json::Value;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::rc::Rc;
+use std::sync::Arc;
+
+/// 覚えておく縮小画像の数（超えたら古い物から捨てる）。
+const THUMB_KEEP: usize = 3000;
+
+/// 一覧の行。
+#[derive(Clone, Debug, PartialEq)]
+enum Row {
+    /// CAB（フォルダ）の見出し: 名前・状態の字（8枚・読込中・失敗）・状態・失敗の訳
+    Head { label: String, text: String, state: CabState, why: Option<String> },
+    /// グループ順（仕分け）の群の見出し: 記号・色・名前・枚数・CAB ごとの内訳（版 4.14 の class-view.js の gsep）
+    Group { mark: SharedString, color: Hsla, name: SharedString, n: usize, cabs: String },
+    /// 読み込み中の CAB の枠
+    Wait { text: String },
+    /// カードの 1 段（画像の番号）
+    Cards(Vec<usize>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum CabState {
+    Run,
+    Done,
+    Error,
+}
+
+enum Thumb {
+    Loading(#[allow(dead_code)] Task<()>),
+    Ready(Arc<Image>),
+    Failed,
+}
+
+/// 画像一覧（中央）
+pub struct GridView {
+    list: ListState,
+    rows: Rc<Vec<Row>>,
+    /// 画像の番号 → 行（並べていない画像は無い）
+    row_of: HashMap<usize, usize>,
+    /// 並べた順の画像の番号（Shift の範囲選び）
+    order: Vec<usize>,
+    /// 行を作り直す
+    dirty: bool,
+    /// 一覧の幅（描いた後に測る）
+    width: f32,
+    /// 選んだ列の数（この PC の覚え thumbCols）
+    pub cols: usize,
+    /// 並べている列の数・入る列の数の最大（列のボタン）
+    pub k: usize,
+    pub max_cols: usize,
+    ts: f32,
+    /// カードの中身が要る幅（鍵が同じなら測り直さない）
+    need: Option<(String, f32)>,
+    thumbs: HashMap<String, Thumb>,
+    lru: VecDeque<String>,
+    /// 選んだ画像（cab/name）。1 枚だけのときは空か cur だけ
+    picked: HashSet<String>,
+    /// Shift の範囲の起点
+    anchor: Option<String>,
+    /// この一覧のクリックで選んだ画像（その知らせでは選びを崩さない）
+    expect: Option<String>,
+    watching: Vec<Subscription>,
+}
+
+impl GridView {
+    pub fn new(_window: &mut Window, cx: &mut Context<Self>) -> Self {
+        cx.subscribe(&model(cx), |me, _, e: &ModelEvent, cx| me.on_model(e, cx)).detach();
+        let cols = pref::<usize>(cx, "thumbCols").unwrap_or(fit::DEFAULT_COLS).clamp(1, fit::MAX_COLS);
+        GridView {
+            list: ListState::new(0, ListAlignment::Top, px(800.)),
+            rows: Rc::new(vec![]),
+            row_of: HashMap::new(),
+            order: vec![],
+            dirty: true,
+            width: 0.0,
+            cols,
+            k: cols,
+            max_cols: cols,
+            ts: 150.0,
+            need: None,
+            thumbs: HashMap::new(),
+            lru: VecDeque::new(),
+            picked: HashSet::new(),
+            anchor: None,
+            expect: None,
+            watching: vec![],
+        }
+    }
+
+    /// 札・並び（仕分け）・転写候補の数が変わった: 行を作り直して描き直す。仕分け・転写の係はその部を notify すればよい（一覧が見ている）。
+    pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.dirty = true;
+        self.need = None;
+        cx.notify();
+    }
+
+    /// 列の数を選ぶ（列のボタン）。
+    pub fn set_cols(&mut self, n: usize, cx: &mut Context<Self>) {
+        self.cols = n.clamp(1, fit::MAX_COLS);
+        set_pref(cx, "thumbCols", self.cols);
+        self.dirty = true;
+        cx.notify();
+    }
+
+    fn on_model(&mut self, e: &ModelEvent, cx: &mut Context<Self>) {
+        match e {
+            ModelEvent::LotOpened => {
+                for (_, t) in self.thumbs.drain() {
+                    if let Thumb::Ready(img) = t {
+                        gpui::ImageSource::from(img).remove_asset(cx);
+                    }
+                }
+                self.lru.clear();
+                self.picked.clear();
+                self.anchor = None;
+                self.need = None;
+                self.list.scroll_to(ListOffset::default());
+                self.refresh(cx);
+            }
+            ModelEvent::ItemsChanged | ModelEvent::ShownChanged | ModelEvent::LinkReady | ModelEvent::Progress => {
+                if matches!(e, ModelEvent::LinkReady) {
+                    self.need = None;
+                }
+                self.dirty = true;
+                cx.notify();
+            }
+            ModelEvent::Selected => {
+                let cur = model(cx).read(cx).current().map(Item::mkey);
+                if self.expect.take() != cur || cur.is_none() {
+                    // ← → で送った・ほかの部が選んだ: 1 枚だけを選ぶ
+                    self.picked = cur.iter().cloned().collect();
+                    self.anchor = cur;
+                }
+                self.reveal(cx);
+                cx.notify();
+            }
+            ModelEvent::ViewChanged => {
+                self.reveal(cx);
+                cx.notify();
+            }
+            _ => {}
+        }
+    }
+
+    /// 選んでいる画像の段を見せる（一覧を出しているときだけ）。
+    fn reveal(&self, cx: &App) {
+        let m = model(cx).read(cx);
+        if m.view != View::Grid {
+            return;
+        }
+        if let Some(r) = m.cur.and_then(|c| self.row_of.get(&c)) {
+            self.list.scroll_to_reveal_item(*r);
+        }
+    }
+
+    fn is_picked(&self, key: &str, cur: Option<&str>) -> bool {
+        self.picked.contains(key) || cur == Some(key)
+    }
+
+    // ------------------------------------------------------------ 行を作る
+    fn rebuild(&mut self, cx: &mut Context<Self>) {
+        self.dirty = false;
+        let m = model(cx).read(cx);
+        let mut rows = vec![];
+        let mut order = vec![];
+        let k = self.k.max(1);
+        let push_cards = |rows: &mut Vec<Row>, order: &mut Vec<usize>, its: &[usize]| {
+            for ch in its.chunks(k) {
+                rows.push(Row::Cards(ch.to_vec()));
+            }
+            order.extend_from_slice(its);
+        };
+        if let Some(ord) = classify::group_order(cx) {
+            // グループ順（仕分け）: CAB の見出しの代わりに群の見出し（記号・名前・枚数・CAB ごとの内訳）を置き、グループの順に並べる
+            // （グループに入らない画像は「未分類」として後ろ）。中身の無い群は見出しも出さない
+            let mut its: Vec<(usize, usize)> = (0..m.items.len())
+                .filter(|&i| m.shown(&m.items[i]))
+                .map(|i| (ord.get(&m.items[i].mkey()).copied().unwrap_or(usize::MAX), i))
+                .collect();
+            its.sort_unstable();
+            for chunk in its.chunk_by(|a, b| a.0 / classify::GROUP_STRIDE == b.0 / classify::GROUP_STRIDE) {
+                let members: Vec<usize> = chunk.iter().map(|x| x.1).collect();
+                if let Some((mark, color, name)) = classify::group_head(chunk[0].0 / classify::GROUP_STRIDE, cx) {
+                    let mut cabs: Vec<(String, usize)> = vec![];
+                    for &i in &members {
+                        match cabs.iter_mut().find(|c| c.0 == m.items[i].cab) {
+                            Some(c) => c.1 += 1,
+                            None => cabs.push((m.items[i].cab.clone(), 1)),
+                        }
+                    }
+                    let cabs = cabs.iter().map(|(c, n)| format!("{c}（{n}）")).collect::<Vec<_>>().join("・");
+                    rows.push(Row::Group { mark, color, name, n: members.len(), cabs });
+                }
+                push_cards(&mut rows, &mut order, &members);
+            }
+        } else {
+            let g = m.group.clone().unwrap_or_default();
+            let mut by_rank: HashMap<usize, Vec<usize>> = HashMap::new();
+            for (i, it) in m.items.iter().enumerate() {
+                by_rank.entry(it.rank).or_default().push(i);
+            }
+            let narrowed = m.narrowed();
+            let empty = vec![];
+            for (rank, c) in m.st["cabs"].as_array().unwrap_or(&empty).iter().enumerate() {
+                if c["group"].as_str() != Some(g.as_str()) {
+                    continue;
+                }
+                let its = by_rank.get(&rank).map(Vec::as_slice).unwrap_or(&[]);
+                let n = c["images"].as_array().map(Vec::len).unwrap_or_else(|| c["n"].as_u64().unwrap_or(0) as usize);
+                let shown: Vec<usize> = its.iter().copied().filter(|&i| m.shown(&m.items[i])).collect();
+                let state = match c["state"].as_str() {
+                    Some("done") => CabState::Done,
+                    Some("error") => CabState::Error,
+                    _ => CabState::Run,
+                };
+                // 当てはまる画像の無い CAB の見出しは出さない
+                if narrowed && state == CabState::Done && shown.is_empty() {
+                    continue;
+                }
+                let text = match state {
+                    CabState::Done if narrowed => format!("{} / {n}枚", shown.len()),
+                    CabState::Done => format!("{n}枚"),
+                    CabState::Error => "失敗".into(),
+                    CabState::Run => "読込中".into(),
+                };
+                let cab = c["cab"].as_str().unwrap_or("");
+                let label = match c["kind"].as_str() {
+                    Some("dir") => format!("{cab}/"),
+                    Some("loose") => "(直下の画像)".into(),
+                    _ => format!("{cab}.cab"),
+                };
+                let why = c["error"].as_str().map(str::to_string);
+                rows.push(Row::Head { label, text: text.clone(), state, why });
+                if state == CabState::Done {
+                    push_cards(&mut rows, &mut order, &shown);
+                } else {
+                    rows.push(Row::Wait { text });
+                }
+            }
+        }
+        if *self.rows == rows {
+            self.order = order;
+            return;
+        }
+        // 作り直しても、見ていた画像の所に留まる（読み込み中に前の CAB が増えても飛ばない）
+        let top = self.list.logical_scroll_top();
+        let keep = match self.rows.get(top.item_ix) {
+            Some(Row::Cards(c)) => c.first().copied(),
+            _ => None,
+        };
+        let mut row_of = HashMap::new();
+        for (r, row) in rows.iter().enumerate() {
+            if let Row::Cards(c) = row {
+                for &i in c {
+                    row_of.insert(i, r);
+                }
+            }
+        }
+        let n = rows.len();
+        self.list.reset(n);
+        let ix = keep.and_then(|i| row_of.get(&i).copied()).unwrap_or(top.item_ix.min(n.saturating_sub(1)));
+        if n > 0 && (ix > 0 || top.offset_in_item > px(0.)) {
+            self.list.scroll_to(ListOffset { item_ix: ix, offset_in_item: top.offset_in_item });
+        }
+        self.rows = Rc::new(rows);
+        self.row_of = row_of;
+        self.order = order;
+    }
+
+    // ------------------------------------------------------------ カードの中身の幅
+    /// カードの中身（項目名と値・面と転写候補の札・ファイル名）が切れずに入る幅。ロットのデータから測る。
+    fn need(&mut self, window: &mut Window, cx: &mut Context<Self>) -> f32 {
+        let m = model(cx).read(cx);
+        let pc = views(cx).pairs.read(cx).count().unwrap_or(0);
+        let key = format!("{}|{}|{}|{}|{}", m.gen, m.card.len(), m.items.len(), m.imap.len(), pc);
+        if let Some((k, w)) = &self.need {
+            if *k == key {
+                return *w;
+            }
+        }
+        let ts = window.text_system().clone();
+        let tw = |s: &str, family: SharedString, bold: bool| -> f32 {
+            if s.is_empty() {
+                return 0.0;
+            }
+            let font = gpui::Font { weight: if bold { FontWeight::BOLD } else { FontWeight::NORMAL }, ..gpui::font(family) };
+            let run = TextRun { len: s.len(), font, color: gpui::black(), background_color: None, underline: None, strikethrough: None };
+            f32::from(ts.shape_line(s.to_string().into(), px(fs::CARD), &[run], None).width)
+        };
+        let ms: Vec<&Value> = m.imap.values().collect();
+        // 項目の行: 項目名＋値（等幅）＋すき間 6px
+        let rows = m
+            .card
+            .iter()
+            .enumerate()
+            .map(|(i, c)| {
+                let vals: Vec<String> = ms.iter().map(|d| d["vals"].get(i).map(key_of).unwrap_or_default()).collect();
+                tw(c["label"].as_str().unwrap_or(""), ui_font(), false)
+                    + tw(fit::longest(vals.iter().map(String::as_str)), mono_font(), false)
+                    + 6.0
+            })
+            .fold(0.0f32, f32::max);
+        // 下の札（枠の外）: 「■ 面」＋（あれば）空白と転写候補の札（左右 4px）＋すき間 4px＋ファイル名
+        let sides: Vec<String> = m
+            .sides
+            .as_object()
+            .map(|o| o.values().map(|x| x["name"].as_str().map(str::to_string).unwrap_or_else(|| key_of(x))).collect())
+            .unwrap_or_default();
+        let side = tw(&format!("■ {}", fit::longest(sides.iter().map(String::as_str))), mono_font(), false);
+        let most = ms.iter().filter_map(|d| d["d"].as_i64()).map(|d| pairs::pair_count(d, cx)).max().unwrap_or(0);
+        let badge = if most > 0 { tw(" ", mono_font(), false) + tw(&format!("転写候補 {most}"), ui_font(), true) + 8.0 } else { 0.0 };
+        let files: Vec<String> = m.items.iter().map(|it| format!("{}/{}", it.cab, it.name)).collect();
+        let file = tw(fit::longest(files.iter().map(String::as_str)), mono_font(), false);
+        // 項目の行は枠の中（枠の内側の余白 6px×2・枠線 2px×2）、どちらもカードの余白（2px×2）の内側（選んだ印の縁はカードの外。幅を取らない）
+        let w = (fit::MIN_IMG + fit::CARD_EXTRA).max(rows + 12.0 + 4.0 + 4.0).max(side + badge + 4.0 + file + 4.0).ceil();
+        self.need = Some((key, w));
+        w
+    }
+
+    // ------------------------------------------------------------ 縮小画像
+    /// 縮小画像（無ければ読み始め、読めたら描き直す）。
+    fn thumb(&mut self, it: &Item, lot: &str, gen: u64, cx: &mut Context<Self>) -> Option<Arc<Image>> {
+        let k = format!("{gen}/{}/{}/{}", it.g, it.cab, it.name);
+        match self.thumbs.get(&k) {
+            Some(Thumb::Ready(img)) => return Some(img.clone()),
+            Some(_) => return None,
+            None => {}
+        }
+        let t = api_thumb(it, lot, cx);
+        let k2 = k.clone();
+        let task = cx.spawn(async move |this, cx| {
+            let r = t.await;
+            let _ = this.update(cx, |me, cx| {
+                if !me.thumbs.contains_key(&k2) {
+                    return; // ほかのロットを開いた
+                }
+                match r {
+                    Ok(img) => {
+                        me.thumbs.insert(k2.clone(), Thumb::Ready(img));
+                        me.lru.push_back(k2);
+                        while me.lru.len() > THUMB_KEEP {
+                            if let Some(Thumb::Ready(old)) = me.lru.pop_front().and_then(|o| me.thumbs.remove(&o)) {
+                                gpui::ImageSource::from(old).remove_asset(cx);
+                            }
+                        }
+                    }
+                    Err(_) => {
+                        me.thumbs.insert(k2, Thumb::Failed);
+                    }
+                }
+                cx.notify();
+            });
+        });
+        self.thumbs.insert(k, Thumb::Loading(task));
+        None
+    }
+
+    // ------------------------------------------------------------ 選ぶ
+    fn click(&mut self, i: usize, e: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let m = model(cx);
+        let (key, cur) = {
+            let m = m.read(cx);
+            let Some(it) = m.items.get(i) else { return };
+            (it.mkey(), m.current().map(Item::mkey))
+        };
+        let mods = e.modifiers();
+        if matches!(e, ClickEvent::Mouse(x) if x.down.click_count >= 2) {
+            self.picked = HashSet::from([key.clone()]);
+            self.expect = Some(key);
+            m.update(cx, |m, cx| m.select(i, cx));
+            views(cx).viewer.update(cx, |v, cx| v.show(cx));
+            let _ = window;
+            return;
+        }
+        let mut target = i;
+        if mods.shift {
+            let a = self.anchor.clone().or(cur.clone()).unwrap_or(key.clone());
+            let items = &m.read(cx).items;
+            let pos = |k: &str| self.order.iter().position(|&j| items[j].mkey() == k);
+            if let (Some(p), Some(q)) = (pos(&a), pos(&key)) {
+                let (lo, hi) = (p.min(q), p.max(q));
+                self.picked = self.order[lo..=hi].iter().map(|&j| items[j].mkey()).collect();
+            }
+        } else if mods.control || mods.platform {
+            if let Some(c) = &cur {
+                if self.picked.is_empty() {
+                    self.picked.insert(c.clone());
+                }
+            }
+            if self.picked.contains(&key) && self.picked.len() > 1 {
+                self.picked.remove(&key);
+                if cur.as_deref() == Some(key.as_str()) {
+                    // 外したのが選んでいた 1 枚なら、残りの最初を選ぶ
+                    let items = &m.read(cx).items;
+                    match self.order.iter().find(|&&j| self.picked.contains(&items[j].mkey())) {
+                        Some(&j) => target = j,
+                        None => return,
+                    }
+                } else {
+                    cx.notify();
+                    return;
+                }
+            } else {
+                self.picked.insert(key.clone());
+            }
+            self.anchor = Some(key.clone());
+        } else {
+            self.picked = HashSet::from([key.clone()]);
+            self.anchor = Some(key.clone());
+        }
+        let tk = m.read(cx).items.get(target).map(Item::mkey);
+        self.expect = tk;
+        m.update(cx, |m, cx| m.select(target, cx));
+        cx.notify();
+    }
+
+    /// ドラッグで運ぶ物: 選んだ中のカードなら選んだ全部（並べた順）、そうでなければその 1 枚。
+    fn drag_of(&self, it: &Item, cur: Option<&str>, items: &[Item]) -> DragImages {
+        let key = it.mkey();
+        if self.is_picked(&key, cur) && self.picked.len() > 1 {
+            let keys: Vec<String> = self.order.iter().map(|&j| items[j].mkey()).filter(|k| self.picked.contains(k)).collect();
+            let label = format!("{} 枚の画像", keys.len());
+            return DragImages { keys, label };
+        }
+        DragImages { label: key.clone(), keys: vec![key] }
+    }
+
+    // ------------------------------------------------------------ 描く
+    fn render_row(&mut self, row: &Row, cx: &mut Context<Self>) -> AnyElement {
+        let base = div().px(u(8.)).pt(u(8.));
+        match row {
+            Row::Head { label, text, state, why } => {
+                let color = match state {
+                    CabState::Run => pal::ACC,
+                    CabState::Done => pal::OK,
+                    CabState::Error => pal::NG,
+                };
+                let st = div().id(SharedString::from(format!("cabst-{label}"))).text_color(rgb(color)).child(text.clone());
+                let st = match why {
+                    Some(w) => st.tooltip(tip(w.clone())),
+                    None => st,
+                };
+                base.child(
+                    div()
+                        .flex()
+                        .gap(u(8.))
+                        .py(u(2.))
+                        .border_b_1()
+                        .border_color(rgb(pal::LINE2))
+                        .font_family(mono_font())
+                        .font_weight(FontWeight::BOLD)
+                        .text_size(u(fs::XS))
+                        .text_color(rgb(pal::SUB))
+                        .child(label.clone())
+                        .child(st),
+                )
+                .into_any_element()
+            }
+            Row::Group { mark, color, name, n, cabs } => base
+                .child(
+                    div()
+                        .flex()
+                        .gap(u(8.))
+                        .py(u(2.))
+                        .border_b_1()
+                        .border_color(rgb(pal::LINE2))
+                        .text_size(u(fs::XS))
+                        .text_color(rgb(pal::SUB))
+                        .child(
+                            div()
+                                .flex()
+                                .gap(u(4.))
+                                .font_weight(FontWeight::BOLD)
+                                .child(div().text_color(*color).child(mark.clone()))
+                                .child(div().text_color(rgb(pal::TXT)).child(name.clone())),
+                        )
+                        .child(div().text_color(rgb(pal::OK)).child(format!("{n}枚")))
+                        .child(div().font_family(mono_font()).overflow_hidden().text_ellipsis().whitespace_nowrap().child(cabs.clone())),
+                )
+                .into_any_element(),
+            Row::Wait { text } => base
+                .child(
+                    div()
+                        .w(px(self.ts + fit::CARD_EXTRA))
+                        .h(px(self.ts + 90.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .border_1()
+                        .border_dashed()
+                        .border_color(rgb(pal::LINE))
+                        .rounded(u(4.))
+                        .text_color(rgb(pal::SUB))
+                        .text_size(u(fs::XS))
+                        .child(text.clone()),
+                )
+                .into_any_element(),
+            Row::Cards(its) => {
+                let cards: Vec<AnyElement> = its.iter().map(|&i| self.render_card(i, cx)).collect();
+                base.flex().gap(u(fit::GAP)).children(cards).into_any_element()
+            }
+        }
+    }
+
+    fn render_card(&mut self, i: usize, cx: &mut Context<Self>) -> AnyElement {
+        let mh = model(cx);
+        let (it, det, lot, gen, cur, card_items, linked) = {
+            let m = mh.read(cx);
+            let Some(it) = m.items.get(i).cloned() else { return div().into_any_element() };
+            let det = m.imap.get(&it.mkey()).cloned();
+            let lot = m.lot.as_ref().map(|l| l.path.clone()).unwrap_or_default();
+            (it, det, lot, m.gen, m.current().map(Item::mkey), m.card.clone(), !m.imap.is_empty())
+        };
+        let thumb = self.thumb(&it, &lot, gen, cx);
+        let key = it.mkey();
+        let selected = if cur.as_deref() == Some(key.as_str()) {
+            card::Picked::Current
+        } else if self.picked.contains(&key) {
+            card::Picked::With
+        } else {
+            card::Picked::No
+        };
+        let d = det.as_ref().and_then(|m| m["d"].as_i64());
+        let n_pairs = d.map(|d| pairs::pair_count(d, cx)).unwrap_or(0);
+        let badge = d.filter(|_| n_pairs > 0).map(|d| {
+            card::pair_badge(SharedString::from(format!("pb-{key}")), n_pairs)
+                .on_click(move |_, w, cx| {
+                    cx.stop_propagation();
+                    pairs::show_pairs_of(d, w, cx);
+                })
+                .into_any_element()
+        });
+        let tag = classify::card_tag(&key, cx);
+        let title = det.as_ref().map(|m| format!("{} / {}", m["sname"].as_str().unwrap_or(""), m["kname"].as_str().unwrap_or("")));
+        let drag = self.drag_of(&it, cur.as_deref(), &mh.read(cx).items);
+        let data = card::CardData { item: &it, det: det.as_ref(), card: &card_items, linked, thumb, ts: self.ts, selected, tag };
+        let el = card::card(data, SharedString::from(format!("card-{i}")), badge, cx)
+            .id(("card", i))
+            .on_click(cx.listener(move |me, e: &ClickEvent, w, cx| me.click(i, e, w, cx)))
+            .on_drag(drag, |d: &DragImages, _, _, cx| cx.new(|_| DragPreview(d.label.clone().into())));
+        match title {
+            Some(t) => el.tooltip(tip(t)).into_any_element(),
+            None => el.into_any_element(),
+        }
+    }
+
+    /// 仕分け・転写候補の部を見る（作る順の都合で、描くときに 1 度だけ）。
+    fn watch(&mut self, cx: &mut Context<Self>) {
+        if !self.watching.is_empty() || !cx.has_global::<crate::views::Views>() {
+            return;
+        }
+        let v = views(cx);
+        self.watching.push(cx.observe(&v.classify, |me, _, cx| me.refresh(cx)));
+        self.watching.push(cx.observe(&v.pairs, |me, _, cx| me.refresh(cx)));
+    }
+}
+
+fn api_thumb(it: &Item, lot: &str, cx: &App) -> Task<crate::Res<Arc<Image>>> {
+    crate::api(cx).image(cx, "/thumb", it.query(lot))
+}
+
+impl Render for GridView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.watch(cx);
+        // 一覧の幅を測る（列の数と画像の大きさを決める。ロットを開く前も測り、列のボタンを版 4.14 と同じ数にする）
+        let me = cx.entity().downgrade();
+        let probe = canvas(
+            |b, _, _| b,
+            move |b, _, _, cx| {
+                // 右の送りの棒の空き（widgets::BAR_GUTTER）を除いた幅で列を決める（カードが棒の下へはみ出さない）
+                let w = f32::from(b.size.width) - crate::widgets::BAR_GUTTER;
+                let _ = me.update(cx, |g, cx| {
+                    if (w - g.width).abs() > 0.5 {
+                        g.width = w;
+                        cx.notify();
+                    }
+                });
+            },
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full();
+        let need = self.need(window, cx);
+        if self.width > 0.0 {
+            let (k, max, ts) = fit::fit(self.width, need, self.cols);
+            if k != self.k {
+                self.k = k;
+                self.dirty = true;
+            }
+            if (ts - self.ts).abs() > 0.5 {
+                self.ts = ts;
+                self.list.remeasure();
+            }
+            if max != self.max_cols {
+                self.max_cols = max;
+                // 列のボタン（ツールバー）を描き直す
+                let tb = views(cx).grid_toolbar.clone();
+                cx.defer(move |cx| tb.update(cx, |_, cx| cx.notify()));
+            }
+        }
+        let m = model(cx).read(cx);
+        let blank = if m.lot.is_none() {
+            Some("左のツリーからロットを選択")
+        } else if !m.st.is_null() && m.st["total"].as_u64() == Some(0) {
+            Some("このロットには画像がありません（img フォルダに CAB・画像フォルダ・画像ファイルなし）")
+        } else {
+            None
+        };
+        if let Some(t) = blank {
+            return div().id("grid").relative().flex().size_full().child(probe).child(empty(t)).into_any_element();
+        }
+        if self.dirty {
+            self.rebuild(cx);
+        }
+        let narrowed_empty = self.rows.is_empty() && model(cx).read(cx).narrowed();
+        let rows = self.rows.clone();
+        let this = cx.entity().downgrade();
+        div()
+            .id("grid")
+            .relative()
+            .flex()
+            .flex_col()
+            .size_full()
+            .min_h_0()
+            .child(probe)
+            .when(narrowed_empty, |d| d.child(empty("当てはまる画像がありません")))
+            .child(
+                list(self.list.clone(), move |ix, _, cx| {
+                    let (Some(this), Some(row)) = (this.upgrade(), rows.get(ix)) else { return div().into_any_element() };
+                    this.update(cx, |g, cx| g.render_row(row, cx))
+                })
+                .flex_1()
+                .size_full()
+                .pb(u(8.))
+                .pr(px(crate::widgets::BAR_GUTTER)),
+            )
+            // 送りの棒は止まっていても出す（続きがあると分かるように。木・ブロック・ロット表と同じ widgets の棒）
+            .child(crate::widgets::vbar(&self.list))
+            .into_any_element()
+    }
+}
+
+// ================================================================ 画像のまとまりのタブ・列の数
+/// 画像のまとまりのタブ・列の数
+pub struct GridToolbar {
+    watching: Option<Subscription>,
+}
+
+impl GridToolbar {
+    pub fn new(_window: &mut Window, cx: &mut Context<Self>) -> Self {
+        cx.subscribe(&model(cx), |_, _, e: &ModelEvent, cx| {
+            if matches!(e, ModelEvent::ItemsChanged | ModelEvent::LotOpened | ModelEvent::ViewChanged | ModelEvent::Progress) {
+                cx.notify();
+            }
+        })
+        .detach();
+        GridToolbar { watching: None }
+    }
+}
+
+impl Render for GridToolbar {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let grid: Entity<GridView> = views(cx).grid.clone();
+        if self.watching.is_none() {
+            self.watching = Some(cx.observe(&grid, |_, _, cx| cx.notify()));
+        }
+        let m = model(cx).read(cx);
+        let (groups, group, view) = (m.groups.clone(), m.group.clone(), m.view);
+        let g = grid.read(cx);
+        let (k, max) = (g.k, g.max_cols.max(1));
+        let tabs = (groups.len() >= 2).then(|| {
+            seg().children(groups.into_iter().enumerate().map(|(i, name)| {
+                let on = group.as_deref() == Some(name.as_str());
+                let n2 = name.clone();
+                seg_btn(SharedString::from(format!("gtab-{name}")), name, on)
+                    .when(i == 0, |d| d.border_l_0())
+                    .tooltip(tip("画像フォルダ切替"))
+                    .on_click(move |_, _, cx| model(cx).update(cx, |m, cx| m.set_group(&n2, cx)))
+            }))
+        });
+        let sizer = (view == View::Grid).then(|| {
+            let g2 = grid.clone();
+            div()
+                .id("sizerWrap")
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(u(6.))
+                .text_color(rgb(pal::SUB))
+                .text_size(u(fs::SM))
+                .whitespace_nowrap()
+                .tooltip(tip(format!(
+                    "一覧の幅に合わせて、この列の数で並べる（今の幅とカードの項目では最大 {max} 列。項目を減らすか窓を広げると増える）"
+                )))
+                .child("列")
+                .child(seg().children((1..=max).map(move |n| {
+                    let g3 = g2.clone();
+                    seg_btn(("cols", n), n.to_string(), n == k)
+                        .min_w(u(30.))
+                        .px(u(8.))
+                        .justify_center()
+                        .when(n == 1, |d| d.border_l_0())
+                        .on_click(move |_, _, cx| g3.update(cx, |g, cx| g.set_cols(n, cx)))
+                })))
+        });
+        div().flex().flex_none().items_center().gap(u(10.)).children(tabs).children(sizer)
+    }
+}
+
+// ================================================================ 撮影の場面
+/// 2 枚目から 4 枚目を Ctrl・Shift で選んだ状態（選んだ全部がドラッグで運ばれる）。
+fn select_many(_: &mut Window, cx: &mut App) {
+    let g = views(cx).grid.clone();
+    let keys: Vec<String> = model(cx).read(cx).items.iter().skip(1).take(3).map(Item::mkey).collect();
+    if keys.is_empty() {
+        return;
+    }
+    g.update(cx, |g, cx| {
+        g.picked = keys.iter().cloned().collect();
+        g.anchor = keys.first().cloned();
+        g.expect = keys.last().cloned();
+        cx.notify();
+    });
+    model(cx).update(cx, |m, cx| m.select(3, cx));
+}
+
+fn three_cols(_: &mut Window, cx: &mut App) {
+    views(cx).grid.update(cx, |g, cx| g.set_cols(3, cx));
+}
+
+/// 撮影の場面（examples/shoot.rs が撮る）。
+pub fn scenes() -> Vec<Scene> {
+    vec![Scene { name: "grid-select", run: select_many, settle_ms: 600 }, Scene { name: "grid-cols3", run: three_cols, settle_ms: 800 }]
+}

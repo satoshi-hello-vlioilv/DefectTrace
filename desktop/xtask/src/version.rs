@@ -7,7 +7,7 @@
 //! ```
 //!
 //! 配る物: program/app（画面・名前・版）と program/config/*.json。説明（.md）は含めない。version.json 自身も含めない
-//! （release を書くと要約が変わるため）。窓（desktop/）は版を Cargo.toml・tauri.conf.json にも持ち、試験（tests/repo.rs）が同じかを見る。
+//! （release を書くと要約が変わるため）。窓（desktop/）は版を Cargo.toml・ui/Cargo.toml にも持ち、試験（tests/repo.rs）が同じかを見る。
 
 use serde::Deserialize;
 use sha2::{Digest, Sha256};

@@ -1,5 +1,5 @@
-//! 画面の問い合わせに答える（版 3.8 の Flask の答えと同じ形。画面の JS は fetch("/api/…") のまま）。
-//! 窓（main.rs）は Tauri の自前の仕組み（dt://）で、試しの入口（examples/serve.rs）は HTTP で、ここへ渡す。
+//! 画面の問い合わせに答える（版 3.8 の Flask の答えと同じ形）。
+//! 画面（ui/。GPUI）は HTTP ではなく関数で直接呼ぶ（ui/src/api.rs の Backend。窓は ui/src/exe/native.rs、撮影の道具は ui/examples/shoot.rs）。
 
 use crate::analysis::{self, PitchCond};
 use crate::cache::Lru;
@@ -13,7 +13,7 @@ use crate::xml;
 use regex::Regex;
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -1159,23 +1159,6 @@ impl App {
         }
     }
 
-    /// 画面の問い合わせ（API → 画面の HTML → /static/ の部品）。無ければ 404。
-    pub fn handle_all(&self, method: &str, path: &str, query: &str, body: &[u8], static_dir: &Path, version: &str) -> Reply {
-        self.handle(method, path, query, body)
-            .or_else(|| match (method, path) {
-                ("GET", "/") | ("GET", "/index.html") => self.index_html(static_dir, version),
-                ("GET" | "HEAD", p) => p.strip_prefix("/static/").map(|rest| static_file(static_dir, rest, query)),
-                _ => None,
-            })
-            .unwrap_or_else(|| Reply::error(404, "ありません。"))
-    }
-
-    /// 画面の HTML（JS・CSS の URL に版を付ける。版が変われば読み直す）。
-    pub fn index_html(&self, static_dir: &Path, version: &str) -> Option<Reply> {
-        let html = std::fs::read_to_string(static_dir.join("index.html")).ok()?;
-        Some(Reply::bytes("text/html; charset=utf-8", html.replace("{{v}}", version).into_bytes(), "no-cache"))
-    }
-
     /// 縮小画像・展開した画像の置き場の片付け（古いロットから）。
     pub fn prune(&self) {
         self.images.prune();
@@ -1183,38 +1166,6 @@ impl App {
 
     pub fn glob(&self, lot: &Path, pat: &str) -> Vec<PathBuf> {
         glob(lot, pat)
-    }
-}
-
-/// /static/ の下のファイル。static フォルダの外へは出ない（.. や絶対パスは断る）。
-pub fn static_file(root: &Path, rest: &str, query: &str) -> Reply {
-    let decoded = unquote(rest);
-    let rel = Path::new(&decoded);
-    if decoded.contains('\\') || rel.components().any(|c| !matches!(c, Component::Normal(_))) {
-        return Reply::error(404, "ありません。");
-    }
-    match std::fs::read(root.join(rel)) {
-        Ok(body) => {
-            // 版の付いた URL（?v=版）は、版が変われば URL も変わるので長く使い回す
-            let cache = if query.split('&').any(|kv| kv.starts_with("v=")) { "public, max-age=31536000, immutable" } else { "no-cache" };
-            Reply::bytes(mime(&decoded), body, cache)
-        }
-        Err(_) => Reply::error(404, "ありません。"),
-    }
-}
-
-pub fn mime(path: &str) -> &'static str {
-    match path.rsplit('.').next().unwrap_or("").to_ascii_lowercase().as_str() {
-        "js" | "mjs" => "text/javascript; charset=utf-8",
-        "css" => "text/css; charset=utf-8",
-        "html" | "htm" => "text/html; charset=utf-8",
-        "json" => "application/json",
-        "svg" => "image/svg+xml",
-        "png" => "image/png",
-        "jpg" | "jpeg" => "image/jpeg",
-        "ico" => "image/x-icon",
-        "woff2" => "font/woff2",
-        _ => "application/octet-stream",
     }
 }
 
@@ -1239,19 +1190,5 @@ mod tests {
         assert_eq!(unquote("%zz"), "%zz");
         assert_eq!(pyfloat(" 5 "), Some(5.0));
         assert!(pyfloat("x").is_none());
-    }
-
-    #[test]
-    fn static_files_stay_inside() {
-        let dir = std::env::temp_dir().join(format!("dt-static-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("app.js"), "x=1").unwrap();
-        let r = static_file(&dir, "app.js", "v=4.0.0");
-        assert_eq!((r.status, r.body.as_slice()), (200, b"x=1".as_slice()));
-        assert!(r.headers.iter().any(|(k, v)| k == "Cache-Control" && v.contains("immutable")), "版付きは使い回す");
-        for bad in ["../secret", "%2e%2e/x", "/etc/passwd", "a\\..\\b", "none.js"] {
-            assert_eq!(static_file(&dir, bad, "").status, 404, "{bad}");
-        }
-        std::fs::remove_dir_all(&dir).ok();
     }
 }

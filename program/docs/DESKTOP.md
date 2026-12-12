@@ -1,15 +1,25 @@
-# デスクトップ版の作り（版 4.0.0）
+# デスクトップ版の作り（版 4.0.0・画面は版 5.0.0 から GPUI）
 
 版 3.8 までは Python の Flask がポート 5050 で画面と API を出し、ブラウザで開いていた（run.bat が Python と部品を探し、
-無ければ社内のプロキシを通して pip で入れていた）。版 4.0.0 からは、exe（Rust・Tauri）がすべてを受け持つ。
+無ければ社内のプロキシを通して pip で入れていた）。版 4.0.0 からは、exe（Rust）がすべてを受け持つ。
+版 4.14.0 までは画面を WebView2（Tauri。`program/app/static` の HTML・JS・CSS）で描いていた。版 5.0.0 から画面も Rust（GPUI。GPU で描く）になり、
+WebView も要らない。
 
 | 受け持ち | 中身 |
 |---|---|
-| 画面（WebView2） | `program/app/static` の HTML・JS・CSS（版 3.8 と同じ画面。問い合わせは `fetch("/api/…")` のまま） |
-| 窓（`desktop/src/main.rs`） | 起動・1 つだけ起動・画面の問い合わせを自前の仕組み（`dt://`。Windows は `http://dt.localhost/`）で受ける・更新と配布・ショートカット |
+| 画面（`desktop/ui/src`。GPUI） | 問い合わせ（`api.rs`）・開いているロットの状態（`model.rs`）・枠組み（`shell.rs`）・各部（`views/`。1 ファイル 1 機能）・色と部品（`theme.rs`・`widgets.rs`）・この PC の覚え（`prefs.rs`。`%LOCALAPPDATA%\DefectTrace\ui-prefs.json`。無いときは、版 4.x の WebView2 が覚えていた localStorage〈`%LOCALAPPDATA%\local.defecttrace.desktop\EBWebView`〉を 1 回だけ引き継ぐ。読み手は `desktop/src/webstore.rs`） |
+| 窓（`desktop/ui/src/exe/`） | 起動と起動画面・1 つだけ起動（`single.rs`）・画面の問い合わせを関数で受ける（`native.rs`）・更新と配布（`updater.rs`）・ショートカット・自己診断（`selftest.rs`） |
 | 中身（`desktop/src/lib.rs` の下） | `.dat`（`dat.rs`）・XML（`xml.rs`）・ロット（`lot.rs`）・画像（`images.rs`・`cab.rs`・`thumb.rs`）・転写とピッチ（`analysis.rs`）・表示項目（`pins.rs`）・問い合わせ（`app.rs`） |
 
+画面は問い合わせ（`/api/…`・`/thumb`・`/img`）を HTTP ではなく関数で直接呼ぶ（答えの形は版 3.8 から同じ JSON。正解データの突き合わせがそのまま効く）。
 ポートを開かないので、プロキシ・ポートの取り合い・古いサーバーの残りが無い。
+
+`program/app/static/index.html` は画面の部品ではなく配る形の目印（版 4.x の窓がこのファイルで配る形を見分けて取り込むので、消さない）。
+中に画面の印 `dt-screen` があり、版 5 の窓はそれを確かめてから画面を開く（無い版は開かず、入れ替えた直後なら前の版へ戻す）。
+
+画面の撮影: `cd desktop && cargo run -p defecttrace-ui --example shoot -- <出力> [--scenes 場面,…] [--sizes 1728x1152,…]`
+（窓を出さずに描いて PNG。試験のロットを開いた状態から、各部の `scenes()` が作る状態を撮る。窓だけが答えること〈更新・配布・ショートカット〉は
+`desktop/ui/examples/fake.json` の作り物の答え）。
 
 ## 版 3.8 と同じ答えか
 

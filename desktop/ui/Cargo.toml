@@ -1,0 +1,53 @@
+[package]
+name = "defecttrace-ui"
+version = "5.0.0"
+description = "DefectTrace（検査計画像ビュワー）の画面（GPUI）"
+edition = "2021"
+rust-version = "1.100"
+publish = false
+
+# 画面（GPUI）。窓（exe）・撮影の道具（examples/shoot.rs）・自己診断が同じ物を使う。中身（検査データ・画像・解析）は dt_core
+[lib]
+name = "dt_ui"
+path = "src/lib.rs"
+
+# exe の名前は program/app/brand.json の exe と同じ（dt_core::brand の試験が食い違いを止める）
+[[bin]]
+name = "DefectTrace"
+path = "src/exe/main.rs"
+
+[build-dependencies]
+# アイコンを描く（作業用の道具 xtask のアイコンだけ）・Windows の exe にアイコンと版の情報を埋め込む
+xtask = { path = "../xtask", default-features = false }
+embed-resource = "3.0"
+serde_json = "1"
+
+[dependencies]
+dt_core = { package = "defecttrace-desktop", path = "..", default-features = false }
+# GPUI（Zed の GPU 描画の画面の仕組み。crates.io の写し gpui-pre）と、その上の部品集（入力欄〈日本語の IME〉・選ぶ欄・つまみ など）
+gpui = { package = "gpui-pre", version = "=0.3.16" }
+# 部品の絵（入力欄の消す ×・知らせの印 など。gpui-component が使う Lucide の 101 個。gpui-component と同じ版で、新しい箱は増えない）
+gpui-kit-assets = { version = "=0.13.0", default-features = false, features = ["gpui-pre"] }
+gpui-component = "=0.13.0"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+# 窓を開く（この OS の描き手と字の仕組み）
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.16", default-features = false, features = ["font-kit", "wayland", "x11"] }
+
+# 拡大画面の絵を最近傍で引き伸ばす（GPUI の絵の器 image::Frame。GPUI が使っている物と同じ版。新しい箱は増えない）
+image = { version = "0.25", default-features = false }
+
+# ロット表の式（extract・match など。中身 dt_core が使っている物と同じ版。新しい箱は増えない）
+regex = "1"
+
+# ショートカットを作る（src/exe/lnk.rs）・プロセスを PID で見る（src/exe/proc.rs）・1 つだけ起動（src/exe/single.rs）
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_System_Com", "Win32_UI_Shell", "Win32_Storage_FileSystem"] }
+
+[dev-dependencies]
+# 撮影の道具（examples/shoot.rs）: 窓を出さずに描いて PNG にする（wgpu の描き手・試しの仕組み）
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.16", default-features = false, features = ["font-kit", "wayland", "x11", "test-support"] }
+gpui_wgpu = { package = "gpui-pre-wgpu", version = "=0.3.16" }
+image = { version = "0.25", default-features = false, features = ["png"] }
+xtask = { path = "../xtask" }
