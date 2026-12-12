@@ -19,6 +19,8 @@ pub mod col {
     pub const HOVER: u32 = 0xb9c8dc;
     /// 縮小画像の地
     pub const IMG_BG: u32 = 0x222222;
+    /// 選んだ（Ctrl・Shift で一緒に選んだ）が、画像情報に出ていないカードの縁（点線）
+    pub const PICKED: u32 = 0x7fa3d6;
     /// 転写候補の札
     pub const PAIR_INK: u32 = 0xa14a00;
     pub const PAIR_BG: u32 = 0xfde7d4;
@@ -36,8 +38,18 @@ pub struct CardData<'a> {
     pub thumb: Option<Arc<Image>>,
     /// 画像の幅（px）
     pub ts: f32,
-    pub selected: bool,
+    pub selected: Picked,
     pub tag: Option<AnyElement>,
+}
+
+/// カードの選び（版 4.14 の .th.sel: カードの外の 3px の縁〈枠の幅を取らない〉）。
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Picked {
+    No,
+    /// 一緒に選んだ（ドラッグで一緒に運ぶ）: 淡い青の点線
+    With,
+    /// いま画像情報に出ている 1 枚: 青の実線
+    Current,
 }
 
 /// 字の枠（fieldset と legend）: 線の上に見出しを重ねる。
@@ -70,7 +82,7 @@ fn cell_text(c: &Value, det: &Value, i: usize, cx: &App) -> String {
 }
 
 /// カードの中身（枠の外の大きさ・選んだ印・ドラッグ・押す は一覧が足す）。
-pub fn card(d: CardData, on_pairs: Option<AnyElement>, cx: &App) -> Div {
+pub fn card(d: CardData, group: SharedString, on_pairs: Option<AnyElement>, cx: &App) -> Div {
     let it = d.item;
     let side = d.det.and_then(|m| m["scolor"].as_str()).and_then(css_color).unwrap_or(rgb(col::NO_SIDE).into());
     let head: SharedString = match d.det.filter(|m| !m["no"].is_null()) {
@@ -99,7 +111,7 @@ pub fn card(d: CardData, on_pairs: Option<AnyElement>, cx: &App) -> Div {
                     .flex()
                     .justify_between()
                     .gap(u(6.))
-                    .text_size(u(fs::XS))
+                    .text_size(u(fs::CARD))
                     .line_height(u(15.))
                     .child(
                         div()
@@ -131,28 +143,38 @@ pub fn card(d: CardData, on_pairs: Option<AnyElement>, cx: &App) -> Div {
         .flex()
         .justify_between()
         .gap(u(4.))
-        .text_size(u(fs::XS))
+        .text_size(u(fs::CARD))
         .line_height(u(16.))
         .font_family(mono_font())
         .text_color(rgb(pal::SUB))
         .child(face.unwrap_or_else(div))
         .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(format!("{}/{}", it.cab, it.name)));
     div()
+        .group(group.clone())
         .relative()
         .flex()
         .flex_col()
         .w(px(d.ts + super::fit::CARD_EXTRA))
         .flex_none()
         .p(u(2.))
-        .rounded(u(4.))
+        .rounded(u(3.))
         .bg(rgb(pal::CARD))
-        .border_3()
-        .border_color(if d.selected { rgb(pal::ACC).into() } else { gpui::transparent_black() })
         .cursor_pointer()
         .child(fieldset(side, head, picture))
         .child(meta)
         .child(foot)
         .children(d.tag.map(|t| div().absolute().top(u(4.)).right(u(8.)).child(t)))
+        .child(ring(d.selected, group))
+}
+
+/// カードの外の縁（outline: 3px・カードから 1px 離す。指を乗せると淡い青）。group はカードの group の名前。
+fn ring(p: Picked, group: SharedString) -> Div {
+    let d = div().absolute().top(px(-4.)).left(px(-4.)).right(px(-4.)).bottom(px(-4.)).rounded(u(5.)).border_3();
+    match p {
+        Picked::Current => d.border_color(rgb(pal::ACC)),
+        Picked::With => d.border_dashed().border_color(rgb(col::PICKED)),
+        Picked::No => d.border_color(gpui::transparent_black()).group_hover(group, |s| s.border_color(rgb(col::HOVER))),
+    }
 }
 
 /// 転写候補の札（押すと転写候補の見方で、この欠陥の候補を選ぶ）。

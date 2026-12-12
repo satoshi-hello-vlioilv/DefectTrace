@@ -9,6 +9,8 @@ const W_PC: f32 = 170.;
 const W_LOGIN: f32 = 130.;
 const W_LAST: f32 = 120.;
 const W_COUNT: f32 = 150.;
+/// 更新を促す相手の版の欄
+const W_VER: f32 = 130.;
 /// 操作の 3 つ（更新を促す・履歴・記録を消す）は、出さない物も場所を取って同じ位置に並べる
 const W_NUDGE: f32 = 96.;
 const W_HIST: f32 = 72.;
@@ -270,7 +272,8 @@ impl SettingsWindow {
                         (Some(120.), false, div().child(s(&r["pc"])).into_any_element()),
                         (Some(90.), false, div().child(s(&r["login"])).into_any_element()),
                         (
-                            None,
+                            // 版と「お願い済み 00:00」の札が切れずに入る幅
+                            Some(W_VER),
                             false,
                             div()
                                 .flex()
@@ -284,8 +287,11 @@ impl SettingsWindow {
                         (
                             None,
                             false,
+                            // 狭ければ「・3 分前」を次の段へ送る（隣の「更新を促す」に重ねない）
                             div()
                                 .flex()
+                                .flex_wrap()
+                                .min_w_0()
                                 .child(state(active))
                                 .child(format!("・{}", if active { "いま".into() } else { ago(r["agoSec"].as_i64()) }))
                                 .into_any_element(),

@@ -509,12 +509,15 @@ impl Render for LotInfo {
 pub fn scenes() -> Vec<Scene> {
     vec![Scene {
         name: "info",
-        // ロット情報を広く見る（画像情報・MAP をたたむ）
+        // ロット情報を広く見る（画像情報・MAP をたたみ、ロット情報を開く。低い窓〈900 未満〉では標準でたたんでいるので開き直す）
         run: |_, cx| {
             let ls = crate::views::layout::layout_state(cx);
             ls.update(cx, |s, cx| {
-                s.toggle_fold("img", cx);
-                s.toggle_fold("map", cx);
+                for (id, fold) in [("img", true), ("map", true), ("lot", false)] {
+                    if s.layout.folded(id) != fold {
+                        s.toggle_fold(id, cx);
+                    }
+                }
             });
             let _ = views(cx);
         },

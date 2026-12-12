@@ -64,6 +64,8 @@ pub mod fs {
     pub const MD: f32 = 13.0;
     pub const LG: f32 = 15.0;
     pub const XL: f32 = 18.0;
+    /// 画像のカードの項目の行・下の札（版 4.14 は 11px と 10px。読める下限の 11px にそろえ、列の数の計算〈grid の need〉も同じ大きさで測る）
+    pub const CARD: f32 = 11.0;
 }
 
 /// 角の丸み・線。

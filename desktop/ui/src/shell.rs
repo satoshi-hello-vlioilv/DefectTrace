@@ -244,6 +244,10 @@ impl MainView {
                 slot.style().flex_grow = Some(w / open_sum);
                 slot.style().flex_shrink = Some(1.0);
                 slot.style().flex_basis = Some(px(0.).into());
+                // ロットの木は、置き場を開いても木の行が隠れない高さより低くしない（版 4.14 の .blk[data-blk=tree] の最小の高さ）
+                if id == "tree" {
+                    slot = slot.min_h(px(v.tree.read(cx).min_height()));
+                }
             }
             children.push(slot.child(view).into_any_element());
         }

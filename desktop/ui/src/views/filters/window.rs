@@ -5,20 +5,20 @@
 //! 窓の大きさは「中・大・全画面」か右下の角で変え、この PC に残す。
 
 use super::text::{fmt_axis, js_num, key_of, op_text, parse_list, parse_num, Cond, Edit, EXAMPLES, OPS, SCOPES};
-use super::{col, dismiss, fbtn, fctx, filters, float_below, scope_badge, Filters};
+use super::{col, fbtn, fctx, filters, scope_badge, Filters};
 use crate::api::{api, q};
 use crate::model::model;
 use crate::prefs::{pref, set_pref};
 use crate::theme::{fs, mono_font, pal, u};
-use crate::widgets::{btn_primary, close_x, seg, seg_btn, tip};
+use crate::widgets::{
+    btn_primary, check_label, checkbox, close_x, dismiss, float_below, radio, seg, seg_btn, select_box, select_list, select_opt, tip,
+};
 use gpui::prelude::*;
 use gpui::{
     div, img, px, relative, rgb, rgba, AnyElement, App, Context, Div, Entity, FontWeight, Image, MouseButton, MouseDownEvent,
     MouseMoveEvent, ObjectFit, Pixels, Point, SharedString, Subscription, Task, Window,
 };
-use gpui_component::checkbox::Checkbox;
 use gpui_component::input::{Input, InputEvent, InputState};
-use gpui_component::radio::Radio;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -606,10 +606,7 @@ impl FilterWindow {
             .py(px(2.))
             .text_size(u(fs::MD))
             .tooltip(tip(txt.clone()))
-            .child(Checkbox::new(id("f-on")).checked(on).on_click({
-                let (fe, k) = (fe.clone(), k.clone());
-                move |v: &bool, _, cx: &mut App| fe.update(cx, |f, cx| f.toggle(&k, *v, cx))
-            }))
+            .child(checkbox(id("f-on"), Some(on)).on_click(toggle(!on, fe.clone(), k.clone())))
             .child(
                 div()
                     .id(id("f-nm"))
@@ -739,66 +736,27 @@ impl FilterWindow {
             })
     }
 
-    /// 選ぶ欄（押すと下に並びが開く）。
+    /// 選ぶ欄（押すと下に並びが開く。共通の選ぶ欄の形。外を押すと閉じる幕は窓が敷く）。
     fn select(&self, id: String, label: String, w: f32, menu: Menu, opts: Vec<(String, String)>, cx: &mut Context<Self>) -> AnyElement {
         let open = self.menu == Some(menu);
-        let cur = label.clone();
-        let list = div()
-            .id(SharedString::from(format!("{id}-list")))
-            .occlude()
-            .mt(px(2.))
-            .min_w(px(w))
-            .max_h(u(320.))
-            .overflow_y_scroll()
-            .flex()
-            .flex_col()
-            .py(u(4.))
-            .bg(rgb(pal::PANE))
-            .border_1()
-            .border_color(rgb(pal::LINE))
-            .rounded(u(4.))
-            .shadow_lg()
-            .children(opts.into_iter().enumerate().map(|(i, (v, t))| {
-                let on = t == cur;
-                div()
-                    .id(SharedString::from(format!("{id}-o{i}")))
-                    .px(u(10.))
-                    .py(u(4.))
+        let opts: Vec<_> = opts
+            .into_iter()
+            .enumerate()
+            .map(|(i, (v, t))| {
+                let on = t == label;
+                select_opt(SharedString::from(format!("{id}-o{i}")), t, on)
                     .text_size(u(14.))
-                    .whitespace_nowrap()
-                    .cursor_pointer()
-                    .when(on, |d| d.bg(rgb(pal::ACCBG)).text_color(rgb(pal::ACC)))
-                    .hover(|s| s.bg(rgb(pal::ACCBG)))
                     .on_click(cx.listener(move |me, _, w, cx| me.pick_menu(menu, &v, w, cx)))
-                    .child(t)
-            }));
-        div()
-            .relative()
-            .flex_none()
-            .child(
-                div()
-                    .id(SharedString::from(id.clone()))
-                    .flex()
-                    .items_center()
-                    .gap(u(6.))
-                    .w(px(w))
-                    .h(u(30.))
-                    .px(u(8.))
-                    .border_1()
-                    .border_color(if open { rgb(pal::ACC) } else { rgb(pal::LINE) })
-                    .rounded(u(4.))
-                    .bg(rgb(pal::PANE))
-                    .text_size(u(14.))
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |me, _, _, cx| {
-                        me.menu = if me.menu == Some(menu) { None } else { Some(menu) };
-                        cx.notify();
-                    }))
-                    .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(label))
-                    .child(div().text_size(u(fs::XS)).text_color(rgb(pal::SUB)).child("▾")),
-            )
-            .when(open, |d| d.child(float_below(false, list)))
-            .into_any_element()
+            })
+            .collect();
+        let trigger = select_box(SharedString::from(id.clone()), label, w, open).h(u(30.)).px(u(8.)).text_size(u(14.)).on_click(
+            cx.listener(move |me, _, _, cx| {
+                me.menu = if me.menu == Some(menu) { None } else { Some(menu) };
+                cx.notify();
+            }),
+        );
+        let list = select_list(SharedString::from(format!("{id}-list")), w, opts);
+        div().relative().flex_none().child(trigger).when(open, |d| d.child(float_below(false, list))).into_any_element()
     }
 
     fn pick_menu(&mut self, menu: Menu, v: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -834,10 +792,9 @@ impl FilterWindow {
                 let vs: Vec<f64> = c.v.as_array().map(|a| a.iter().filter_map(Value::as_f64).collect()).unwrap_or_default();
                 row.child(div().flex().flex_wrap().gap(u(10.)).children(names.into_iter().map(|(k, name)| {
                     let kv: f64 = k.parse().unwrap_or(f64::NAN);
-                    Checkbox::new(SharedString::from(format!("f-in-{i}-{k}")))
-                        .checked(vs.contains(&kv))
-                        .label(name)
-                        .on_click(cx.listener(move |me, v: &bool, _, cx| me.toggle_in(i, kv, *v, cx)))
+                    let on = vs.contains(&kv);
+                    check_label(SharedString::from(format!("f-in-{i}-{k}")), on, name)
+                        .on_click(cx.listener(move |me, _, _, cx| me.toggle_in(i, kv, !on, cx)))
                 })))
             }
             ("in", None) => row.child(Input::new(&ins.list).w(u(110.)).h(u(30.))),
@@ -989,24 +946,22 @@ impl FilterWindow {
         let all = (e.conds.len() > 1).then(|| self.select("fAll".into(), all_label, 190.0, Menu::All, all_opts, cx));
         let scope = |sc: &'static str, what: &'static str, ok: bool, tipx: &'static str, cx: &mut Context<Self>| {
             let on = self.scope == sc;
-            Radio::new(SharedString::from(format!("fsc-{sc}")))
-                .checked(on)
-                .disabled(!ok)
-                .tooltip(tipx)
-                .on_click(cx.listener(move |me, _: &bool, _, cx| {
-                    me.scope = sc.to_string();
-                    cx.notify();
-                }))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(u(4.))
-                        .whitespace_nowrap()
-                        .when(!ok, |d| d.text_color(rgb(col::OFF)))
-                        .child(scope_badge(sc))
-                        .child(what),
-                )
+            div()
+                .id(SharedString::from(format!("fsc-{sc}")))
+                .flex()
+                .items_center()
+                .gap(u(6.))
+                .whitespace_nowrap()
+                .tooltip(tip(tipx))
+                .when(ok, |d| {
+                    d.cursor_pointer().on_click(cx.listener(move |me, _, _, cx| {
+                        me.scope = sc.to_string();
+                        cx.notify();
+                    }))
+                })
+                .when(!ok, |d| d.text_color(rgb(col::OFF)).opacity(0.6))
+                .child(radio(on))
+                .child(div().flex().items_center().gap(u(4.)).child(scope_badge(sc)).child(what))
         };
         let name = self.name_in.clone();
         div()

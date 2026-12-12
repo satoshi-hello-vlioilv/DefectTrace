@@ -130,13 +130,21 @@ pub fn fld() -> Div {
     div().flex().flex_none().items_center().gap(u(4.)).text_size(u(fs::SM)).text_color(rgb(pal::SUB)).whitespace_nowrap()
 }
 
-/// まとめの行（字と太字の組を並べる。太字は本文の色）。
+/// まとめの行（字と太字の組を 1 つの文にして並べる。太字は本文の色。幅が足りなければ文の中で折り返す〈語の組ごとに段を割らない〉）。
 pub fn psum(pieces: Vec<(String, bool)>) -> Div {
+    let mut text = String::new();
+    let mut marks = vec![];
+    for (t, b) in pieces {
+        let at = text.len();
+        text.push_str(&t);
+        if b {
+            let style =
+                gpui::HighlightStyle { color: Some(rgb(pal::TXT).into()), font_weight: Some(FontWeight::BOLD), ..Default::default() };
+            marks.push((at..text.len(), style));
+        }
+    }
     div()
-        .flex()
         .flex_none()
-        .flex_wrap()
-        .items_baseline()
         .px(u(12.))
         .py(u(4.))
         .min_h(u(24.))
@@ -145,14 +153,7 @@ pub fn psum(pieces: Vec<(String, bool)>) -> Div {
         .bg(rgb(pal::PANE))
         .border_b_1()
         .border_color(rgb(pal::LINE2))
-        .children(pieces.into_iter().map(|(t, b)| {
-            let d = div().whitespace_nowrap().child(t);
-            if b {
-                d.text_color(rgb(pal::TXT)).font_weight(FontWeight::BOLD)
-            } else {
-                d
-            }
-        }))
+        .child(gpui::StyledText::new(text).with_highlights(marks))
 }
 
 /// 数の入力欄（value: 覚えた値・placeholder: 空のときの字）。
@@ -243,4 +244,30 @@ mod tests {
         let b = csv(&[vec!["a".into(), "b\"c".into()], vec!["1".into(), "".into()]]);
         assert_eq!(String::from_utf8(b).unwrap(), "\u{feff}\"a\",\"b\"\"c\"\r\n\"1\",\"\"");
     }
+}
+
+/// 条件の選ぶ欄（版 4.14 の select。items は (値, 名前)）。open: 並びを開いている。押す・選ぶ・外を押すの動きは呼ぶ側。
+#[allow(clippy::too_many_arguments)]
+pub fn pick_field(
+    window: &gpui::Window,
+    id: &'static str,
+    items: &'static [(&'static str, &'static str)],
+    cur: &str,
+    w: f32,
+    open: bool,
+    on_toggle: impl Fn(&mut gpui::Window, &mut App) + 'static,
+    on_pick: impl Fn(&'static str, &mut gpui::Window, &mut App) + Clone + 'static,
+    on_close: impl Fn(&mut gpui::Window, &mut App) + 'static,
+) -> Div {
+    let label = items.iter().find(|s| s.0 == cur).map(|s| s.1).unwrap_or(items[0].1);
+    let opts = items
+        .iter()
+        .enumerate()
+        .map(|(i, &(v, t))| {
+            let f = on_pick.clone();
+            crate::widgets::select_opt((id, i), t, v == cur).on_click(move |_, w, cx| f(v, w, cx))
+        })
+        .collect();
+    let trigger = crate::widgets::select_box(id, label, w, open).on_click(move |_, w, cx| on_toggle(w, cx));
+    crate::widgets::select_field(window, trigger, open, SharedString::from(format!("{id}-list")), w, opts, on_close)
 }

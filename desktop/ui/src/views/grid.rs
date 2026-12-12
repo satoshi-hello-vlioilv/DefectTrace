@@ -312,7 +312,7 @@ impl GridView {
             }
             let font = gpui::Font { weight: if bold { FontWeight::BOLD } else { FontWeight::NORMAL }, ..gpui::font(family) };
             let run = TextRun { len: s.len(), font, color: gpui::black(), background_color: None, underline: None, strikethrough: None };
-            f32::from(ts.shape_line(s.to_string().into(), px(fs::XS), &[run], None).width)
+            f32::from(ts.shape_line(s.to_string().into(), px(fs::CARD), &[run], None).width)
         };
         let ms: Vec<&Value> = m.imap.values().collect();
         // 項目の行: 項目名＋値（等幅）＋すき間 6px
@@ -338,8 +338,8 @@ impl GridView {
         let badge = if most > 0 { tw(" ", mono_font(), false) + tw(&format!("転写候補 {most}"), ui_font(), true) + 8.0 } else { 0.0 };
         let files: Vec<String> = m.items.iter().map(|it| format!("{}/{}", it.cab, it.name)).collect();
         let file = tw(fit::longest(files.iter().map(String::as_str)), mono_font(), false);
-        // 項目の行は枠の中（枠の内側の余白 6px×2・枠線 2px×2）、どれもカードの余白（2px×2）と選んだ印の縁（3px×2）の内側
-        let w = (fit::MIN_IMG + fit::CARD_EXTRA).max(rows + 12.0 + 4.0 + 4.0 + 6.0).max(side + badge + 4.0 + file + 4.0 + 6.0).ceil();
+        // 項目の行は枠の中（枠の内側の余白 6px×2・枠線 2px×2）、どちらもカードの余白（2px×2）の内側（選んだ印の縁はカードの外。幅を取らない）
+        let w = (fit::MIN_IMG + fit::CARD_EXTRA).max(rows + 12.0 + 4.0 + 4.0).max(side + badge + 4.0 + file + 4.0).ceil();
         self.need = Some((key, w));
         w
     }
@@ -540,7 +540,13 @@ impl GridView {
         };
         let thumb = self.thumb(&it, &lot, gen, cx);
         let key = it.mkey();
-        let selected = self.is_picked(&key, cur.as_deref());
+        let selected = if cur.as_deref() == Some(key.as_str()) {
+            card::Picked::Current
+        } else if self.picked.contains(&key) {
+            card::Picked::With
+        } else {
+            card::Picked::No
+        };
         let d = det.as_ref().and_then(|m| m["d"].as_i64());
         let n_pairs = d.map(|d| pairs::pair_count(d, cx)).unwrap_or(0);
         let badge = d.filter(|_| n_pairs > 0).map(|d| {
@@ -555,9 +561,8 @@ impl GridView {
         let title = det.as_ref().map(|m| format!("{} / {}", m["sname"].as_str().unwrap_or(""), m["kname"].as_str().unwrap_or("")));
         let drag = self.drag_of(&it, cur.as_deref(), &mh.read(cx).items);
         let data = card::CardData { item: &it, det: det.as_ref(), card: &card_items, linked, thumb, ts: self.ts, selected, tag };
-        let el = card::card(data, badge, cx)
+        let el = card::card(data, SharedString::from(format!("card-{i}")), badge, cx)
             .id(("card", i))
-            .when(!selected, |d| d.hover(|s| s.border_color(rgb(card::col::HOVER))))
             .on_click(cx.listener(move |me, e: &ClickEvent, w, cx| me.click(i, e, w, cx)))
             .on_drag(drag, |d: &DragImages, _, _, cx| cx.new(|_| DragPreview(d.label.clone().into())));
         match title {
@@ -584,13 +589,24 @@ fn api_thumb(it: &Item, lot: &str, cx: &App) -> Task<crate::Res<Arc<Image>>> {
 impl Render for GridView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.watch(cx);
-        let m = model(cx).read(cx);
-        if m.lot.is_none() {
-            return empty("左のツリーからロットを選択").into_any_element();
-        }
-        if !m.st.is_null() && m.st["total"].as_u64() == Some(0) {
-            return empty("このロットには画像がありません（img フォルダに CAB・画像フォルダ・画像ファイルなし）").into_any_element();
-        }
+        // 一覧の幅を測る（列の数と画像の大きさを決める。ロットを開く前も測り、列のボタンを版 4.14 と同じ数にする）
+        let me = cx.entity().downgrade();
+        let probe = canvas(
+            |b, _, _| b,
+            move |b, _, _, cx| {
+                let w = f32::from(b.size.width);
+                let _ = me.update(cx, |g, cx| {
+                    if (w - g.width).abs() > 0.5 {
+                        g.width = w;
+                        cx.notify();
+                    }
+                });
+            },
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full();
         let need = self.need(window, cx);
         if self.width > 0.0 {
             let (k, max, ts) = fit::fit(self.width, need, self.cols);
@@ -609,30 +625,23 @@ impl Render for GridView {
                 cx.defer(move |cx| tb.update(cx, |_, cx| cx.notify()));
             }
         }
+        let m = model(cx).read(cx);
+        let blank = if m.lot.is_none() {
+            Some("左のツリーからロットを選択")
+        } else if !m.st.is_null() && m.st["total"].as_u64() == Some(0) {
+            Some("このロットには画像がありません（img フォルダに CAB・画像フォルダ・画像ファイルなし）")
+        } else {
+            None
+        };
+        if let Some(t) = blank {
+            return div().id("grid").relative().flex().size_full().child(probe).child(empty(t)).into_any_element();
+        }
         if self.dirty {
             self.rebuild(cx);
         }
         let narrowed_empty = self.rows.is_empty() && model(cx).read(cx).narrowed();
         let rows = self.rows.clone();
         let this = cx.entity().downgrade();
-        let me = cx.entity().downgrade();
-        // 一覧の幅を測る（列の数と画像の大きさを決める）
-        let probe = canvas(
-            |b, _, _| b,
-            move |b, _, _, cx| {
-                let w = f32::from(b.size.width);
-                let _ = me.update(cx, |g, cx| {
-                    if (w - g.width).abs() > 0.5 {
-                        g.width = w;
-                        cx.notify();
-                    }
-                });
-            },
-        )
-        .absolute()
-        .top_0()
-        .left_0()
-        .size_full();
         div()
             .id("grid")
             .relative()

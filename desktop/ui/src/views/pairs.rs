@@ -13,17 +13,14 @@ use crate::views::map::parts::{
     self, face_tag, fld, fmt2, input_el, input_text, mark_span, num_input, pbar, psum, remembered, sgn, thumb_box,
 };
 use crate::views::{views, Scene};
-use crate::widgets::{btn, btn_primary, empty, seg, seg_btn, tip};
+use crate::widgets::{btn, btn_primary, check_label, empty, seg, seg_btn, tip};
 use gpui::prelude::*;
 use gpui::{
     actions, div, px, rgb, AnyElement, App, AppContext, Context, Div, Entity, EntityId, FocusHandle, FontWeight, KeyBinding, ScrollHandle,
     SharedString, Task, Window,
 };
-use gpui_component::checkbox::Checkbox;
 use gpui_component::input::{InputEvent, InputState};
-use gpui_component::select::{SearchableVec, Select, SelectEvent, SelectState};
 use gpui_component::slider::{SliderEvent, SliderState};
-use gpui_component::{IndexPath, Sizable};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -197,7 +194,8 @@ pub struct PairsView {
     mirror: bool,
     img_only: bool,
     sort: &'static str,
-    sort_sel: Entity<SelectState<SearchableVec<&'static str>>>,
+    /// 並びの選ぶ欄を開いている
+    sort_open: bool,
     plist: Vec<Group>,
     pshow: usize,
     /// 選んだ候補（基準の位置・候補の位置）
@@ -227,10 +225,6 @@ impl PairsView {
         let tol_r = cx.new(|_| SliderState::new().min(0.0).max(30.0).step(0.5).default_value(tol0.parse::<f32>().unwrap_or(5.0)));
         let maxdy = num_input(&remembered("pMaxDy", "", cx), "制限なし", window, cx);
         let sort = SORTS.iter().map(|s| s.0).find(|k| *k == remembered("pSort", "y", cx)).unwrap_or("y");
-        let si = SORTS.iter().position(|s| s.0 == sort).unwrap_or(0);
-        let sort_sel = cx.new(|cx| {
-            SelectState::new(SearchableVec::new(SORTS.iter().map(|s| s.1).collect::<Vec<_>>()), Some(IndexPath::new(si)), window, cx)
-        });
         cx.subscribe_in(&tol, window, |me, e, ev: &InputEvent, window, cx| {
             if let InputEvent::Change = ev {
                 let t = input_text(e, cx);
@@ -257,15 +251,6 @@ impl PairsView {
                 let t = input_text(&e, cx);
                 set_pref(cx, "pMaxDy", &t);
                 me.reload(cx);
-            }
-        })
-        .detach();
-        cx.subscribe(&sort_sel, |me, _, ev: &SelectEvent<SearchableVec<&'static str>>, cx| {
-            let SelectEvent::Confirm(Some(label)) = ev else { return };
-            if let Some(s) = SORTS.iter().find(|s| s.1 == *label) {
-                me.sort = s.0;
-                set_pref(cx, "pSort", s.0);
-                me.rebuild(cx);
             }
         })
         .detach();
@@ -302,7 +287,7 @@ impl PairsView {
             mirror: remembered("pMirror", "0", cx) == "1",
             img_only: remembered("pImgOnly", "1", cx) != "0",
             sort,
-            sort_sel,
+            sort_open: false,
             plist: vec![],
             pshow: PAGE,
             sel: None,
@@ -551,7 +536,7 @@ impl PairsView {
 
     // ------------------------------------------------------------ 描く
 
-    fn bar(&self, cx: &mut Context<Self>) -> Div {
+    fn bar(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let me = cx.entity();
         let base_btn = |id: &'static str, t: &'static str, front: bool, on: bool| {
             let me = me.clone();
@@ -578,26 +563,55 @@ impl PairsView {
             )
             .child(fld().id("f-pMaxDy").tooltip(tip("空欄＝制限なし")).child("長さ差 ≤").child(input_el(&self.maxdy, 64.)).child("m"))
             .child(fld().id("f-pMirror").tooltip(tip("裏面の幅方向が表面と逆向きに記録されている場合にON")).child(
-                Checkbox::new("pMirror").small().checked(self.mirror).label("裏面の幅方向を反転").on_click(move |v, _, cx| {
-                    let v = *v;
+                check_label("pMirror", self.mirror, "裏面の幅方向を反転").on_click(move |_, _, cx| {
                     m1.update(cx, |me, cx| {
-                        me.mirror = v;
-                        set_pref(cx, "pMirror", if v { "1" } else { "0" });
+                        me.mirror = !me.mirror;
+                        set_pref(cx, "pMirror", if me.mirror { "1" } else { "0" });
                         me.reload(cx);
                         cx.notify();
                     })
                 }),
             ))
-            .child(fld().child(Checkbox::new("pImgOnly").small().checked(self.img_only).label("画像ありのみ").on_click(move |v, _, cx| {
-                let v = *v;
+            .child(fld().child(check_label("pImgOnly", self.img_only, "画像ありのみ").on_click(move |_, _, cx| {
                 m2.update(cx, |me, cx| {
-                    me.img_only = v;
-                    set_pref(cx, "pImgOnly", if v { "1" } else { "0" });
+                    me.img_only = !me.img_only;
+                    set_pref(cx, "pImgOnly", if me.img_only { "1" } else { "0" });
                     me.pshow = PAGE;
                     me.rebuild(cx);
                 })
             })))
-            .child(fld().child("並び").child(div().w(u(160.)).child(Select::new(&self.sort_sel).small())))
+            .child(fld().child("並び").child({
+                let (e1, e2, e3) = (me.clone(), me.clone(), me.clone());
+                super::map::parts::pick_field(
+                    window,
+                    "pSort",
+                    &SORTS,
+                    self.sort,
+                    160.,
+                    self.sort_open,
+                    move |_, cx| {
+                        e1.update(cx, |me, cx| {
+                            me.sort_open = !me.sort_open;
+                            cx.notify();
+                        })
+                    },
+                    move |v, _, cx| {
+                        e2.update(cx, |me, cx| {
+                            me.sort_open = false;
+                            me.sort = v;
+                            set_pref(cx, "pSort", v);
+                            me.rebuild(cx);
+                            cx.notify();
+                        })
+                    },
+                    move |_, cx| {
+                        e3.update(cx, |me, cx| {
+                            me.sort_open = false;
+                            cx.notify();
+                        })
+                    },
+                )
+            }))
             .child(div().flex_1())
             .child(
                 btn("pCsv", "CSV").tooltip(tip("表示中の候補をCSVで保存")).on_click(move |_, w, cx| m3.update(cx, |me, cx| me.csv(w, cx))),
@@ -890,7 +904,7 @@ pub fn dcard(d: &Defect, extra: Option<AnyElement>, who: EntityId, cx: &mut App)
 
 impl Render for PairsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let bar = self.bar(cx);
+        let bar = self.bar(window, cx);
         let sum = self.summary(cx);
         let list = self.list(window, cx);
         div()

@@ -234,9 +234,10 @@ fn trow(cells: Vec<(Option<f32>, bool, AnyElement)>, head: bool) -> Div {
         .when(head, |d| d.text_color(rgb(pal::SUB)).text_size(u(12.5)))
         .children(cells.into_iter().map(|(w, right, c)| {
             let d = div().flex().items_center().gap(u(4.)).px(u(10.)).py(u(if head { 6. } else { 8. })).min_w_0().whitespace_nowrap();
+            // 伸びる欄は、入りきらない字を隣の欄へはみ出させない（末尾を … で切る）
             let d = match w {
                 Some(w) => d.flex_none().w(u(w)),
-                None => d.flex_1(),
+                None => d.flex_1().overflow_hidden(),
             };
             d.when(right, |d| d.justify_end()).child(c)
         }))

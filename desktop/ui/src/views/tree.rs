@@ -18,11 +18,13 @@ use crate::views::{views, Scene};
 use crate::widgets::{btn_mini, flag, hint, tip, Tone};
 use gpui::prelude::*;
 use gpui::{
-    div, px, rgb, uniform_list, AnyElement, App, AppContext, Context, ElementId, Entity, FontWeight, ScrollStrategy, Task,
+    canvas, div, px, rgb, uniform_list, AnyElement, App, AppContext, Context, ElementId, Entity, FontWeight, ScrollStrategy, Task,
     UniformListScrollHandle, Window,
 };
 use gpui_component::input::{Input, InputEvent, InputState};
 use serde_json::{json, Value};
+use std::cell::Cell;
+use std::rc::Rc;
 
 /// 曜日（日の節の名前 10/25 (日)）。
 const WD: [&str; 7] = ["日", "月", "火", "水", "木", "金", "土"];
@@ -192,6 +194,36 @@ pub struct TreeView {
     restoring: Option<Task<()>>,
     /// 見えている行（描くたびに作り直す）
     rows: Vec<Row>,
+    /// 木の上（絞込・一覧の置き場）・下（札の見本）・木に使える高さ（描いて測る。ブロックの最小の高さと、木を行の数で切る高さに使う）
+    head_h: Rc<Cell<f32>>,
+    legend_h: Rc<Cell<f32>>,
+    /// 開いているロットの行まで送る残りの回数（置き場を開くと欄の高さが数回の描き直しで決まるので、決まるまで送り直す）
+    reveal: u8,
+}
+
+/// 木の行を少なくともこの高さは見せる（一覧の置き場を開いても、選んだロットの前後が隠れない。行〈20px〉6 つ分と上下の余白 4px）。
+const TREE_MIN: f32 = 128.0;
+/// ブロックの見出しの高さ（layout.rs の block_head）。
+const HEAD_H: f32 = 30.0;
+/// 木の 1 行の高さ。
+const ROW_H: f32 = 20.0;
+
+/// 親の高さを測って cell に入れる（変われば who を描き直す）。親は relative にする。
+fn measure(cell: Rc<Cell<f32>>, who: gpui::EntityId) -> impl IntoElement {
+    canvas(
+        |b, _, _| b,
+        move |b, _, _, cx| {
+            let h = f32::from(b.size.height);
+            if (h - cell.get()).abs() > 0.5 {
+                cell.set(h);
+                cx.notify(who);
+            }
+        },
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
 }
 
 impl TreeView {
@@ -229,6 +261,9 @@ impl TreeView {
             scroll: UniformListScrollHandle::new(),
             restoring: None,
             rows: vec![],
+            head_h: Rc::default(),
+            legend_h: Rc::default(),
+            reveal: 0,
         };
         me.load_equipments(cx);
         me
@@ -427,6 +462,30 @@ impl TreeView {
         }));
     }
 
+    /// ロット欄の最小の高さ（見出し・絞込と置き場・木の TREE_MIN・札の見本）。欄（shell）がこれより低くしない。
+    pub fn min_height(&self) -> f32 {
+        HEAD_H + self.head_h.get() + TREE_MIN + self.legend_h.get()
+    }
+
+    /// 開いているロットの行が見えるように送る（一覧の置き場を開いて木が低くなったとき。欄の高さが決まるまで描くたびに送り直す）。
+    fn reveal_open(&mut self) {
+        self.reveal = 3;
+    }
+
+    fn do_reveal(&mut self, cx: &mut Context<Self>) {
+        if self.reveal == 0 {
+            return;
+        }
+        self.reveal -= 1;
+        cx.notify();
+        let Some(p) = model(cx).read(cx).lot.as_ref().map(|l| l.path.clone()) else { return };
+        let Some(l) = self.nodes.iter().position(|n| n.kind == Kind::Lot && n.path == p) else { return };
+        // 2 行下（次のロット・次のフォルダ）を欄の下の端にそろえる（選んだ行とその上の日・フォルダも見え、下の行を半分で切らない）
+        if let Some(ix) = self.rows.iter().position(|r| matches!(r, Row::Node(n) if *n == l)) {
+            self.scroll.scroll_to_item((ix + 2).min(self.rows.len().saturating_sub(1)), ScrollStrategy::Bottom);
+        }
+    }
+
     /// 行 i が見えるように送る（描いた後に）。
     fn scroll_to(&mut self, node: usize) {
         self.rows = self.visible_rows_for(None);
@@ -518,7 +577,7 @@ impl TreeView {
     fn render_row(&self, row: Row, ix: usize, scope: Option<usize>, cx: &mut Context<Self>) -> AnyElement {
         let indent = |d: usize| px(8.0 * d as f32);
         match row {
-            Row::Empty(d) => div().h(u(20.)).pl(indent(d) + px(22.)).flex().items_center().child(hint("（空）")).into_any_element(),
+            Row::Empty(d) => div().h(u(ROW_H)).pl(indent(d) + px(22.)).flex().items_center().child(hint("（空）")).into_any_element(),
             Row::Node(i) => {
                 let n = &self.nodes[i];
                 if n.kind == Kind::Lot {
@@ -563,7 +622,7 @@ impl TreeView {
                 let row = div()
                     .id(ElementId::Name(format!("tr-{i}").into()))
                     .w_full()
-                    .h(u(20.))
+                    .h(u(ROW_H))
                     .flex()
                     .items_center()
                     .gap(px(3.))
@@ -706,6 +765,7 @@ impl Render for TreeView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let f = self.filter.read(cx).value().trim().to_lowercase();
         self.rows = self.visible_rows_for(Some(&f));
+        self.do_reveal(cx);
         let table = model(cx).read(cx).mode == Mode::Table;
         let scope = if table {
             let sc = self.list_scope(cx);
@@ -742,6 +802,7 @@ impl Render for TreeView {
                             .on_click(cx.listener(|me, _, _, cx| {
                                 me.list_cfg = !me.list_cfg;
                                 set_pref(cx, "listCfg", if me.list_cfg { "1" } else { "0" });
+                                me.reveal_open();
                                 cx.notify();
                             })),
                     ),
@@ -765,9 +826,9 @@ impl Render for TreeView {
             }),
         )
         .track_scroll(&self.scroll)
-        .flex_1()
-        .min_h_0()
+        .w_full()
         .py(u(4.));
+        let list = list.flex_1().min_h_0();
         let legend = div()
             .flex()
             .flex_none()
@@ -800,6 +861,9 @@ impl Render for TreeView {
                     .child(flag("上限", Tone::Alert))
                     .child("記録落ちの可能性（要確認）"),
             );
+        // 上と下の高さを測る（変われば描き直し、欄の最小の高さに入れる）
+        let head = head.relative().child(measure(self.head_h.clone(), cx.entity_id()));
+        let legend = legend.relative().child(measure(self.legend_h.clone(), cx.entity_id()));
         let body = div().flex().flex_col().size_full().min_h_0().child(head).child(list).child(legend);
         block("tree", bn, body, cx)
     }
@@ -825,6 +889,7 @@ pub fn scenes() -> Vec<Scene> {
             run: |_, cx| {
                 views(cx).tree.update(cx, |t, cx| {
                     t.list_cfg = true;
+                    t.reveal_open();
                     cx.notify();
                 })
             },

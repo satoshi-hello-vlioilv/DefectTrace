@@ -10,7 +10,7 @@ use super::rules::Rule;
 use super::{overlay, Act, Ask, DragCol, DragLabel, LotTable, PREF_PRESETS, PREF_RULES, TARGET};
 use crate::prefs::{pref, set_pref};
 use crate::theme::{fs, pal, u};
-use crate::widgets::{btn, btn_mini, btn_primary, close_x, seg, seg_btn, tip};
+use crate::widgets::{btn, btn_mini, btn_primary, checkbox, close_x, seg, seg_btn, tip};
 use gpui::prelude::*;
 use gpui::{
     div, px, rgb, AnyElement, ClickEvent, Context, Div, FontWeight, MouseButton, MouseDownEvent, Pixels, Point, SharedString, Window,
@@ -1667,27 +1667,6 @@ pub(super) fn unsaved_ask(what: &str, labels: Vec<String>, save: Act, discard: A
 
 fn formula_blank(v: &super::formula::V) -> bool {
     super::formula::js_trim(&super::formula::text_of(v)).is_empty()
-}
-
-/// 四角の印（on: Some(true) 入っている・Some(false) 空・None 一部）。
-fn checkbox(id: impl Into<gpui::ElementId>, on: Option<bool>) -> gpui::Stateful<Div> {
-    div()
-        .id(id)
-        .flex_none()
-        .size(u(16.))
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(u(3.))
-        .border_1()
-        .text_size(u(fs::XS))
-        .font_weight(FontWeight::BOLD)
-        .cursor_pointer()
-        .map(|d| match on {
-            Some(true) => d.bg(rgb(pal::ACC)).border_color(rgb(pal::ACC)).text_color(rgb(pal::PANE)).child("✓"),
-            None => d.bg(rgb(pal::ACC)).border_color(rgb(pal::ACC)).text_color(rgb(pal::PANE)).child("−"),
-            Some(false) => d.bg(rgb(pal::PANE)).border_color(rgb(pal::FAINT)),
-        })
 }
 
 /// 列の種類の印（元データ＝灰の点・計算・操作＝青緑の ƒ。色だけで分けない）。

@@ -18,8 +18,8 @@ use crate::widgets::{btn, btn_primary, hint, tip};
 use gpui::prelude::*;
 use gpui::{
     canvas, div, point, px, quad, rgb, size, AnyElement, App, BorderStyle, Bounds, ClickEvent, Context, CursorStyle, Entity, FontWeight,
-    Hsla, Image, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, Pixels, Point, ScrollEvent, ScrollHandle,
-    SharedString, Subscription, Task, TextRun, Window,
+    Hsla, Image, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, Pixels, Point, RenderImage, ScrollEvent,
+    ScrollHandle, SharedString, Subscription, Task, TextRun, Window,
 };
 use gpui_component::input::{Input, InputEvent, InputState};
 use measure::{Mark, Scale, MAX, MIN_SPAN, NUM};
@@ -51,6 +51,8 @@ const STEPS: [f32; 6] = [1.0, 2.0, 3.0, 4.0, 6.0, 8.0];
 const KEEP: usize = 30;
 /// これより短いドラッグは押しただけ（ダブルクリックの拡大などに任せる）。
 const CLICK_PX: f32 = 4.0;
+/// くっきりした絵の辺の上限（画面の画素。これより大きく拡大したら元の絵を補間で描く）
+const SHARP_MAX: u32 = 4096;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Zoom {
@@ -106,6 +108,8 @@ pub struct Viewer {
     loading: Vec<(String, Task<()>)>,
     scroll: ScrollHandle,
     pic: Rc<Cell<Option<Pic>>>,
+    /// 画素をくっきり見せる絵（いまの画像を、描く大きさ〈画面の画素〉へ最近傍で引き伸ばした物。版 4.14 の image-rendering: pixelated）
+    sharp: Option<(String, (u32, u32), Arc<RenderImage>)>,
     // ---- 計測
     marks: Vec<Mark>,
     drag: Option<Drag>,
@@ -140,6 +144,7 @@ impl Viewer {
             loading: vec![],
             scroll: ScrollHandle::new(),
             pic: Rc::new(Cell::new(None)),
+            sharp: None,
             marks: vec![],
             drag: None,
             mark_key: String::new(),
@@ -587,14 +592,52 @@ impl Viewer {
     }
 
     /// 画像（全体表示・拡大）と、その上の計測の印。
+    /// 画素をくっきり見せる絵（前に描いた大きさ〈pic〉で、画面の画素へ最近傍で引き伸ばす）。GPUI の絵の描き方は線形の補間だけ
+    /// （wgpu の sampler が Linear 固定）なので、引き伸ばした絵を 1 画素ずつ描く。縮めるとき・大きすぎるときは元の絵（None）。
+    fn sharp_image(&mut self, r: &Arc<RenderImage>, window: &mut Window) -> Option<Arc<RenderImage>> {
+        let key = self.shown.as_ref()?.0.clone();
+        let p = self.pic.get()?;
+        let sz = r.size(0);
+        let (w0, h0) = (sz.width.0.max(0) as u32, sz.height.0.max(0) as u32);
+        let k = p.s * window.scale_factor();
+        let (tw, th) = ((w0 as f32 * k).round() as u32, (h0 as f32 * k).round() as u32);
+        if w0 == 0 || h0 == 0 || k <= 1.0 || p.nw as u32 != w0 || tw.max(th) > SHARP_MAX {
+            return None;
+        }
+        if let Some((k0, s0, img)) = &self.sharp {
+            if *k0 == key && *s0 == (tw, th) {
+                return Some(img.clone());
+            }
+        }
+        let src = r.as_bytes(0)?;
+        let xs: Vec<usize> = (0..tw).map(|x| ((x as u64 * w0 as u64 / tw as u64) as usize).min(w0 as usize - 1) * 4).collect();
+        let mut out = vec![0u8; tw as usize * th as usize * 4];
+        for (y, row) in out.chunks_exact_mut(tw as usize * 4).enumerate() {
+            let sy = ((y as u64 * h0 as u64 / th as u64) as usize).min(h0 as usize - 1);
+            let line = &src[sy * w0 as usize * 4..(sy + 1) * w0 as usize * 4];
+            for (d, &sx) in row.as_chunks_mut::<4>().0.iter_mut().zip(&xs) {
+                d.copy_from_slice(&line[sx..sx + 4]);
+            }
+        }
+        let frame = image::Frame::new(image::RgbaImage::from_raw(tw, th, out)?);
+        let img = Arc::new(RenderImage::new(vec![frame]));
+        if let Some((_, _, old)) = self.sharp.replace((key, (tw, th), img.clone())) {
+            let _ = window.drop_image(old);
+        }
+        Some(img)
+    }
+
     fn stage(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let natural = self.shown.as_ref().and_then(|(_, img)| img.clone().use_render_image(window, cx)).map(|r| {
+        let render = self.shown.as_ref().and_then(|(_, img)| img.clone().use_render_image(window, cx));
+        let natural = render.as_ref().map(|r| {
             let s = r.size(0);
             (s.width.0 as f32, s.height.0 as f32)
         });
+        let sharp = render.as_ref().and_then(|r| self.sharp_image(r, window));
         let marks: Vec<Mark> = self.marks.iter().copied().chain(self.drag.as_ref().map(|d| d.mark)).collect();
         let numbered = self.marks.len();
         let pic = self.pic.clone();
+        let who = cx.entity_id();
         let zoom = self.zoom;
         // 印を描く板（絵と同じ大きさ・位置。描くときに絵の範囲を覚え、計測の位置を原寸へ直すのに使う）
         let board = canvas(
@@ -612,6 +655,10 @@ impl Viewer {
                     }
                     Zoom::X(z) => Pic { x: f32::from(b.origin.x), y: f32::from(b.origin.y), s: z, nw, nh },
                 };
+                // 描く大きさが変わったら、くっきりした絵をその大きさで作り直す（次の描き直しで）
+                if pic.get().is_none_or(|q| (q.s - p.s).abs() > 1e-4 || q.nw != p.nw) {
+                    cx.notify(who);
+                }
                 pic.set(Some(p));
                 paint_marks(&marks, numbered, p, window, cx);
             },
@@ -620,7 +667,11 @@ impl Viewer {
         .top_0()
         .left_0()
         .size_full();
-        let picture = self.shown.as_ref().map(|(_, im)| gpui::img(im.clone()).size_full().object_fit(gpui::ObjectFit::Contain));
+        let picture = match sharp {
+            Some(r) => Some(gpui::img(gpui::ImageSource::Render(r))),
+            None => self.shown.as_ref().map(|(_, im)| gpui::img(im.clone())),
+        }
+        .map(|i| i.size_full().object_fit(gpui::ObjectFit::Contain));
         let base = div()
             .id("vStage")
             .relative()
@@ -677,11 +728,12 @@ impl Viewer {
         }
         let m = model(cx).read(cx);
         if let Some(d) = &m.img_info {
-            // 画像情報のブロックと同じ見出しと行（info.rs の 1 か所。拡大の窓では動かせない）
+            // 画像情報のブロックと同じ見出しと行（info.rs の 1 か所）
             if d["head"].is_object() {
                 col.push(info::defect_head(&d["head"]));
             }
-            col.extend(info::image_rows(false, cx));
+            // 本画面の画像情報と同じ行（× で表示から外す・並べ替え。版 4.14 の vInfo は imgInfo と同じ中身）
+            col.extend(info::image_rows(true, cx));
             if d["detect_index"].is_null() {
                 col.push(
                     hint(if d["map_final"] == true {

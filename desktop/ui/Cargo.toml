@@ -33,6 +33,9 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 # 窓を開く（この OS の描き手と字の仕組み）
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.16", default-features = false, features = ["font-kit", "wayland", "x11"] }
 
+# 拡大画面の絵を最近傍で引き伸ばす（GPUI の絵の器 image::Frame。GPUI が使っている物と同じ版。新しい箱は増えない）
+image = { version = "0.25", default-features = false }
+
 # ロット表の式（extract・match など。中身 dt_core が使っている物と同じ版。新しい箱は増えない）
 regex = "1"
 

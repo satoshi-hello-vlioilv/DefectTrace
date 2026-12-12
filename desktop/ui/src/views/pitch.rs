@@ -14,18 +14,17 @@ use crate::views::map::parts::{
 };
 use crate::views::pairs::Defect;
 use crate::views::{views, Scene};
-use crate::widgets::{btn, empty, tip};
+use crate::widgets::{btn, check_label, empty, tip};
 use gpui::prelude::*;
 use gpui::{
     actions, div, rgb, AnyElement, App, AppContext, Context, Div, Entity, FocusHandle, FontWeight, KeyBinding, ScrollHandle, SharedString,
     Task, Window,
 };
-use gpui_component::checkbox::Checkbox;
 use gpui_component::input::{InputEvent, InputState};
-use gpui_component::select::{SearchableVec, Select, SelectEvent, SelectState};
+use gpui_component::scroll::{Scrollbar, ScrollbarMode};
 use gpui_component::slider::{SliderEvent, SliderState};
-use gpui_component::{IndexPath, Sizable};
 use serde_json::Value;
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -116,8 +115,6 @@ pub fn rows_of(d: &PitchData, img_only: bool, sort: &str) -> Vec<usize> {
     rows
 }
 
-type Sel = Entity<SelectState<SearchableVec<&'static str>>>;
-
 /// ピッチ候補（中央）。
 pub struct PitchView {
     data: Option<Arc<PitchData>>,
@@ -129,23 +126,19 @@ pub struct PitchView {
     pmin: Entity<InputState>,
     pmax: Entity<InputState>,
     skip: &'static str,
-    skip_sel: Sel,
     img_only: bool,
     sort: &'static str,
-    sort_sel: Sel,
+    /// 開いている選ぶ欄（"skip"・"sort"）
+    menu: Option<&'static str>,
     rows: Vec<usize>,
     /// 選んだ候補（chains の位置）と、その中の欠陥の位置
     sel: Option<(usize, usize)>,
     focus: FocusHandle,
     scroll: ScrollHandle,
+    /// 候補ごとの欠陥の帯の横の送り（版 4.14 の .ptstrip の横のスクロールバー。選んだ欠陥まで送る）
+    strips: HashMap<usize, ScrollHandle>,
     reload: Option<Task<()>>,
     task: Option<Task<()>>,
-}
-
-fn select_of(items: &[(&'static str, &'static str)], cur: &str, window: &mut Window, cx: &mut App) -> Sel {
-    let i = items.iter().position(|s| s.0 == cur).unwrap_or(0);
-    let labels: Vec<&'static str> = items.iter().map(|s| s.1).collect();
-    cx.new(|cx| SelectState::new(SearchableVec::new(labels), Some(IndexPath::new(i)), window, cx))
 }
 
 impl PitchView {
@@ -171,8 +164,6 @@ impl PitchView {
         let pmax = num_input(&remembered("ptPmax", "", cx), "上限なし", window, cx);
         let skip = SKIPS.iter().map(|s| s.0).find(|k| *k == remembered("ptSkip", "0", cx)).unwrap_or("0");
         let sort = SORTS.iter().map(|s| s.0).find(|k| *k == remembered("ptSort", "n", cx)).unwrap_or("n");
-        let skip_sel = select_of(&SKIPS, skip, window, cx);
-        let sort_sel = select_of(&SORTS, sort, window, cx);
         for (e, key) in [(&tol, "ptTol"), (&ytol, "ptYtol"), (&n, "ptN"), (&pmin, "ptPmin"), (&pmax, "ptPmax")] {
             cx.subscribe_in(e, window, move |me, e, ev: &InputEvent, window, cx| {
                 if let InputEvent::Change = ev {
@@ -194,24 +185,6 @@ impl PitchView {
                 me.tol.update(cx, |i, cx| i.set_value(t.clone(), window, cx));
                 set_pref(cx, "ptTol", &t);
                 me.reload(cx);
-            }
-        })
-        .detach();
-        cx.subscribe(&skip_sel, |me, _, ev: &SelectEvent<SearchableVec<&'static str>>, cx| {
-            let SelectEvent::Confirm(Some(label)) = ev else { return };
-            if let Some(s) = SKIPS.iter().find(|s| s.1 == *label) {
-                me.skip = s.0;
-                set_pref(cx, "ptSkip", s.0);
-                me.reload(cx);
-            }
-        })
-        .detach();
-        cx.subscribe(&sort_sel, |me, _, ev: &SelectEvent<SearchableVec<&'static str>>, cx| {
-            let SelectEvent::Confirm(Some(label)) = ev else { return };
-            if let Some(s) = SORTS.iter().find(|s| s.1 == *label) {
-                me.sort = s.0;
-                set_pref(cx, "ptSort", s.0);
-                me.rebuild(cx);
             }
         })
         .detach();
@@ -246,14 +219,14 @@ impl PitchView {
             pmin,
             pmax,
             skip,
-            skip_sel,
             img_only: remembered("ptImgOnly", "0", cx) == "1",
             sort,
-            sort_sel,
+            menu: None,
             rows: vec![],
             sel: None,
             focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
+            strips: HashMap::new(),
             reload: None,
             task: None,
         }
@@ -295,6 +268,7 @@ impl PitchView {
                 match r {
                     Ok(d) => {
                         me.data = Some(Arc::new(PitchData::parse(&d)));
+                        me.strips.clear();
                         me.err = None;
                         me.sel = None;
                         me.rebuild(cx);
@@ -332,6 +306,10 @@ impl PitchView {
         self.sel = Some((ci, k));
         if let Some(r) = self.rows.iter().position(|&x| x == ci) {
             self.scroll.scroll_to_item(r);
+        }
+        // 帯の中の欠陥（欠陥と間隔が交互に並ぶ）
+        if let Some(h) = self.strips.get(&ci) {
+            h.scroll_to_item(2 * k);
         }
         if let Some(key) = &c.members[k].img {
             let m = model(cx);
@@ -443,7 +421,48 @@ impl PitchView {
 
     // ------------------------------------------------------------ 描く
 
-    fn bar(&self, cx: &mut Context<Self>) -> Div {
+    /// 選ぶ欄（欠け許容・並び）。
+    fn pick(&self, id: &'static str, w: f32, window: &Window, cx: &mut Context<Self>) -> Div {
+        let (items, cur): (&'static [(&str, &str)], &str) = if id == "skip" { (&SKIPS, self.skip) } else { (&SORTS, self.sort) };
+        let (e1, e2, e3) = (cx.entity(), cx.entity(), cx.entity());
+        parts::pick_field(
+            window,
+            if id == "skip" { "ptSkip" } else { "ptSort" },
+            items,
+            cur,
+            w,
+            self.menu == Some(id),
+            move |_, cx| {
+                e1.update(cx, |me, cx| {
+                    me.menu = if me.menu == Some(id) { None } else { Some(id) };
+                    cx.notify();
+                })
+            },
+            move |v, _, cx| {
+                e2.update(cx, |me, cx| {
+                    me.menu = None;
+                    if id == "skip" {
+                        me.skip = v;
+                        set_pref(cx, "ptSkip", v);
+                        me.reload(cx);
+                    } else {
+                        me.sort = v;
+                        set_pref(cx, "ptSort", v);
+                        me.rebuild(cx);
+                    }
+                    cx.notify();
+                })
+            },
+            move |_, cx| {
+                e3.update(cx, |me, cx| {
+                    me.menu = None;
+                    cx.notify();
+                })
+            },
+        )
+    }
+
+    fn bar(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let (m1, m2) = (cx.entity(), cx.entity());
         pbar()
             .child(
@@ -485,19 +504,16 @@ impl PitchView {
                     .id("f-ptSkip")
                     .tooltip(tip("途中の欠陥が検出されていない（ピッチの2倍・3倍の間隔）場合も連続とみなす回数"))
                     .child("欠け許容")
-                    .child(div().w(u(72.)).child(Select::new(&self.skip_sel).small())),
+                    .child(self.pick("skip", 72., window, cx)),
             )
-            .child(fld().child(Checkbox::new("ptImgOnly").small().checked(self.img_only).label("全て画像ありのみ").on_click(
-                move |v, _, cx| {
-                    let v = *v;
-                    m1.update(cx, |me, cx| {
-                        me.img_only = v;
-                        set_pref(cx, "ptImgOnly", if v { "1" } else { "0" });
-                        me.rebuild(cx);
-                    })
-                },
-            )))
-            .child(fld().child("並び").child(div().w(u(170.)).child(Select::new(&self.sort_sel).small())))
+            .child(fld().child(check_label("ptImgOnly", self.img_only, "全て画像ありのみ").on_click(move |_, _, cx| {
+                m1.update(cx, |me, cx| {
+                    me.img_only = !me.img_only;
+                    set_pref(cx, "ptImgOnly", if me.img_only { "1" } else { "0" });
+                    me.rebuild(cx);
+                })
+            })))
+            .child(fld().child("並び").child(self.pick("sort", 170., window, cx)))
             .child(div().flex_1())
             .child(
                 btn("ptCsv", "CSV")
@@ -545,7 +561,7 @@ impl PitchView {
         Some(psum(vec![("ピッチ候補 ".into(), false), (self.rows.len().to_string(), true), (cond, false)]))
     }
 
-    fn list(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn list(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let Some(d) = self.data.clone() else {
             return empty(if self.err.is_some() { "" } else { "ロットを選択してください" }).into_any_element();
         };
@@ -708,15 +724,23 @@ impl PitchView {
                     // 左の線は面の色（枠の色は選んだときだけ紫）
                     .child(div().absolute().left_0().top_0().bottom_0().w(u(5.)).bg(parts::side_color(&c.side, cx)))
                     .child(head)
-                    .child(
+                    .child({
+                        // 入りきらない帯は横に送れる（つまみをいつも出す。送れることが見える）
+                        let h = self.strips.entry(ci).or_default().clone();
                         div()
-                            .id(SharedString::from(format!("strip-{ci}")))
-                            .flex()
-                            .items_center()
-                            .pb(u(4.))
-                            .overflow_x_scroll()
-                            .children(strip),
-                    )
+                            .relative()
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("strip-{ci}")))
+                                    .flex()
+                                    .items_center()
+                                    .pb(u(14.))
+                                    .overflow_x_scroll()
+                                    .track_scroll(&h)
+                                    .children(strip),
+                            )
+                            .child(Scrollbar::horizontal(&h).mode(ScrollbarMode::Always))
+                    })
                     .into_any_element(),
             );
         }
@@ -736,8 +760,8 @@ impl PitchView {
 }
 
 impl Render for PitchView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let bar = self.bar(cx);
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let bar = self.bar(window, cx);
         let sum = self.summary(cx);
         let list = self.list(cx);
         div()

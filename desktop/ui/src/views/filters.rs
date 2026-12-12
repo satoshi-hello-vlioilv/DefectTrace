@@ -18,11 +18,10 @@ use crate::model::{model, ModelEvent, Ph, View};
 use crate::prefs::{pref, set_pref};
 use crate::theme::{fs, pal, u};
 use crate::views::{views, Scene};
-use crate::widgets::tip;
+use crate::widgets::{dismiss, float_below, tip};
 use gpui::prelude::*;
 use gpui::{
-    anchored, deferred, div, point, px, rgb, AnyElement, App, AppContext, Context, Div, Entity, FontWeight, Global, SharedString, Stateful,
-    Subscription, Window,
+    div, px, rgb, AnyElement, App, AppContext, Context, Div, Entity, FontWeight, Global, SharedString, Stateful, Subscription, Window,
 };
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -342,25 +341,6 @@ pub(crate) fn scope_badge(sc: &str) -> Div {
         .line_height(u(16.))
         .whitespace_nowrap()
         .child(text::scope_short(sc))
-}
-
-/// 何も無い所を押すと閉じる幕（小窓・選ぶ欄の後ろ。押した所の物は動かさない）。
-pub(crate) fn dismiss(window: &Window, on: impl Fn(&mut Window, &mut App) + 'static) -> impl IntoElement {
-    let vs = window.viewport_size();
-    deferred(
-        anchored().position(point(px(0.), px(0.))).child(
-            div().id("f-dismiss").w(vs.width).h(vs.height).occlude().on_mouse_down(gpui::MouseButton::Left, move |_, w, cx| on(w, cx)),
-        ),
-    )
-    .with_priority(1)
-}
-
-/// 置き場の下に出す浮いた箱（anchor の角を置き場の同じ側の下の角へ）。
-pub(crate) fn float_below(right: bool, child: impl IntoElement) -> impl IntoElement {
-    let anchor = if right { gpui::Anchor::TopRight } else { gpui::Anchor::TopLeft };
-    let spot = div().absolute().top_full().size_0();
-    let spot = if right { spot.right_0() } else { spot.left_0() };
-    spot.child(deferred(anchored().anchor(anchor).snap_to_window_with_margin(px(8.)).child(child)).with_priority(2))
 }
 
 // ================================================================ 帯

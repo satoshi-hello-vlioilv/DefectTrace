@@ -4,7 +4,7 @@
 
 use crate::theme::{fs, mono_font, pal, u};
 use gpui::prelude::*;
-use gpui::{div, px, rgb, rgba, AnyElement, App, Div, ElementId, FontWeight, Hsla, SharedString, Stateful, Window};
+use gpui::{anchored, deferred, div, px, rgb, rgba, AnyElement, App, Div, ElementId, FontWeight, Hsla, SharedString, Stateful, Window};
 
 /// 字の説明（指を乗せると出る）。`.tooltip(tip("…"))`
 pub fn tip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView + 'static {
@@ -299,4 +299,149 @@ pub fn spacer() -> Div {
 /// 1px の区切り線（横）。
 pub fn hr() -> Div {
     div().h(px(1.)).bg(rgb(pal::LINE))
+}
+
+/// 四角のチェック（on: Some(true) 入っている〈青地に ✓〉・Some(false) 空・None 一部〈−〉）。どのチェックもこの形。
+pub fn checkbox(id: impl Into<ElementId>, on: Option<bool>) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex_none()
+        .size(u(16.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(u(3.))
+        .border_1()
+        .text_size(u(fs::XS))
+        .font_weight(FontWeight::BOLD)
+        .cursor_pointer()
+        .map(|d| match on {
+            Some(true) => d.bg(rgb(pal::ACC)).border_color(rgb(pal::ACC)).text_color(rgb(pal::PANE)).child("✓"),
+            None => d.bg(rgb(pal::ACC)).border_color(rgb(pal::ACC)).text_color(rgb(pal::PANE)).child("−"),
+            Some(false) => d.bg(rgb(pal::PANE)).border_color(rgb(pal::FAINT)),
+        })
+}
+
+/// チェックと名前（名前を押しても切り替わる。押したときの動きは呼ぶ側が `.on_click(…)` で足す）。
+pub fn check_label(id: impl Into<ElementId>, on: bool, label: impl IntoElement) -> Stateful<Div> {
+    let id: ElementId = id.into();
+    div()
+        .id(id.clone())
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(u(5.))
+        .whitespace_nowrap()
+        .cursor_pointer()
+        .child(checkbox(ElementId::NamedChild(std::sync::Arc::new(id), "box".into()), Some(on)))
+        .child(label)
+}
+
+/// 丸の選び（on: 選んでいる〈青の輪に青の点〉）。名前は呼ぶ側が隣に置く。
+pub fn radio(on: bool) -> Div {
+    div()
+        .flex_none()
+        .size(u(16.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(u(8.))
+        .border_1()
+        .bg(rgb(pal::PANE))
+        .border_color(rgb(if on { pal::ACC } else { pal::FAINT }))
+        .when(on, |d| d.child(div().size(u(8.)).rounded(u(4.)).bg(rgb(pal::ACC))))
+}
+
+/// 選ぶ欄（今の値と ▾。押すと下に並びが開く）。開く・選ぶは呼ぶ側（`select_field` で並びと組む）。
+pub fn select_box(id: impl Into<ElementId>, label: impl Into<SharedString>, w: f32, open: bool) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(u(6.))
+        .w(px(w))
+        .h(u(24.))
+        .px(u(6.))
+        .border_1()
+        .border_color(if open { rgb(pal::ACC) } else { rgb(pal::LINE) })
+        .rounded(u(4.))
+        .bg(rgb(pal::PANE))
+        .text_size(u(fs::SM))
+        .text_color(rgb(pal::TXT))
+        .cursor_pointer()
+        .hover(|s| s.border_color(rgb(pal::ACC)))
+        .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(label.into()))
+        .child(div().flex_none().text_size(u(fs::XS)).text_color(rgb(pal::SUB)).child("▾"))
+}
+
+/// 選ぶ欄の並びの 1 行（on: 今の値）。
+pub fn select_opt(id: impl Into<ElementId>, label: impl Into<SharedString>, on: bool) -> Stateful<Div> {
+    div()
+        .id(id)
+        .px(u(10.))
+        .py(u(4.))
+        .whitespace_nowrap()
+        .cursor_pointer()
+        .when(on, |d| d.bg(rgb(pal::ACCBG)).text_color(rgb(pal::ACC)))
+        .hover(|s| s.bg(rgb(pal::ACCBG)))
+        .child(label.into())
+}
+
+/// 選ぶ欄と、開いたときの並び（`select_opt` の行。長ければ中で送る）。並びは欄の下に重ねて出し、外を押すと on_close で閉じる。
+pub fn select_field(
+    window: &Window,
+    trigger: Stateful<Div>,
+    open: bool,
+    list_id: impl Into<ElementId>,
+    min_w: f32,
+    opts: Vec<Stateful<Div>>,
+    on_close: impl Fn(&mut Window, &mut App) + 'static,
+) -> Div {
+    let d = div().relative().flex_none().child(trigger);
+    if !open {
+        return d;
+    }
+    let list = select_list(list_id, min_w, opts);
+    d.child(dismiss(window, on_close)).child(float_below(false, list))
+}
+
+/// 選ぶ欄の並び（開いたとき欄の下に重ねる。長ければ中で送る）。
+pub fn select_list(id: impl Into<ElementId>, min_w: f32, opts: Vec<Stateful<Div>>) -> Stateful<Div> {
+    div()
+        .id(id)
+        .occlude()
+        .mt(px(2.))
+        .min_w(px(min_w))
+        .max_h(u(320.))
+        .overflow_y_scroll()
+        .flex()
+        .flex_col()
+        .py(u(4.))
+        .bg(rgb(pal::PANE))
+        .border_1()
+        .border_color(rgb(pal::LINE))
+        .rounded(u(4.))
+        .shadow_lg()
+        .text_color(rgb(pal::TXT))
+        .children(opts)
+}
+
+/// 何も無い所を押すと閉じる幕（小窓・選ぶ欄の後ろ。押した所の物は動かさない）。
+pub fn dismiss(window: &Window, on: impl Fn(&mut Window, &mut App) + 'static) -> impl IntoElement {
+    let vs = window.viewport_size();
+    deferred(
+        anchored().position(gpui::point(px(0.), px(0.))).child(
+            div().id("dismiss").w(vs.width).h(vs.height).occlude().on_mouse_down(gpui::MouseButton::Left, move |_, w, cx| on(w, cx)),
+        ),
+    )
+    .with_priority(1)
+}
+
+/// 押した物の下に重ねて出す（窓の端で折り返す）。right: 右の端をそろえる。
+pub fn float_below(right: bool, child: impl IntoElement) -> impl IntoElement {
+    let anchor = if right { gpui::Anchor::TopRight } else { gpui::Anchor::TopLeft };
+    let spot = div().absolute().top_full().size_0();
+    let spot = if right { spot.right_0() } else { spot.left_0() };
+    spot.child(deferred(anchored().anchor(anchor).snap_to_window_with_margin(px(8.)).child(child)).with_priority(2))
 }

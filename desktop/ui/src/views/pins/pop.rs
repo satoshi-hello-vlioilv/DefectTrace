@@ -447,23 +447,14 @@ impl DataItems {
             .child(lab("表示先"))
             .child(places)
             .when(repeat, |d| {
-                d.child(
-                    div()
-                        .id("pin-all")
-                        .flex()
-                        .items_center()
-                        .gap(u(6.))
-                        .text_size(u(fs::SM))
-                        .cursor_pointer()
-                        .on_click(cx.listener(|me, _, _, cx| {
-                            if let Some(n) = me.named.as_mut() {
-                                n.all = !n.all;
-                            }
-                            cx.notify();
-                        }))
-                        .child(if all { "☑" } else { "☐" })
-                        .child("繰り返し項目をまとめて表示"),
-                )
+                d.child(crate::widgets::check_label("pin-all", all, "繰り返し項目をまとめて表示").text_size(u(fs::SM)).on_click(
+                    cx.listener(|me, _, _, cx| {
+                        if let Some(n) = me.named.as_mut() {
+                            n.all = !n.all;
+                        }
+                        cx.notify();
+                    }),
+                ))
             })
             .child(
                 div()
