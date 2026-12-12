@@ -7,7 +7,7 @@ WebView も要らない。
 
 | 受け持ち | 中身 |
 |---|---|
-| 画面（`desktop/ui/src`。GPUI） | 問い合わせ（`api.rs`）・開いているロットの状態（`model.rs`）・枠組み（`shell.rs`）・各部（`views/`。1 ファイル 1 機能）・色と部品（`theme.rs`・`widgets.rs`）・この PC の覚え（`prefs.rs`。`%LOCALAPPDATA%\DefectTrace\ui-prefs.json`） |
+| 画面（`desktop/ui/src`。GPUI） | 問い合わせ（`api.rs`）・開いているロットの状態（`model.rs`）・枠組み（`shell.rs`）・各部（`views/`。1 ファイル 1 機能）・色と部品（`theme.rs`・`widgets.rs`）・この PC の覚え（`prefs.rs`。`%LOCALAPPDATA%\DefectTrace\ui-prefs.json`。無いときは、版 4.x の WebView2 が覚えていた localStorage〈`%LOCALAPPDATA%\local.defecttrace.desktop\EBWebView`〉を 1 回だけ引き継ぐ。読み手は `desktop/src/webstore.rs`） |
 | 窓（`desktop/ui/src/exe/`） | 起動と起動画面・1 つだけ起動（`single.rs`）・画面の問い合わせを関数で受ける（`native.rs`）・更新と配布（`updater.rs`）・ショートカット・自己診断（`selftest.rs`） |
 | 中身（`desktop/src/lib.rs` の下） | `.dat`（`dat.rs`）・XML（`xml.rs`）・ロット（`lot.rs`）・画像（`images.rs`・`cab.rs`・`thumb.rs`）・転写とピッチ（`analysis.rs`）・表示項目（`pins.rs`）・問い合わせ（`app.rs`） |
 
