@@ -99,12 +99,16 @@ impl MainView {
                     cx.notify();
                 })
             }))
-            .child(btn_ghost("btnSettings", "⚙ 設定").tooltip(tip("この PC・使用状況・配布・使用の履歴")).on_click(move |_, _, cx| {
-                v3.settings.update(cx, |d, cx| {
-                    d.open = true;
-                    cx.notify();
-                })
-            }))
+            .child(
+                btn_ghost("btnSettings", crate::views::settings::button_label(cx))
+                    .tooltip(tip("この PC・使用状況・配布・使用の履歴"))
+                    .on_click(move |_, _, cx| {
+                        v3.settings.update(cx, |d, cx| {
+                            d.open = true;
+                            cx.notify();
+                        })
+                    }),
+            )
             .child(
                 btn_ghost("btnReset", "表示設定を初期化")
                     .tooltip(tip("表示項目を初期値に戻す"))
@@ -201,8 +205,11 @@ impl MainView {
                 "lot" => v.lot_info.clone().into_any_element(),
                 _ => continue,
             };
+            // ブロックの間の境目（ドラッグで上下の高さ・ダブルクリックで元の高さ。layout.rs）
             if i > 0 {
-                children.push(div().h(px(5.)).flex_none().bg(rgb(pal::LINE)).into_any_element());
+                if let (Some(a), Some(b)) = (crate::views::layout::static_id(&ids[i - 1]), crate::views::layout::static_id(&id)) {
+                    children.push(crate::views::layout::hsplit(a, b, cx));
+                }
             }
             let mut slot = div().flex().flex_col().min_h_0().overflow_hidden();
             if folded {
