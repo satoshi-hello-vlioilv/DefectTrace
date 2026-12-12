@@ -17,6 +17,7 @@ Python・Flask・ブラウザ・WebView2 は要りません（版 3.8 までの 
 - 作り: `program/docs/DESKTOP.md`
 - 配り方と更新: `program/docs/DISTRIBUTION.md`
 - 検査データの形: `program/docs/DATA_FORMAT.md`
+- 設計の考え方（Arke から）: `program/docs/ARKE_DESIGN_PRINCIPLES.md`
 - 開発の決まり: `CLAUDE.md`
 
 ## v4.0 の変更
