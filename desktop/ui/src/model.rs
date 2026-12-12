@@ -572,7 +572,7 @@ impl LotModel {
     }
 
     /// 画像と欠陥の対応（/api/imgmap）。
-    fn load_imgmap(&mut self, gen: u64, cx: &mut Context<Self>) {
+    pub fn load_imgmap(&mut self, gen: u64, cx: &mut Context<Self>) {
         let (Some(lot), Some(g)) = (self.lot.clone(), self.group.clone()) else { return };
         self.phase.link = Ph::Run;
         cx.emit(ModelEvent::Progress);
