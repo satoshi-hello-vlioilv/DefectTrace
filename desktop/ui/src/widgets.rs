@@ -481,6 +481,11 @@ pub trait Squeeze: Styled + Sized {
     fn squeeze_row(self) -> Self {
         self.flex().flex_1().flex_wrap().items_center().min_w_0()
     }
+    /// 並びの中で先に縮む物（縮む物が 2 つ並ぶとき、補いの字をこちらにして、主の字〈名前〉を後まで残す）。
+    fn squeeze_first(mut self) -> Self {
+        self.style().flex_shrink = Some(1000.);
+        self
+    }
     /// 縮ませない物（ボタン・数・印）。
     fn keep(self) -> Self {
         self.flex_none()

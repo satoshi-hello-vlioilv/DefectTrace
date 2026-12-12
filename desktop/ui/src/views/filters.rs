@@ -396,8 +396,9 @@ impl FilterBar {
             .whitespace_nowrap()
             .tooltip(tip(txt.clone()))
             .child(scope_badge(if temp { "temp" } else { f["scope"].as_str().unwrap_or("") }))
-            .child(div().keep().font_weight(FontWeight::SEMIBOLD).child(f["name"].as_str().unwrap_or("").to_string()))
-            .child(div().squeeze_text().text_color(rgb(col::CHIP_SUB)).child(format!("（{txt}）")))
+            // 狭いときは中身の字（（…））から先に縮め、名前はその後で「…」に。× は縮めず必ず残す（外す手を消さない）
+            .child(div().squeeze_text().font_weight(FontWeight::SEMIBOLD).child(f["name"].as_str().unwrap_or("").to_string()))
+            .child(div().squeeze_text().squeeze_first().text_color(rgb(col::CHIP_SUB)).child(format!("（{txt}）")))
             .child(
                 div()
                     .id(SharedString::from(format!("f-off-{k}")))

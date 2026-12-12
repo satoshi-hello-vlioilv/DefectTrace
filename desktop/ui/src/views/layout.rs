@@ -590,8 +590,8 @@ pub fn block_head(id: &'static str, bn: Vec<AnyElement>, cx: &App) -> impl IntoE
                 .child(div().text_size(u(fs::XS)).child(if folded { "▸" } else { "▾" }))
                 .child(div().font_weight(FontWeight::BOLD).text_size(u(fs::MD)).child(title.clone())),
         )
-        .child(div().flex().items_center().gap(u(6.)).squeeze_box().text_color(rgb(pal::SUB)).text_size(u(fs::SM)).children(bn))
-        .child(div().flex_1())
+        // 数・名前の並びが残りの幅を全部取る（空きを別の詰め物に取られて、空きがあるのに数が「…」で切れるのを防ぐ）
+        .child(div().flex().flex_1().items_center().gap(u(6.)).squeeze_box().text_color(rgb(pal::SUB)).text_size(u(fs::SM)).children(bn))
         .child(
             div()
                 .id(SharedString::from(format!("bmore-{id}")))

@@ -17,9 +17,9 @@ use crate::views::{info, Scene};
 use crate::widgets::{btn, btn_primary, hint, tip};
 use gpui::prelude::*;
 use gpui::{
-    canvas, div, point, px, quad, rgb, size, AnyElement, App, BorderStyle, Bounds, ClickEvent, Context, CursorStyle, Entity, FontWeight,
-    Hsla, Image, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, Pixels, Point, RenderImage, ScrollEvent,
-    ScrollHandle, SharedString, Subscription, Task, TextRun, Window,
+    canvas, div, point, px, quad, rgb, size, AnyElement, App, BorderStyle, Bounds, ClickEvent, Context, Corners, CursorStyle, Entity,
+    FontWeight, Hsla, Image, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, Pixels, Point, RenderImage,
+    ScrollEvent, ScrollHandle, SharedString, Subscription, Task, TextRun, Window,
 };
 use gpui_component::input::{Input, InputEvent, InputState};
 use measure::{Mark, Scale, MAX, MIN_SPAN, NUM};
@@ -634,12 +634,16 @@ impl Viewer {
             (s.width.0 as f32, s.height.0 as f32)
         });
         let sharp = render.as_ref().and_then(|r| self.sharp_image(r, window));
+        // 描く絵: くっきりした絵があればそれ、無ければ元の絵（どちらも板が印と同じ位置・倍率で描く）
+        let art = sharp.or_else(|| render.clone());
         let marks: Vec<Mark> = self.marks.iter().copied().chain(self.drag.as_ref().map(|d| d.mark)).collect();
         let numbered = self.marks.len();
         let pic = self.pic.clone();
         let who = cx.entity_id();
         let zoom = self.zoom;
-        // 印を描く板（絵と同じ大きさ・位置。描くときに絵の範囲を覚え、計測の位置を原寸へ直すのに使う）
+        // 絵と印を描く板。絵の位置と倍率（pic）を 1 か所で決め、絵も印も同じ pic で描く
+        // （絵を img 要素に任せると、絵の画素の大きさが組み方に効いて枠からはみ出し、印とずれた。版 5.0.0 の採点で見つけた）。
+        // 描くときに絵の範囲を覚え、計測の位置を原寸へ直すのにも使う。
         let board = canvas(
             |b, _, _| b,
             move |b, _, window, cx| {
@@ -660,6 +664,10 @@ impl Viewer {
                     cx.notify(who);
                 }
                 pic.set(Some(p));
+                if let Some(art) = art.clone() {
+                    let at = Bounds::new(point(px(p.x), px(p.y)), size(px(nw * p.s), px(nh * p.s)));
+                    let _ = window.paint_image(b, at, Corners::default(), art, 0, false);
+                }
                 paint_marks(&marks, numbered, p, window, cx);
             },
         )
@@ -667,11 +675,6 @@ impl Viewer {
         .top_0()
         .left_0()
         .size_full();
-        let picture = match sharp {
-            Some(r) => Some(gpui::img(gpui::ImageSource::Render(r))),
-            None => self.shown.as_ref().map(|(_, im)| gpui::img(im.clone())),
-        }
-        .map(|i| i.size_full().object_fit(gpui::ObjectFit::Contain));
         let base = div()
             .id("vStage")
             .relative()
@@ -712,10 +715,10 @@ impl Viewer {
                         .items_center()
                         .justify_center()
                         .on_scroll(wheel)
-                        .child(div().relative().flex_none().w(px(nw * z)).h(px(nh * z)).children(picture).child(board)),
+                        .child(div().relative().flex_none().w(px(nw * z)).h(px(nh * z)).child(board)),
                 ),
             ),
-            _ => base.overflow_hidden().child(div().relative().size_full().on_scroll(wheel).children(picture).child(board)),
+            _ => base.overflow_hidden().child(div().relative().size_full().on_scroll(wheel).child(board)),
         }
     }
 
