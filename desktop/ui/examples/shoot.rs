@@ -158,7 +158,7 @@ fn main() {
         }
         for &(w, h) in &sizes {
             let ts = Arc::new(gpui_wgpu::CosmicTextSystem::new(&font));
-            let mut cx = HeadlessAppContext::with_platform(ts, Arc::new(()), gpui_platform::current_headless_renderer);
+            let mut cx = HeadlessAppContext::with_platform(ts, Arc::new(dt_ui::Assets), gpui_platform::current_headless_renderer);
             let prefs = home.join(format!("ui-prefs-{name}-{w}.json"));
             let _ = std::fs::remove_file(&prefs);
             let b = backend.clone();

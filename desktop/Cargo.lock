@@ -1380,6 +1380,7 @@ dependencies = [
  "defecttrace-desktop",
  "embed-resource",
  "gpui-component",
+ "gpui-kit-assets",
  "gpui-pre",
  "gpui-pre-platform",
  "gpui-pre-wgpu",

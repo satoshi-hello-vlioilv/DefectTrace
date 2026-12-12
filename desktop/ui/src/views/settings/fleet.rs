@@ -287,13 +287,17 @@ impl SettingsWindow {
                         (
                             None,
                             false,
-                            // 狭ければ「・3 分前」を次の段へ送る（隣の「更新を促す」に重ねない）
+                            // 状態と最後に使った時刻を 2 段に（窓の幅によらず同じ形。隣の「更新を促す」に重ねない）
                             div()
                                 .flex()
-                                .flex_wrap()
+                                .flex_col()
                                 .min_w_0()
                                 .child(state(active))
-                                .child(format!("・{}", if active { "いま".into() } else { ago(r["agoSec"].as_i64()) }))
+                                .child(div().text_color(rgb(pal::SUB)).child(if active {
+                                    "いま".into()
+                                } else {
+                                    ago(r["agoSec"].as_i64())
+                                }))
                                 .into_any_element(),
                         ),
                         (Some(W_NUDGE + 20.), true, self.nudge_btn(r, W_NUDGE, cx).into_any_element()),

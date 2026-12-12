@@ -421,7 +421,7 @@ fn main() {
     let b = brand();
     let splash: SplashShared = Arc::new(Mutex::new(SplashState::new(&b.name, &b.subtitle)));
     let slot: Arc<OnceLock<Arc<Native>>> = Arc::default();
-    gpui_platform::application().run(move |cx: &mut Gx| {
+    gpui_platform::application().with_assets(dt_ui::Assets).run(move |cx: &mut Gx| {
         dt_ui::init(cx);
         let bounds = Bounds::centered(None, size(px(1600.), px(1000.)), cx);
         let opts = WindowOptions {

@@ -11,6 +11,9 @@
 //! 窓（exe。src/exe/main.rs）と撮影の道具（examples/shoot.rs）は、問い合わせの係と覚えの場所を渡し（`install`。窓は起動画面を先に出すので
 //! `init` と `connect` に分けて）、`main_view`・`main_root` で画面を作る。
 
+/// 部品の絵の置き場（窓と撮影の道具が、アプリを作るときに渡す。無いと gpui-component の絵が描かれない）。
+pub use gpui_kit_assets::Assets;
+
 pub mod api;
 pub mod model;
 pub mod numfmt;
