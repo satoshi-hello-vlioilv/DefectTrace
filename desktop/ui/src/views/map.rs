@@ -16,7 +16,7 @@ use crate::model::{model, View};
 use crate::theme::{fs, pal, u};
 use crate::views::layout::{block, layout_state};
 use crate::views::{views, Scene};
-use crate::widgets::{seg, seg_btn, tip};
+use crate::widgets::{measure, seg, seg_btn, tip};
 use data::{col, shape_of, MapState, Shape};
 use draw::HitIndex;
 use gpui::prelude::*;
@@ -137,7 +137,7 @@ fn map_canvas<V: HasTarget + Render>(
     div()
         .id(id)
         .flex_1()
-        .min_h(px(90.))
+        .min_h(px(CANVAS_MIN))
         .w_full()
         .cursor_crosshair()
         .child(c)
@@ -447,12 +447,12 @@ fn legend(st: &Entity<MapState>, big: bool, cx: &App) -> Div {
 fn slots(row: bool, cx: &mut App) -> Div {
     let x = crate::views::pins::place_zone("mapx", cx);
     let y = crate::views::pins::place_zone("mapy", cx);
-    let cell = |e: AnyElement| div().flex_1().min_w(u(120.)).child(e);
-    let d = div().flex().gap(u(if row { 6. } else { 4. })).child(cell(x)).child(cell(y));
     if row {
-        d.flex_1().min_w(u(220.))
+        let cell = |e: AnyElement| div().flex_1().min_w(u(120.)).child(e);
+        div().flex().gap(u(6.)).child(cell(x)).child(cell(y)).flex_1().min_w(u(220.))
     } else {
-        d.flex_wrap()
+        // 右の欄では横・縦を縦に並べる（欄の幅いっぱいを 1 つずつ使い、札が名前の横に 1 段で入る。半分の幅だと札が 2 段目に落ちる）
+        div().flex().flex_col().gap(u(4.)).child(x).child(y)
     }
 }
 
@@ -589,7 +589,15 @@ fn popup<V: HasTarget + Render>(me: &mut V, window: &mut Window, cx: &mut Contex
 pub struct MapBlock {
     st: Entity<MapState>,
     t: Target,
+    /// 図の上（面・印の操作）と下（凡例・横と縦の札）の高さ（測った値。欄の最小の高さに使う）
+    top_h: Rc<std::cell::Cell<f32>>,
+    bot_h: Rc<std::cell::Cell<f32>>,
+    /// 欄が低いときの中の縦の送り
+    scroll: gpui::ScrollHandle,
 }
+
+/// 右の欄の MAP の図の最小の高さ（map_canvas の min_h と同じ）。
+const CANVAS_MIN: f32 = 90.0;
 
 impl HasTarget for MapBlock {
     fn target(&mut self) -> &mut Target {
@@ -605,7 +613,7 @@ impl MapBlock {
         let ls = layout_state(cx);
         let st2 = st.clone();
         cx.observe(&ls, move |_, _, cx| st2.update(cx, |s, cx| s.on_layout(cx))).detach();
-        MapBlock { st, t: Target::default() }
+        MapBlock { st, t: Target::default(), top_h: Rc::default(), bot_h: Rc::default(), scroll: gpui::ScrollHandle::new() }
     }
 }
 
@@ -632,32 +640,80 @@ fn head_bn(st: &Entity<MapState>, cx: &App) -> Vec<AnyElement> {
             m.update(cx, |m, cx| m.set_view(if big { View::Grid } else { View::Map }, cx));
         })
         .child(if big { "⤡ 右へ戻す" } else { "⤢ 中央で大きく" });
-    vec![div().whitespace_nowrap().child(st.read(cx).title(cx)).into_any_element(), go.into_any_element()]
+    // 狭い欄では、数（58件〈画像あり 9〉）の方を … で省き、ボタンは切らない
+    vec![
+        div().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(st.read(cx).title(cx)).into_any_element(),
+        go.into_any_element(),
+    ]
+}
+
+impl MapBlock {
+    /// 欄の最小の高さ（見出し・操作・図の最小・凡例・横と縦の札が切れずに入る高さ。shell.rs が欄に取る）。
+    /// 中央に大きく出している間は見出しだけなので 0。
+    pub fn min_height(&self, cx: &App) -> f32 {
+        let (t, b) = (self.top_h.get(), self.bot_h.get());
+        if model(cx).read(cx).view == View::Map || t <= 0.0 {
+            return 0.0;
+        }
+        // 見出し 32・上下の余白 4+4・間 6×2
+        32.0 + 8.0 + 12.0 + t + CANVAS_MIN + b
+    }
 }
 
 impl Render for MapBlock {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let st = self.st.clone();
+        let who = cx.entity_id();
         let bn = head_bn(&st, cx);
         // 中央の MAP を出している間は、操作も描く先もあちら（ここは見出しだけ）
         if model(cx).read(cx).view == View::Map {
             return block("map", bn, div(), cx);
         }
+        // 欄が低すぎて入りきらないとき（shell.rs が最小の高さを減らしたとき）は、中を縦に送って凡例・横と縦の札まで届く
+        let body = div()
+            .id("mapBody")
+            .track_scroll(&self.scroll)
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .px(u(8.))
+            .py(u(4.))
+            .gap(u(6.))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_none()
+                    .gap(u(6.))
+                    .relative()
+                    .child(div().flex().flex_none().items_center().gap(u(6.)).child(side_seg(&st, cx)))
+                    .child(mark_bar(&st, false, window, cx).flex_none())
+                    .child(measure(self.top_h.clone(), false, who)),
+            )
+            .child(map_canvas("map", &st, self.t.hit.clone(), self.t.hover.map(|h| h.0), cx))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_none()
+                    .gap(u(6.))
+                    .relative()
+                    .child(legend(&st, false, cx).flex_none())
+                    .child(slots(false, cx).flex_none())
+                    .children(msg(&st, cx))
+                    .child(measure(self.bot_h.clone(), false, who)),
+            );
+        // 送れるときは、つまみをいつも出す（下に凡例・札が隠れていることが見える）
         let body = div()
             .flex()
             .flex_col()
             .flex_1()
             .min_h_0()
-            .overflow_hidden()
-            .px(u(8.))
-            .py(u(4.))
-            .gap(u(6.))
-            .child(div().flex().flex_none().items_center().gap(u(6.)).child(side_seg(&st, cx)))
-            .child(mark_bar(&st, false, window, cx).flex_none())
-            .child(map_canvas("map", &st, self.t.hit.clone(), self.t.hover.map(|h| h.0), cx))
-            .child(legend(&st, false, cx).flex_none())
-            .child(slots(false, cx).flex_none())
-            .children(msg(&st, cx));
+            .relative()
+            .child(body)
+            .child(gpui_component::scroll::Scrollbar::vertical(&self.scroll).mode(gpui_component::scroll::ScrollbarMode::Always));
         let pop = popup(self, window, cx);
         div().size_full().child(block("map", bn, body, cx)).children(pop).into_any_element()
     }

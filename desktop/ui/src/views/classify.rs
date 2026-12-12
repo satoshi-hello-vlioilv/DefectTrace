@@ -523,13 +523,13 @@ impl ClassifyView {
         let gid = g.id.clone();
         let editing = self.edit.as_ref().filter(|(id, _)| *id == g.id).map(|(_, st)| st.clone());
         let name: AnyElement = match editing {
-            Some(st) => Input::new(&st).text_size(u(fs::MD)).flex_1().min_w_0().into_any_element(),
+            Some(st) => Input::new(&st).text_size(u(fs::MD)).flex_1().min_w(u(NAME_MIN)).into_any_element(),
             None => {
                 let gid2 = gid.clone();
                 div()
                     .id(SharedString::from(format!("cls-nm-{gid}")))
                     .flex_1()
-                    .min_w_0()
+                    .min_w(u(NAME_MIN))
                     .overflow_hidden()
                     .text_ellipsis()
                     .whitespace_nowrap()
@@ -656,15 +656,17 @@ impl ClassifyView {
                 .items_center()
                 .gap(u(8.))
                 .child(div().flex_none().w(u(18.)).text_center().text_size(u(14.)).text_color(col).child(mk))
-                .child(name)
+                // 名前と数: 狭い欄では数を名前の下の段へ送る（名前は NAME_MIN より縮めない。… だけにしない）
                 .child(
-                    div()
-                        .flex_none()
-                        .font_family(mono_font())
-                        .text_size(u(fs::SM))
-                        .text_color(rgb(pal::SUB))
-                        .whitespace_nowrap()
-                        .child(format!("見本 {}/{NEED} ・ {hit} 枚", g.examples.len())),
+                    div().flex().flex_1().min_w_0().flex_wrap().items_center().gap_x(u(8.)).child(name).child(
+                        div()
+                            .flex_none()
+                            .font_family(mono_font())
+                            .text_size(u(fs::SM))
+                            .text_color(rgb(pal::SUB))
+                            .whitespace_nowrap()
+                            .child(format!("見本 {}/{NEED} ・ {hit} 枚", g.examples.len())),
+                    ),
                 )
                 .child(del),
         )
@@ -676,6 +678,9 @@ impl ClassifyView {
         .into_any_element()
     }
 }
+
+/// グループの名前の最小の幅（4〜5 字が読める）。
+const NAME_MIN: f32 = 72.0;
 
 /// 説明の行の高さ（12px の字の 1.45 倍）。
 fn rems_lh() -> gpui::Pixels {

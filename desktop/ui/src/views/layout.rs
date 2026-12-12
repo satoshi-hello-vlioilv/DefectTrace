@@ -969,6 +969,19 @@ pub fn scenes() -> Vec<Scene> {
             },
             settle_ms: 300,
         },
+        // 画像を大きく
+        Scene {
+            name: "layout-big",
+            run: |w, cx| {
+                let h = f32::from(w.viewport_size().height);
+                layout_state(cx).update(cx, |s, cx| s.preset("big", h, cx))
+            },
+            settle_ms: 300,
+        },
+        // 欄の数: 左・中（右の欄のブロックが左へ寄る）
+        Scene { name: "layout-lc", run: |_, cx| layout_state(cx).update(cx, |s, cx| s.set_mode("lc", cx)), settle_ms: 300 },
+        // 欄の数: 中・右（左の欄のブロックが右へ寄る）
+        Scene { name: "layout-cr", run: |_, cx| layout_state(cx).update(cx, |s, cx| s.set_mode("cr", cx)), settle_ms: 300 },
     ]
 }
 

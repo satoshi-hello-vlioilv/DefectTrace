@@ -39,6 +39,8 @@ pub struct MainView {
     layout: Entity<LayoutState>,
     resize: Option<Resize>,
     ready: bool,
+    /// 欄の高さ（測った値。ブロックの最小の高さが欄に入りきるかを見る）
+    col_h: std::rc::Rc<std::cell::Cell<f32>>,
 }
 
 impl MainView {
@@ -56,7 +58,7 @@ impl MainView {
         m.update(cx, |m, cx| m.load_pins_first(cx));
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        MainView { focus, views, layout, resize: None, ready: false }
+        MainView { focus, views, layout, resize: None, ready: false, col_h: Default::default() }
     }
 
     // ------------------------------------------------------------ 見出し帯
@@ -220,6 +222,22 @@ impl MainView {
             ids.iter().map(|id| (id.clone(), ls.layout.w.get(id).copied().unwrap_or(1.0), ls.shows_folded(id))).collect();
         let open_sum = weights.iter().filter(|x| !x.2).map(|x| x.1).sum::<f32>().max(f32::EPSILON);
         let v = &self.views;
+        // 最小の高さ（木・MAP）。欄に入りきらないときは MAP の分を減らす（ほかのブロックの見出しと木を押し出さない。
+        // 減らした分は MAP の中を縦に送って見る）
+        const HEAD: f32 = 32.0;
+        const SPLIT: f32 = 8.0;
+        let tree_min = if weights.iter().any(|x| x.0 == "tree" && !x.2) { v.tree.read(cx).min_height() } else { 0.0 };
+        let others =
+            weights.iter().filter(|x| x.0 != "tree" && x.0 != "map").count() as f32 * HEAD + weights.len().saturating_sub(1) as f32 * SPLIT;
+        let col_h = self.col_h.get();
+        let map_min = {
+            let want = v.map.read(cx).min_height(cx);
+            if col_h > 0.0 {
+                want.min((col_h - tree_min - others).max(HEAD))
+            } else {
+                want
+            }
+        };
         let mut children: Vec<AnyElement> = vec![];
         for (i, (id, w, folded)) in weights.into_iter().enumerate() {
             let view: AnyElement = match id.as_str() {
@@ -246,12 +264,26 @@ impl MainView {
                 slot.style().flex_basis = Some(px(0.).into());
                 // ロットの木は、置き場を開いても木の行が隠れない高さより低くしない（版 4.14 の .blk[data-blk=tree] の最小の高さ）
                 if id == "tree" {
-                    slot = slot.min_h(px(v.tree.read(cx).min_height()));
+                    slot = slot.min_h(px(tree_min));
+                }
+                // MAP は、図の下の凡例・横と縦の札が欄の下端で切れない高さより低くしない（欄に入りきる範囲で）
+                if id == "map" {
+                    slot = slot.min_h(px(map_min));
                 }
             }
             children.push(slot.child(view).into_any_element());
         }
-        div().flex().flex_col().flex_none().w(px(width)).h_full().min_h_0().bg(rgb(pal::PANE)).children(children)
+        div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .w(px(width))
+            .h_full()
+            .min_h_0()
+            .bg(rgb(pal::PANE))
+            .relative()
+            .child(crate::widgets::measure(self.col_h.clone(), false, cx.entity_id()))
+            .children(children)
     }
 
     /// 欄の境目（ドラッグで幅を変える）。rev: 右の欄（左へ動かすと広がる）。
