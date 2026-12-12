@@ -711,8 +711,8 @@ impl TreeView {
                 model(cx).update(cx, |m, cx| m.open_lot(lot, cx));
             })
             .children(spans)
-            .child(div().flex_1().min_w(px(4.)))
-            .children(flags);
+            // 旗は右へ寄せる（版 4.14 の .fl{margin-left:auto}。詰め物を挟むと、その最小の幅と間の 1 つ分〈約 10px〉だけ字が先に削られた）
+            .when(!flags.is_empty(), |d| d.child(div().ml_auto().flex().flex_none().items_center().gap(u(6.)).children(flags)));
         div().w_full().pl(px(8.0 * n.depth as f32) + px(2.)).pr(px(2.)).child(row).into_any_element()
     }
 }
