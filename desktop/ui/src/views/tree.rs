@@ -23,3 +23,12 @@ impl Render for TreeView {
 pub fn scenes() -> Vec<Scene> {
     vec![]
 }
+
+/// ロット表の範囲: 木で最後に押した節（設備・年・月・日）と、設備からその節までの道（押すと広げられる）。
+#[derive(Clone, Debug, PartialEq)]
+pub struct Scope {
+    pub path: String,
+    pub eq: String,
+    /// (節の場所, 見出しの名前) を設備から順に
+    pub crumbs: Vec<(String, String)>,
+}

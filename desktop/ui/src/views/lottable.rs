@@ -8,6 +8,9 @@ use gpui::{Context, Window};
 pub struct LotTable {}
 
 impl LotTable {
+    /// ロット表の範囲を替える（木で節を押したとき・ロット表の窓に替えたとき、木が呼ぶ）。
+    pub fn set_scope(&mut self, _scope: Option<crate::views::tree::Scope>, _cx: &mut Context<Self>) {}
+
     /// 見方の切り替え・タブの横に出す数（まだ無ければ None）。
     pub fn tab_count(&self) -> Option<usize> {
         None
