@@ -49,3 +49,6 @@ panic = "abort"
 # 試験・開発でも画像の処理は速く（縮小・展開は最適化しないと 10 倍以上遅い）
 [profile.dev.package."*"]
 opt-level = 3
+# 依存（GPUI など）のデバッグ情報は持たない。持つと試しの exe が 1 GB を超え、更新の通し（cargo xtask verify-update）で
+# 配る ZIP の上限（update.rs の MAX_BYTES）に掛かる。自分の箱（中身・画面・道具）のデバッグ情報は残る
+debug = false

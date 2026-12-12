@@ -122,6 +122,9 @@ pub fn apply(cx: &mut App) {
     t.colors.border = c(pal::LINE);
     t.colors.input = c(pal::LINE);
     t.colors.primary = c(pal::ACC);
+    // つまみ（MAP の大きさ・濃さ、転写・ピッチの幅差）は主の色。部品集の既定（黒の帯）のままだと部ごとに色がばらつく
+    t.colors.slider_bar = c(pal::ACC);
+    t.colors.slider_thumb = c(pal::PANE);
     t.colors.primary_hover = c(0x174a8c);
     t.colors.primary_foreground = c(pal::PANE);
     t.colors.ring = c(pal::FOCUS);
