@@ -33,6 +33,9 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 # 窓を開く（この OS の描き手と字の仕組み）
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.16", default-features = false, features = ["font-kit", "wayland", "x11"] }
 
+# ロット表の式（extract・match など。中身 dt_core が使っている物と同じ版。新しい箱は増えない）
+regex = "1"
+
 # ショートカットを作る（src/exe/lnk.rs）・プロセスを PID で見る（src/exe/proc.rs）・1 つだけ起動（src/exe/single.rs）
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_System_Com", "Win32_UI_Shell", "Win32_Storage_FileSystem"] }
