@@ -674,10 +674,9 @@ impl TreeView {
                         spans.push(mono(t, true, false).into_any_element());
                     } else if file == "@lot" {
                         flush(&mut run, &mut spans);
-                        // 時刻は最後まで残す（縮みにくくする。ほかの項目が先に … になる）
-                        let mut e = mono(t, false, true).min_w_0().overflow_hidden().text_ellipsis();
-                        e.style().flex_shrink = Some(0.05);
-                        spans.push(e.into_any_element());
+                        // 時刻（5 字）は縮めない。縮める側を 1 つ（まとめた字）に絞り、時刻と材質などが両方「…」になるのを防ぐ
+                        // （縮む物が 2 つあると縮み方の配り方で時刻が先に切れた。版 5.0.0 の採点で見つけた）
+                        spans.push(mono(t, false, true).into_any_element());
                     } else if !t.is_empty() {
                         run.push(t);
                     }
