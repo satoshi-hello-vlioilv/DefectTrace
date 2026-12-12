@@ -4,7 +4,10 @@
 
 use crate::theme::{fs, mono_font, pal, u};
 use gpui::prelude::*;
-use gpui::{anchored, deferred, div, px, rgb, rgba, AnyElement, App, Div, ElementId, FontWeight, Hsla, SharedString, Stateful, Window};
+use gpui::{
+    anchored, canvas, deferred, div, px, rgb, rgba, AnyElement, App, Div, ElementId, FontWeight, Hsla, Pixels, SharedString, Stateful,
+    Window,
+};
 
 /// 字の説明（指を乗せると出る）。`.tooltip(tip("…"))`
 pub fn tip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView + 'static {
@@ -494,8 +497,33 @@ pub trait Squeeze: Styled + Sized {
 impl<T: Styled + Sized> Squeeze for T {}
 
 /// 送りの棒の分の空き（部品集の棒は中身の上に重ねて描く〈つまみ 6px・端から 4px〉ので、中身の右〈横の棒なら下〉にこの幅を取り、
-/// 札・枠に被らせない。版 4.14 の overflow:auto〈棒の分だけ中身が狭まる〉に当たる。常に取るので、はみ出しの有無で中身が動かない）。
+/// 札・枠に被らせない。版 4.14 の overflow:auto〈棒の分だけ中身が狭まる〉に当たる）。
 pub const BAR_GUTTER: f32 = 12.;
+
+/// 縦にはみ出しているか（前に描いたときの測り。まだ描いていなければ false）。
+pub fn overflows_y<H: gpui_component::scroll::ScrollbarHandle>(h: &H) -> bool {
+    f32::from(h.content_size().height - h.viewport_bounds().size.height) > 0.5
+}
+
+/// 縦の棒と、その空き（版 4.14 の overflow:auto と同じく、はみ出しているときだけ棒の分の空きを取る。
+/// はみ出さない欄では字を 1 字も削らない）。`(空きの幅, 枠に足す物)` を返す。中身は右に空きの幅を取り、枠は `relative` にして足す物を入れる。
+/// はみ出しの有無は前に描いたときの測りで決めるので、描いた後に変わっていたら描き直す（空きを取ると幅が狭まり、はみ出しは減らないので行き来しない）。
+pub fn vbar_auto<H: gpui_component::scroll::ScrollbarHandle + Clone>(h: &H) -> (Pixels, [AnyElement; 2]) {
+    let used = overflows_y(h);
+    let h2 = h.clone();
+    let watch = canvas(
+        |_, _, _| (),
+        move |_, _, window, _| {
+            if overflows_y(&h2) != used {
+                window.refresh();
+            }
+        },
+    )
+    .absolute()
+    .size_0()
+    .into_any_element();
+    (px(if used { BAR_GUTTER } else { 0. }), [vbar(h).into_any_element(), watch])
+}
 
 /// 縦の送りの棒（はみ出すときは常に出す。隠れた行があると分かるように。どの一覧・ブロックもこれで揃える）。
 /// 置く枠は `relative`、中身は右に `BAR_GUTTER` の空きを取る。

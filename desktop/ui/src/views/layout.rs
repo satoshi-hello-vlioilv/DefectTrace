@@ -655,6 +655,7 @@ fn block_body(
     scrolls: &std::cell::RefCell<HashMap<&'static str, gpui::ScrollHandle>>,
 ) -> AnyElement {
     let sc = scrolls.borrow_mut().entry(id).or_default().clone();
+    let (gutter, bar) = crate::widgets::vbar_auto(&sc);
     div()
         .relative()
         .flex()
@@ -669,9 +670,9 @@ fn block_body(
                 .flex_col()
                 .size_full()
                 .overflow_y_scroll()
-                .child(div().flex().flex_col().flex_none().min_h_full().pr(px(crate::widgets::BAR_GUTTER)).child(body)),
+                .child(div().flex().flex_col().flex_none().min_h_full().pr(gutter).child(body)),
         )
-        .child(crate::widgets::vbar(&sc))
+        .children(bar)
         .into_any_element()
 }
 

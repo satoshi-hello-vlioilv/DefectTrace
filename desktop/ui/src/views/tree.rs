@@ -811,6 +811,7 @@ impl Render for TreeView {
                 )
             });
         let n = self.rows.len();
+        let (gutter, bar) = crate::widgets::vbar_auto(&self.scroll);
         let list = uniform_list(
             "tree",
             n,
@@ -822,10 +823,10 @@ impl Render for TreeView {
         .track_scroll(&self.scroll)
         .size_full()
         .py(u(4.))
-        .pr(px(crate::widgets::BAR_GUTTER));
-        // 木がはみ出すときは送りの棒を出す（ほかのブロックの中身〈layout.rs の block_body〉と同じ widgets::vbar。
+        .pr(gutter);
+        // 木がはみ出すときは送りの棒を出す（ほかのブロックの中身〈layout.rs の block_body〉と同じ widgets::vbar_auto。
         // 無いと、隠れた行〈2 つ目のロット・ほかの設備〉が無いように見える。版 5.0.0 の採点で見つけた）
-        let list = div().relative().flex_1().min_h_0().child(list).child(crate::widgets::vbar(&self.scroll));
+        let list = div().relative().flex_1().min_h_0().child(list).children(bar);
         let legend = div()
             .flex()
             .flex_none()
