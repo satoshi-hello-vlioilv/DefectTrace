@@ -60,8 +60,8 @@ xtask = { path = "xtask" }
 
 # 作業用の道具（cargo xtask。xtask/）も同じ場所で作り、試験する（cargo build・test・clippy が両方を見る）
 [workspace]
-members = [".", "xtask"]
-default-members = [".", "xtask"]
+members = [".", "xtask", "ui"]
+default-members = [".", "xtask", "ui"]
 
 [profile.release]
 opt-level = 3

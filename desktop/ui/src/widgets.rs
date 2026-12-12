@@ -1,0 +1,302 @@
+//! 共通の部品（同じ物は同じ形・同じ色: ボタン・切り替え・札・ブロックの見出し・窓の枠・表の行）。
+//!
+//! どれも `Stateful<Div>`・`Div` を返すので、呼ぶ側が `.on_click(…)`・`.tooltip(…)` などを足す。
+
+use crate::theme::{fs, mono_font, pal, u};
+use gpui::prelude::*;
+use gpui::{div, px, rgb, rgba, AnyElement, App, Div, ElementId, FontWeight, Hsla, SharedString, Stateful, Window};
+
+/// 字の説明（指を乗せると出る）。`.tooltip(tip("…"))`
+pub fn tip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView + 'static {
+    let t: SharedString = text.into();
+    move |w, cx| gpui_component::tooltip::Tooltip::new(t.clone()).build(w, cx)
+}
+
+/// ボタンの形（色と指を乗せたときの見た目は、呼ぶ形ごとに 1 度だけ決める。GPUI は hover を 2 度決められない）。
+fn btn_base(id: impl Into<ElementId>, label: impl IntoElement) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(u(4.))
+        .px(u(10.))
+        .py(u(3.))
+        .border_1()
+        .border_color(rgb(pal::LINE))
+        .rounded(u(4.))
+        .bg(rgb(pal::PANE))
+        .text_color(rgb(pal::TXT))
+        .text_size(u(fs::MD))
+        .whitespace_nowrap()
+        .cursor_pointer()
+        .child(label)
+}
+
+/// ふつうのボタン（白地・灰の線）。
+pub fn btn(id: impl Into<ElementId>, label: impl IntoElement) -> Stateful<Div> {
+    btn_base(id, label).hover(|s| s.border_color(rgb(pal::ACC))).active(|s| s.bg(rgb(pal::ACCBG)))
+}
+
+/// 主のボタン（青地・白字。その場でいちばん押す物に 1 つだけ）。
+pub fn btn_primary(id: impl Into<ElementId>, label: impl IntoElement) -> Stateful<Div> {
+    btn_base(id, label).bg(rgb(pal::ACC)).border_color(rgb(pal::ACC)).text_color(rgb(pal::PANE)).hover(|s| s.bg(rgb(0x174a8c)))
+}
+
+/// 見出し帯（紺）の上のボタン（透明・淡い字）。
+pub fn btn_ghost(id: impl Into<ElementId>, label: impl IntoElement) -> Stateful<Div> {
+    btn_base(id, label)
+        .bg(gpui::transparent_black())
+        .border_color(rgb(pal::HEAD_LINE))
+        .text_color(rgb(pal::HEAD_TXT))
+        .text_size(u(fs::SM))
+        .hover(|s| s.bg(rgba(0xffffff22)).border_color(rgb(pal::HEAD_TXT)))
+}
+
+/// 小さいボタン（欄の中の「項目▾」など）。
+pub fn btn_mini(id: impl Into<ElementId>, label: impl IntoElement) -> Stateful<Div> {
+    btn(id, label).px(u(6.)).py(u(1.)).text_size(u(fs::SM)).text_color(rgb(pal::SUB))
+}
+
+/// 字だけのボタン（下線。「今後たずねない」など、従の操作）。
+pub fn btn_link(id: impl Into<ElementId>, label: impl IntoElement) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex_none()
+        .px(u(4.))
+        .text_color(rgb(pal::SUB))
+        .underline()
+        .cursor_pointer()
+        .whitespace_nowrap()
+        .hover(|s| s.text_color(rgb(pal::ACC)))
+        .child(label)
+}
+
+/// 切り替えの組（seg）の入れ物。中に `seg_btn` を並べる。
+pub fn seg() -> Div {
+    div().flex().flex_none().items_center().border_1().border_color(rgb(pal::LINE)).rounded(u(4.)).bg(rgb(pal::PANE)).overflow_hidden()
+}
+
+/// 切り替えの 1 つ（on: 選んでいる。青地・白字）。
+pub fn seg_btn(id: impl Into<ElementId>, label: impl IntoElement, on: bool) -> Stateful<Div> {
+    let d = div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(u(4.))
+        .px(u(10.))
+        .py(u(3.))
+        .text_size(u(fs::MD))
+        .whitespace_nowrap()
+        .cursor_pointer()
+        .border_l_1()
+        .border_color(rgb(pal::LINE))
+        .child(label);
+    if on {
+        d.bg(rgb(pal::ACC)).text_color(rgb(pal::PANE))
+    } else {
+        d.text_color(rgb(pal::TXT)).hover(|s| s.bg(rgb(pal::ACCBG)))
+    }
+}
+
+/// 札の種類（色の意味）。
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Tone {
+    /// 記録落ちの可能性（赤地・白字）: 多量・上限・HDD
+    Alert,
+    /// 確かめる物なし（灰）: 画像なし
+    Plain,
+    /// 主の色（青）: 表の範囲・数
+    Info,
+    /// 注意（琥珀）
+    Warn,
+    /// 良い（緑）
+    Ok,
+}
+
+/// 小さな札（多量 5・画像なし・表の範囲 など）。色だけで区別しないよう、必ず字を入れる。
+pub fn flag(text: impl Into<SharedString>, tone: Tone) -> Div {
+    let (bg, fg, line) = match tone {
+        Tone::Alert => (pal::NG, pal::PANE, pal::NG),
+        Tone::Plain => (pal::PLAIN_SOFT, pal::PLAIN_INK, pal::LINE),
+        Tone::Info => (pal::ACC, pal::PANE, pal::ACC),
+        Tone::Warn => (pal::AMBER_SOFT, pal::AMBER_INK, pal::AMBER),
+        Tone::Ok => (pal::OK_SOFT, pal::OK_INK, pal::OK),
+    };
+    div()
+        .flex_none()
+        .px(u(4.))
+        .rounded(u(3.))
+        .border_1()
+        .border_color(rgb(line))
+        .bg(rgb(bg))
+        .text_color(rgb(fg))
+        .text_size(u(fs::XS))
+        .font_weight(FontWeight::BOLD)
+        .whitespace_nowrap()
+        .line_height(u(16.))
+        .child(text.into())
+}
+
+/// 数の札（タブの横の 2・9 など。丸い青地）。
+pub fn count_badge(n: impl Into<SharedString>) -> Div {
+    div()
+        .flex_none()
+        .px(u(6.))
+        .rounded(u(9.))
+        .bg(rgb(pal::ACC))
+        .text_color(rgb(pal::PANE))
+        .text_size(u(fs::XS))
+        .font_weight(FontWeight::BOLD)
+        .line_height(u(16.))
+        .child(n.into())
+}
+
+/// 薄い説明の字。
+pub fn hint(text: impl Into<SharedString>) -> Div {
+    div().text_color(rgb(pal::SUB)).text_size(u(fs::SM)).p(u(2.)).child(text.into())
+}
+
+/// 何も無いときの真ん中の字（「左のツリーからロットを選択」など）。
+pub fn empty(text: impl Into<SharedString>) -> Div {
+    div().flex().flex_1().items_center().justify_center().p(u(30.)).text_color(rgb(pal::SUB)).child(text.into())
+}
+
+/// 等幅の字（数・時刻・ファイル名）。
+pub fn mono(text: impl Into<SharedString>) -> Div {
+    div().font_family(mono_font()).child(text.into())
+}
+
+/// 名前と値の 1 行（画像情報・ロット情報の表）。値は右寄せの等幅（num）か、左寄せ。
+pub fn kv_row(k: impl Into<SharedString>, v: impl Into<SharedString>, num: bool) -> Div {
+    let v = div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(v.into());
+    div()
+        .flex()
+        .items_center()
+        .gap(u(8.))
+        .px(u(6.))
+        .py(u(3.))
+        .border_b_1()
+        .border_color(rgb(pal::LINE2))
+        .child(div().flex_none().w(u(150.)).text_color(rgb(pal::TXT)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(k.into()))
+        .child(if num { v.text_right().font_family(mono_font()) } else { v })
+}
+
+/// 表示項目の札（ピン）。label は茶の太字、値は等幅。×（外す）は呼ぶ側が `x` に渡す。
+pub fn chip(label: impl Into<SharedString>, value: Option<SharedString>, x: Option<AnyElement>) -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(u(4.))
+        .max_w_full()
+        .pl(u(8.))
+        .pr(u(4.))
+        .py(u(1.))
+        .rounded(u(12.))
+        .border_1()
+        .border_color(rgb(pal::PIN_LINE))
+        .bg(rgb(pal::PINBG))
+        .text_size(u(fs::SM))
+        .whitespace_nowrap()
+        .child(div().text_color(rgb(pal::PIN)).font_weight(FontWeight::BOLD).overflow_hidden().text_ellipsis().child(label.into()))
+        .children(value.map(|v| div().font_family(mono_font()).overflow_hidden().text_ellipsis().child(v)))
+        .children(x)
+}
+
+/// 札の × ボタン（外す）。
+pub fn chip_x(id: impl Into<ElementId>) -> Stateful<Div> {
+    div().id(id).px(u(3.)).text_color(rgb(pal::SUB)).cursor_pointer().hover(|s| s.text_color(rgb(pal::NG))).child("×")
+}
+
+/// ドロップ先の欄（点線の枠・左に小さな名前「一覧」「画像表示」など）。over: 持って来ている間（緑）。
+pub fn drop_zone(label: impl Into<SharedString>, over: bool) -> Div {
+    let d = div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(u(4.))
+        .min_h(u(24.))
+        .px(u(4.))
+        .py(u(2.))
+        .border_1()
+        .border_dashed()
+        .border_color(rgb(pal::LINE))
+        .rounded(u(4.))
+        .child(div().text_size(u(fs::XS)).text_color(rgb(pal::SUB)).font_weight(FontWeight::BOLD).mr(u(2.)).child(label.into()));
+    if over {
+        d.bg(rgb(pal::DROP)).border_color(rgb(pal::OK))
+    } else {
+        d
+    }
+}
+
+/// 窓（重ねて出す小窓）の枠: 見出し（名前・説明・右の操作・×）と中身。外の暗い幕は shell が敷く。
+pub fn dialog_frame(
+    title: impl Into<SharedString>,
+    sub: impl Into<SharedString>,
+    right: Vec<AnyElement>,
+    close: Stateful<Div>,
+    body: impl IntoElement,
+) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .bg(rgb(pal::PANE))
+        .rounded(u(8.))
+        .border_1()
+        .border_color(rgb(pal::LINE))
+        .shadow_lg()
+        .overflow_hidden()
+        .child(
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(u(10.))
+                .px(u(14.))
+                .py(u(8.))
+                .border_b_1()
+                .border_color(rgb(pal::LINE))
+                .child(div().text_size(u(fs::LG)).font_weight(FontWeight::BOLD).child(title.into()))
+                .child(div().text_color(rgb(pal::SUB)).text_size(u(fs::SM)).child(sub.into()))
+                .child(div().flex_1())
+                .children(right)
+                .child(close),
+        )
+        .child(div().flex().flex_col().flex_1().min_h_0().child(body))
+}
+
+/// 窓を閉じる ×。
+pub fn close_x(id: impl Into<ElementId>) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex_none()
+        .size(u(28.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(u(4.))
+        .text_size(u(18.))
+        .text_color(rgb(pal::SUB))
+        .cursor_pointer()
+        .hover(|s| s.bg(rgb(pal::LINE2)).text_color(rgb(pal::TXT)))
+        .tooltip(tip("閉じる（Esc）"))
+        .child("×")
+}
+
+/// 色の点（面・分類の印の前に）。
+pub fn dot(color: Hsla) -> Div {
+    div().flex_none().size(u(8.)).rounded(u(4.)).bg(color)
+}
+
+/// 縦の空き。
+pub fn spacer() -> Div {
+    div().flex_1()
+}
+
+/// 1px の区切り線（横）。
+pub fn hr() -> Div {
+    div().h(px(1.)).bg(rgb(pal::LINE))
+}

@@ -1,0 +1,28 @@
+[package]
+name = "defecttrace-ui"
+version = "4.14.0"
+description = "DefectTrace（検査計画像ビュワー）の画面（GPUI）"
+edition = "2021"
+rust-version = "1.100"
+publish = false
+
+# 画面（GPUI）。窓（exe）・撮影の道具（examples/shoot.rs）・自己診断が同じ物を使う。中身（検査データ・画像・解析）は dt_core
+[lib]
+name = "dt_ui"
+path = "src/lib.rs"
+
+[dependencies]
+dt_core = { package = "defecttrace-desktop", path = "..", default-features = false }
+# GPUI（Zed の GPU 描画の画面の仕組み。crates.io の写し gpui-pre）と、その上の部品集（入力欄〈日本語の IME〉・選ぶ欄・つまみ など）
+gpui = { package = "gpui-pre", version = "=0.3.16" }
+gpui-component = "=0.13.0"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+
+[dev-dependencies]
+# 撮影の道具（examples/shoot.rs）: 窓を出さずに描いて PNG にする（wgpu の描き手・試しの仕組み）
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.16", default-features = false, features = ["font-kit", "wayland", "x11", "test-support"] }
+gpui_wgpu = { package = "gpui-pre-wgpu", version = "=0.3.16" }
+image = { version = "0.25", default-features = false, features = ["png"] }
+xtask = { path = "../xtask" }
