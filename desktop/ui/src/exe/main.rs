@@ -36,6 +36,8 @@ use updater::Updater;
 const QUIT_DELAY: Duration = Duration::from_millis(150);
 /// 入れ替えた直後の版で、画面が「開けた」（/__desktop/ready）と言うまで待つ長さ。過ぎたら前の版へ戻して開き直す。
 const READY_LIMIT: Duration = Duration::from_secs(30);
+/// 前の窓から渡されて開いたとき、前の窓が印を手放すのを待つ長さ。
+const HANDED_PATIENCE: Duration = Duration::from_secs(15);
 /// 窓の見回り（起動画面の描き直し・中身の係ができたか・2 つ目の窓の頼み）の間。
 const TICK: Duration = Duration::from_millis(100);
 /// 起動画面のアイコン（作るとき build.rs が xtask/src/icon.rs で描く）。
@@ -60,6 +62,7 @@ pub(crate) fn exit_soon(code: i32, why: &str) {
     let why = why.to_string();
     std::thread::spawn(move || {
         std::thread::sleep(QUIT_DELAY);
+        single::release();
         log(&format!("EXIT {why}"));
         std::process::exit(code);
     });
@@ -326,7 +329,9 @@ fn dev_mode() -> bool {
 /// 起動のはじめ（窓を作る前）: 入口なら版ごとの写しへ渡す。共有などの配る形・配る入口は、窓の中で写す仕事を決める。→ 渡したら true
 fn hand_off() -> bool {
     if let Some(pid) = arg_u32("--wait-pid") {
-        proc::wait_gone(pid, Duration::from_secs(30));
+        if !proc::wait_gone(pid, Duration::from_secs(30)) {
+            log(&format!("START 前の窓（{pid}）が 30 秒で終わらないので、待たずに開きます"));
+        }
     }
     let Ok(me) = std::env::current_exe() else { return false };
     let b = brand();
@@ -362,12 +367,12 @@ fn hand_off() -> bool {
 }
 
 /// 窓の見回り: 起動画面を描き直し、中身の係ができたら画面へ差し替え、2 つ目の窓に頼まれたら前に出る。
-async fn watch(win: WindowHandle<Splash>, slot: Arc<OnceLock<Arc<Native>>>, mut single: Option<single::Instance>, cx: &mut AsyncApp) {
+async fn watch(win: WindowHandle<Splash>, slot: Arc<OnceLock<Arc<Native>>>, cx: &mut AsyncApp) {
     let any = win.into();
     let mut shown = false;
     loop {
         cx.background_executor().timer(TICK).await;
-        let woken = single.as_mut().is_some_and(|s| s.woken());
+        let woken = single::woken();
         let next = (!shown).then(|| slot.get().cloned()).flatten();
         let r = cx.update_window(any, |_, window, cx| {
             if woken {
@@ -395,18 +400,21 @@ fn main() {
         return;
     }
     let root = locate::local_root();
-    let single = match single::acquire(&root) {
-        Ok(Some(i)) => Some(i),
+    // 前の窓から渡されて開いた（更新・開き直し・この PC へ写した後）なら、前の窓が終わりきるまで少し待って握る
+    let handed = arg_u32("--wait-pid").is_some();
+    match single::acquire_within(&root, if handed { HANDED_PATIENCE } else { Duration::ZERO }) {
+        Ok(Some(i)) => single::hold(i),
         Ok(None) => {
             // もう開いている: その窓を前に出してもらって終わる
+            log(&format!(
+                "START ほかの窓が開いているので、前に出すよう頼んで閉じます{}",
+                if handed { "（渡されて開いたが、印が空かない）" } else { "" }
+            ));
             single::wake(&root);
             return;
         }
-        Err(e) => {
-            log(&format!("START 1 つだけ起動の印を握れません（そのまま開きます）: {e}"));
-            None
-        }
-    };
+        Err(e) => log(&format!("START 1 つだけ起動の印を握れません（そのまま開きます）: {e}")),
+    }
     if selftest_on() {
         selftest::arm();
     }
@@ -434,6 +442,7 @@ fn main() {
         // 窓を閉じたら終わる（更新の係などの裏の糸は待たない）
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
+                single::release();
                 log("EXIT 窓を閉じた");
                 cx.quit();
             }
@@ -444,7 +453,7 @@ fn main() {
         let slot2 = slot.clone();
         std::thread::spawn(move || start(boot, slot2));
         cx.spawn(async move |cx| match opening.await {
-            Ok(win) => watch(win, slot, single, cx).await,
+            Ok(win) => watch(win, slot, cx).await,
             Err(e) => {
                 log(&format!("FAIL 窓を開けません: {e}"));
                 selftest::finish(&json!({"ok": false, "error": format!("窓を開けません: {e}")}));

@@ -6,7 +6,11 @@
 
 use std::fs::{File, OpenOptions, TryLockError};
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::sync::Mutex;
+use std::time::{Duration, Instant, SystemTime};
+
+/// この窓が握っている印（終わる前に手放す。終わり際の後始末が長引いても、次に開く窓を止めない）。
+static HELD: Mutex<Option<Instance>> = Mutex::new(None);
 
 /// 1 つ目の窓が握っている印と、頼みの見張り。
 pub struct Instance {
@@ -37,6 +41,33 @@ pub fn acquire(root: &Path) -> Result<Option<Instance>, String> {
         Err(TryLockError::WouldBlock) => Ok(None),
         Err(TryLockError::Error(e)) => Err(e.to_string()),
     }
+}
+
+/// 握る。ほかの窓が握っていれば、`patience` の間は待って取り直す（前の窓から渡されて開いたとき。前の窓が終わりきる前でも取りこぼさない）。
+pub fn acquire_within(root: &Path, patience: Duration) -> Result<Option<Instance>, String> {
+    let end = Instant::now() + patience;
+    loop {
+        let got = acquire(root)?;
+        if got.is_some() || Instant::now() >= end {
+            return Ok(got);
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// 握った印をこの窓の終わりまで持つ。
+pub fn hold(i: Instance) {
+    *HELD.lock().unwrap_or_else(|e| e.into_inner()) = Some(i);
+}
+
+/// 前の見回りの後に、2 つ目の窓から頼まれたか。
+pub fn woken() -> bool {
+    HELD.lock().unwrap_or_else(|e| e.into_inner()).as_mut().is_some_and(Instance::woken)
+}
+
+/// 印を手放す（終わる直前に呼ぶ。2 度目は何もしない）。
+pub fn release() {
+    HELD.lock().unwrap_or_else(|e| e.into_inner()).take();
 }
 
 /// 2 つ目の窓が、1 つ目に「前に出て」と頼む。
@@ -72,15 +103,14 @@ mod tests {
         wake(&root);
         assert!(first.woken(), "頼みに気づく");
         assert!(!first.woken(), "同じ頼みは 1 回だけ");
-        drop(first);
+        hold(first);
+        assert!(acquire(&root).unwrap().is_none(), "持っている間は握れない");
+        release();
         // 同じ試験の中で別の試験が子プロセスを作ると、作る瞬間だけ握りの印が子へ受け継がれる（exec で閉じる）。少し待てば外れる
         let t0 = std::time::Instant::now();
-        let mut next = acquire(&root).unwrap();
-        while next.is_none() && t0.elapsed() < std::time::Duration::from_secs(5) {
-            std::thread::sleep(std::time::Duration::from_millis(20));
-            next = acquire(&root).unwrap();
-        }
-        assert!(next.is_some(), "閉じたら次の窓が握れる");
+        let next = acquire_within(&root, Duration::from_secs(5)).unwrap();
+        assert!(next.is_some(), "手放したら次の窓が握れる");
+        assert!(t0.elapsed() < Duration::from_secs(5));
         let _ = std::fs::remove_dir_all(&root);
     }
 }
