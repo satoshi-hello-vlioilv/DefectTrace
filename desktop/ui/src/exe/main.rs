@@ -190,6 +190,27 @@ fn run_job(boot: &Boot, job: &Job) -> bool {
 }
 
 /// 起動の仕事（裏の糸で。窓は先に起動画面を出しておく）。中身の係ができたら slot に置く（窓の見回りが画面に差し替える）。
+/// 画面の覚え（列の幅・配置・ロット表の表示列 など）の置き場。
+fn prefs_path() -> PathBuf {
+    locate::local_root().join("ui-prefs.json")
+}
+
+/// 版 4.x（WebView2）の画面が覚えていた物を、初めての起動で 1 回だけ引き継ぐ（ロット表の自作の列・式・表示ルールを失わない）。
+fn adopt_legacy_prefs() {
+    let path = prefs_path();
+    if path.exists() {
+        return;
+    }
+    let Some(lad) = std::env::var_os("LOCALAPPDATA") else { return };
+    for dir in dt_core::webstore::leveldb_dirs(Path::new(&lad)) {
+        let n = dt_ui::prefs::Prefs::adopt_legacy(&path, dt_core::webstore::local_storage(&dir, dt_core::webstore::ORIGIN));
+        if n > 0 {
+            log(&format!("START 版 4.x の画面の覚えを {n} 件引き継ぎました（{}）", dir.display()));
+            return;
+        }
+    }
+}
+
 fn start(boot: Boot, slot: Arc<OnceLock<Arc<Native>>>) {
     if let Some(j) = job().get() {
         if run_job(&boot, j) {
@@ -253,6 +274,7 @@ fn start(boot: Boot, slot: Arc<OnceLock<Arc<Native>>>) {
         "installed": installed, "app": paths.app(), "workers": dt.cfg.workers(),
         "testLinks": std::env::var_os("DT_LINK_DIRS").is_some(),
     });
+    adopt_legacy_prefs();
     let _ = slot.set(Arc::new(Native { app: dt, upd: upd.clone(), ready: ready.clone(), info }));
     // 入れ替えた直後の版: 画面が開けたと言わなければ、前の版へ戻して開き直す
     if installed && applied {
@@ -352,7 +374,7 @@ async fn watch(win: WindowHandle<Splash>, slot: Arc<OnceLock<Arc<Native>>>, mut 
                 window.activate_window();
             }
             if let Some(native) = next.clone() {
-                dt_ui::connect(cx, native.clone(), Some(locate::local_root().join("ui-prefs.json")));
+                dt_ui::connect(cx, native.clone(), Some(prefs_path()));
                 window.replace_root(cx, dt_ui::main_root);
                 if selftest_on() {
                     selftest::start(native, window, cx);
@@ -402,11 +424,13 @@ fn main() {
             ..Default::default()
         };
         let state = splash.clone();
-        let opening = cx.open_window(opts, move |window, cx| cx.new(|cx| {
+        let opening = cx.open_window(opts, move |window, cx| {
+            cx.new(|cx| {
                 let mut v = Splash::new(state, window, cx);
                 v.set_icon(ICON_PNG.to_vec(), cx);
                 v
-            }));
+            })
+        });
         // 窓を閉じたら終わる（更新の係などの裏の糸は待たない）
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {

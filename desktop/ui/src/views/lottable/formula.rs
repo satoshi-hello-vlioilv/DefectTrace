@@ -1,7 +1,8 @@
 //! 式（版 4.14 の lotscope/list-formula.js を移した物。WaveLog の static/js/list/list-formula.js と同じ書き方・同じ答え）。
 //!
 //! ロット表の「計算で作る列」・読み替えルールの条件と出す字・作り方の窓が使う。直すときは JS（WaveLog）と答えをそろえる
-//! （試験 formula_cases.json は JS の list-formula.js そのものに計算させた答え。作り直しは formula_cases.mjs）。
+//! （試験 formula_cases.json は版 4.14 の JS の list-formula.js そのものに計算させて固めた答え。
+//! JS は版 5.0 で外したので作り直さない。作った道具は git の履歴の formula_cases.mjs）。
 //!
 //! 設計の要点（JS の注釈から）
 //! - **eval を使わない。** 式は利用者が書く物で、保存して他の PC でも動く。自前で字句解析→構文解析→評価を行い、書ける物を最初から限る
@@ -1604,7 +1605,7 @@ mod tests {
         }
     }
 
-    /// JS の list-formula.js に計算させた答え（formula_cases.mjs が作る）と、同じ答えになる。
+    /// 版 4.14 の JS の list-formula.js に計算させて固めた答え（formula_cases.json）と、同じ答えになる。
     #[test]
     fn answers_like_the_js_formula() {
         let cases: Value = serde_json::from_str(include_str!("formula_cases.json")).unwrap();

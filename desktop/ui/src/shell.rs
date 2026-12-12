@@ -200,8 +200,7 @@ impl MainView {
     fn columns(&self, window_w: f32, cx: &App) -> Vec<(&'static str, f32)> {
         const MIN_W: [(&str, f32); 3] = [("left", 180.), ("col2", 180.), ("right", 300.)]; // 右は MAP の操作が 1 行に入る幅
         let ls = self.layout.read(cx);
-        let docks: Vec<&'static str> =
-            ls.layout.shown_cols().iter().copied().filter(|c| !self.live_ids(c, cx).is_empty()).collect();
+        let docks: Vec<&'static str> = ls.layout.shown_cols().iter().copied().filter(|c| !self.live_ids(c, cx).is_empty()).collect();
         let room = window_w - (window_w * 0.38).max(420.) - docks.len() as f32 * 5.;
         let sum: f32 = docks.iter().map(|c| ls.width(c)).sum();
         let k = if sum > room && sum > 0. { room / sum } else { 1. };

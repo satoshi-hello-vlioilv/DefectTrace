@@ -73,7 +73,14 @@ mod tests {
         assert!(first.woken(), "頼みに気づく");
         assert!(!first.woken(), "同じ頼みは 1 回だけ");
         drop(first);
-        assert!(acquire(&root).unwrap().is_some(), "閉じたら次の窓が握れる");
+        // 同じ試験の中で別の試験が子プロセスを作ると、作る瞬間だけ握りの印が子へ受け継がれる（exec で閉じる）。少し待てば外れる
+        let t0 = std::time::Instant::now();
+        let mut next = acquire(&root).unwrap();
+        while next.is_none() && t0.elapsed() < std::time::Duration::from_secs(5) {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            next = acquire(&root).unwrap();
+        }
+        assert!(next.is_some(), "閉じたら次の窓が握れる");
         let _ = std::fs::remove_dir_all(&root);
     }
 }

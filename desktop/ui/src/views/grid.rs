@@ -20,8 +20,8 @@ use crate::views::{classify, pairs, views, DragImages, DragPreview, Scene};
 use crate::widgets::{empty, seg, seg_btn, tip};
 use gpui::prelude::*;
 use gpui::{
-    canvas, div, list, px, rgb, AnyElement, App, ClickEvent, Context, Entity, FontWeight, Hsla, Image, ListAlignment, ListOffset, ListState,
-    SharedString, Subscription, Task, TextRun, Window,
+    canvas, div, list, px, rgb, AnyElement, App, ClickEvent, Context, Entity, FontWeight, Hsla, Image, ListAlignment, ListOffset,
+    ListState, SharedString, Subscription, Task, TextRun, Window,
 };
 use gpui_component::scroll::Scrollbar;
 use serde_json::Value;

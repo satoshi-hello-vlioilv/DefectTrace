@@ -998,7 +998,7 @@ pub fn apply_body(body: &Value, cur: &Layout, columns: &[String]) -> (Layout, us
 mod tests {
     use super::*;
 
-    /// 値の整え方が版 4.14 の JS（columns_cases.mjs が JS に計算させた答え）と同じになる。
+    /// 値の整え方が版 4.14 の JS と同じになる（columns_cases.json は JS に計算させて固めた答え。作った道具は git の履歴の columns_cases.mjs）。
     #[test]
     fn formats_like_the_js() {
         let cases: Vec<(Value, Value, String)> = serde_json::from_str(include_str!("columns_cases.json")).unwrap();

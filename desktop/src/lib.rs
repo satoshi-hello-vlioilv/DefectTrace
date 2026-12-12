@@ -23,4 +23,5 @@ pub mod pyfmt;
 pub mod release;
 pub mod thumb;
 pub mod update;
+pub mod webstore;
 pub mod xml;
