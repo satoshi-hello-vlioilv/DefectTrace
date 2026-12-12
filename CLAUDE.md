@@ -18,14 +18,14 @@
 | `desktop/` | 窓に依らない中身（Rust。`src/lib.rs` の下: 検査データ・画像・解析・画面の問い合わせ `app.rs`・更新と配布 `update.rs`・`distribute.rs`） |
 | `desktop/ui/` | exe（Rust・GPUI）。画面（`src/`: 問い合わせ `api.rs`・状態 `model.rs`・枠組み `shell.rs`・各部 `views/`・色と部品 `theme.rs`・`widgets.rs`）と、窓・起動・更新と配布・自己診断（`src/exe/`）・画面の撮影 `examples/shoot.rs` |
 | `desktop/examples/` | 測る道具 `imgbench.rs`・`openbench.rs`・`classbench.rs`（仕分けの当たり具合）・`listbench.rs` |
-| `desktop/xtask/` | 作る・配る・試すための作業用の道具（Rust。`cd desktop && cargo xtask` で一覧）: アイコンを描く `icon.rs`（作るとき ui/build.rs が呼ぶ）・試験のロット `fixture.rs`・版の管理 `version.rs`・配る ZIP `bundle.rs`・自己診断 `selftest.rs`・本物の窓での更新の通し `verify.rs` |
+| `desktop/xtask/` | 作る・配る・試すための作業用の道具（Rust。`cd desktop && cargo xtask` で一覧）: アイコンを描く `icon.rs`（作るとき ui/build.rs が呼ぶ）・試験のロット `fixture.rs`・版の管理 `version.rs`・配る ZIP `bundle.rs`・自己診断 `selftest.rs`・本物の窓での更新の通し `verify.rs`・採点の合計と判定 `score.rs`・実データの確かめ `realdata.rs` |
 | `program/app/` | 配る物: 配る形の目印（`static/index.html`。版 4.x の窓が配る形を見分ける。消さない）・名前（`brand.json`）・版と更新履歴（`version.json`） |
 | `program/config/` | 配る設定の既定（利用者の設定は PC の作業場所 `%LOCALAPPDATA%\DefectTrace\config.json`） |
-| `program/tests/` | 正解データを版 3.8（Flask）から取り出す `make_golden.py`（試験のロットは `cargo xtask fixture`） |
-| `program/tools/` | 採点（`ui_score.py`）・採点の記録（`proposals/`）・実データの確かめ（画面の撮影は `desktop/ui/examples/shoot.rs`） |
+| `program/tools/proposals/` | 採点の記録（JSON。合計と判定は `cargo xtask score`） |
 
-使う PC には Python も Flask も WebView2 も要らない（exe だけで動く）。作る・配る・試すのも Rust（`cargo` だけ）で、Python は要らない。
-Python が残るのは、正解データを版 3.8 から取り出す `make_golden.py` と、採点の集計・実データの確かめ（`program/tools/` の .py）だけ。
+コードは Rust だけ（JavaScript も Python も無い）。使う PC には exe だけを入れる（Python・Flask・WebView2 は要らない）。作る・配る・試すのも `cargo` だけ。
+Rust 以外に残すのは、配る形の目印 `program/app/static/index.html`（版 4.x の窓が配る形を見分ける。消すと古い PC が更新できない）・
+GitHub の作業の定義（`.github/workflows/*.yml`）・設定と記録の JSON・試験の材料（`desktop/tests/webstore-leveldb/`）だけ。
 
 ## push の決まり
 
@@ -40,26 +40,23 @@ Python が残るのは、正解データを版 3.8 から取り出す `make_gold
 リポジトリの最上位で実行する:
 
 ```sh
-# 1. 型・構文（Python・Rust）
-python -m compileall -q program
+# 1. 型・構文
 (cd desktop && cargo build --locked)
-# 2. lint（Python・Rust）
-ruff check program
+# 2. lint
 (cd desktop && cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings)
 # 3. テスト（Rust。中身・窓と画面 ui・作業用の道具 xtask。版 3.8〈Flask 版〉の答えとの突き合わせ tests/golden.rs・版の管理 xtask/tests/repo.rs を含む）
 (cd desktop && cargo test --locked)
 ```
 
-- 型検査の道具（mypy）は入れていないので、Python は構文の確かめで代えている。入れたら差し替える。Rust はコンパイラが型を確かめる。
-- Python の試験は無い（残っている Python は道具だけ。1・2 で確かめる）。画面は Rust（版 5.0.0 から。JavaScript は無い）で、本物の窓では自己診断 `desktop/ui/src/exe/selftest.rs` が確かめる。
-- CI（`.github/workflows/ci.yml`）も同じ物を流す。ruff と Rust（clippy）は手元と同じ版に留める（ruff 0.15.20・Rust 1.100.1。
+- 型はコンパイラが確かめる。画面は Rust（版 5.0.0 から）で、本物の窓では自己診断 `desktop/ui/src/exe/selftest.rs` が確かめる。
+- CI（`.github/workflows/ci.yml`）も同じ物を流す。Rust（clippy）は手元と同じ版に留める（Rust 1.100.1。
   版が上がると決まりが増え、手元で通った物が CI で落ちるため）。上げるときは手元と CI を一緒に上げる。
 - `program/app`・`program/config` の中身を変えたら、版を上げて（`program/app/version.json` の version と changelog・`desktop/Cargo.toml`・`desktop/ui/Cargo.toml`）
   `cd desktop && cargo xtask release` で `release` を書き直す（`xtask/tests/repo.rs` が止める）。まだ配っていない版を直しただけなら `--amend`。
-- 版 3.8（Flask 版）と答えを変えるときは、変える理由を `program/tests/make_golden.py`（正解データの作り方）と `desktop/tests/golden.rs` に書き、
-  正解データを作り直す（`pip install flask pillow` のうえで `python program/tests/make_golden.py desktop/tests/golden.json`）。
+- 正解データ（`desktop/tests/golden.json`）は版 3.8（Flask 版）の答えを固めた物で、作り直さない（作った道具 `make_golden.py` は版 5.0.0 の後に外した。
+  中身は `git show eda89f9:program/tests/make_golden.py`）。版 3.8 と答えを変えるときは、変える理由を `desktop/tests/golden.rs` の頭に書き、比べる前に除く・置き換える所を golden.rs に足す。
   試験のロット（`desktop/xtask/src/fixture.rs`）は、版 4.8.0 までの Python の `fixture_lot.py` とバイトまで同じ物を作る（乱数も Python と同じ。`pyrand.rs`）。
-  変えると正解データと合わなくなるので、変えるときは正解データも作り直す。
+  変えると正解データと合わなくなるので、変えない。
 - 窓（`desktop/ui`。GPUI）を Linux で作る・動かすには X とキー配列と字（fontconfig・freetype）と Vulkan が要る（`libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libxcb-xkb-dev libvulkan-dev mesa-vulkan-drivers libasound2-dev libfontconfig1-dev libfreetype-dev pkg-config xvfb`）。
   画面の撮影の日本語の字は IPA フォント（`fonts-ipafont`。`DT_UI_FONT` で替えられる）。
 - Windows だけのコード（`#[cfg(windows)]`）は Linux の確かめではコンパイルされない。変えたときは `rustup target add x86_64-pc-windows-msvc` のうえで
@@ -70,8 +67,8 @@ ruff check program
 - 配った窓（版 4.8.0 まで）は、取り込む版を配る形の `program/app/version.py` で確かめる。配る ZIP にはその写しを作って入れる（`bundle.rs`）。
   外すと古い PC が更新できなくなる（版 4.9.0 で確かめた）。
 - 本物の窓での自己診断（`DT_SELFTEST`）は CI が Linux（X の上の Vulkan）と Windows（`.github/workflows/desktop.yml`）で流す。
-- 結果は**終了コードと「Ran … / OK / FAILED」「test result」の行で**読む。出力の最後の 1 行だけ（`tail -1` など）で判断しない
-  （Python の試験は最後に ResourceWarning が出ることがあり、FAILED の行が隠れる）。
+- 結果は**終了コードと「test result」の行で**読む。出力の最後の 1 行だけ（`tail -1` など）で判断しない
+  （試験の束ごとに「test result」の行が出るので、最後の行が通っていても前の束が落ちていることがある）。
 - 失敗が残っているときは push しない。直せない理由があるときは、push せずに利用者へ伝える。
 
 ## 改良するときは、別のエージェントが現物を撮って採点し、合格点以上の案に決める
@@ -84,11 +81,11 @@ UI/UX に限らず、何かを改良するときは、必ず次の順で設計�
 2. 改良案を**最低 5 案**出す。案の方向（何で解くか: 置き場・見せ方・減らし方・流れの変え方 など）を並べ、偏っていないかを確かめる
 3. **採点に渡す前に、案を作った者が自分で画像を見て確かめる**。案ごとに作業ツリー（`git worktree`）の枝で案を作り、`shoot -- <出力> --sizes 1728x1152,1536x864,1280x720` で撮った画像
    （1728・1536・1280）を自分で開き、案の狙いどおりに見えるか・再現の崩れ（切れ・重なり・折り返し・空白・届かない操作）が無いかを見て、
-   崩れていれば案を直して撮り直す。確かめたこと・直したことは採点のファイルの回の `"self_check"` に書く（無ければ `ui_score.py` が判定しない）。
+   崩れていれば案を直して撮り直す。確かめたこと・直したことは採点のファイルの回の `"self_check"` に書く（無ければ `cargo xtask score` が判定しない）。
    作った後（7）も、採点に渡す前に自分で前後の画像を見て確かめる
 4. 採点は**別のエージェント**（Agent。案を作っていない者）に頼む。採点する者は、自分で案ごとに画面を撮り（案の枝で `shoot`）、
    画像の現物を直接見て採点する（画面に出ない改良は、自分で動かして測る）。採点の物差しは下の加点と減点。結果は採点のファイル（JSON。
-   `program/tools/proposals/`）に書き、`python program/tools/ui_score.py <採点.json>` で合計と判定を出す
+   `program/tools/proposals/`）に書き、`cd desktop && cargo xtask score ../program/tools/proposals/<採点.json>` で合計と判定を出す
 5. 1 位が**合格点以上**なら、1 位に決める（同じ点なら、重い分類の点が高い方）。合格点は**案出しの回によらず一律 80 点**。
    採点のファイルには決まりの日付 `"rule": "2026-10-17"` を書く
 6. 合格点に届かないときは決めない。低い項目と減点を見直し、**案出しからやり直す**（5 案以上。前の回で効いた所は持ち越してよいが、

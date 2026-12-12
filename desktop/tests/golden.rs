@@ -1,6 +1,11 @@
 //! 正解データとの突き合わせ（評価関数）: 版 3.8 の Python 版（Flask）が、同じ試験のロットに返した答え（golden.json）と、
 //! Rust の答えが同じか。試験のロットは作業用の道具（xtask/src/fixture.rs）が毎回同じ物を作る（版 4.8.0 までの Python の fixture_lot.py と
-//! 同じバイト。乱数も Python と同じ）。正解データの作り方は program/tests/make_golden.py。
+//! 同じバイト。乱数も Python と同じ）。
+//!
+//! 正解データは版 3.8 の答えを固めた物で、作り直さない。作った道具（program/tests/make_golden.py。版 3.8 を git の履歴〈a7acfcd〉から取り出して
+//! 106 の問い合わせをした）は版 5.0.0 の後に外した（中身は `git show eda89f9:program/tests/make_golden.py`）。版 3.8 と答えを変えるときは、
+//! 理由を下に書き足し、比べる前に除く・置き換える所をここに足す（golden.json は変えない）。
+//! 道具の中で版 3.8 に当てた直し（版 4.0.0: wavedata/cond の下だけにある COND*.xml の分類名を読む ほか）は、golden.json に入っている。
 //!
 //! 同じとみなすこと: 数は 1e-9 の差まで・無い鍵と null。違ってよいと決めたこと（版 4.0.0）:
 //! - /api/status: 縮小画像の進み（thumbs など）を足した。elapsed は比べない

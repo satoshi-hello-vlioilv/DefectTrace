@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use xtask::{bundle, fixture, selftest, verify, version};
+use xtask::{bundle, fixture, realdata, score, selftest, verify, version};
 
 const HELP: &str = "使い方: cargo xtask <仕事>（desktop の下で）
 
@@ -13,6 +13,9 @@ const HELP: &str = "使い方: cargo xtask <仕事>（desktop の下で）
   selftest-config <試験のロット> <作業場所> [<更新の置き場>]   自己診断の設定（作業場所の config.json）
   selftest-report <結果の JSON>                    自己診断の結果を PASS/FAIL で出す（通らなければ終了コード 1）
   verify-update --exe <exe> [--work <作業フォルダ>] [--keep]   本物の窓で更新の通しを流す
+  score <採点.json>                                改良の採点の合計と判定（program/tools/proposals/）
+  scan-rebuild <作り直し> <scan_*.txt>...          実データの解析結果から .dat を作り直す（合わなければ終了コード 1）
+  real-data <作り直し>                             作り直した実データの形を確かめる（外れたら終了コード 1）
 
 版
   version                                          アプリの版（program/app/version.json）
@@ -79,6 +82,15 @@ fn run(args: &[String]) -> Result<bool, String> {
             println!("{}", if ok { "OK" } else { "FAILED" });
             return Ok(ok);
         }
+        Some("score") => print!("{}", score::report(Path::new(arg(args, 1)?))?),
+        Some("scan-rebuild") => {
+            let scans: Vec<PathBuf> = args.iter().skip(2).map(PathBuf::from).collect();
+            if scans.is_empty() {
+                return Err(HELP.to_string());
+            }
+            return Ok(realdata::scan_rebuild(Path::new(arg(args, 1)?), &scans)? == 0);
+        }
+        Some("real-data") => return Ok(realdata::real_data(Path::new(arg(args, 1)?))? == 0),
         Some("version") => println!("{}", version::read(&program)?.version),
         Some("digest") => {
             let files = version::release_files(&program);

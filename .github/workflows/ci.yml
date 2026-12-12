@@ -1,7 +1,6 @@
-# CLAUDE.md の「push 前の確かめ」を GitHub でも回す（型・構文・lint〔ruff・clippy〕・試験）。
-# - program: 残っている道具の Python（正解データの取り出し・採点の集計・実データの確かめ）
+# CLAUDE.md の「push 前の確かめ」を GitHub でも回す（型・構文・lint〔rustfmt・clippy〕・試験）。リポジトリのコードは Rust だけ。
 # - desktop: 窓と画面（Rust・GPUI）・中身・作業用の道具（xtask。版の管理・配る ZIP・試験のロット）の書式・作成・試験（版 3.8 の答えとの突き合わせを含む）と、
-#   本物の窓（GPUI・X の上で Vulkan〈lavapipe〉）での自己診断・更新の通し。Python は使わない
+#   本物の窓（GPUI・X の上で Vulkan〈lavapipe〉）での自己診断・更新の通し
 #   （Windows は desktop.yml）
 name: CI
 
@@ -11,21 +10,6 @@ on:
     branches: [main]
 
 jobs:
-  program:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.13"
-      - name: 型・構文（Python）
-        run: python -m compileall -q program
-      # 手元と同じ版の ruff（版が変わると決まりが増えて、手元で通った物が落ちる）
-      - name: lint（Python・ruff）
-        run: |
-          pip install ruff==0.15.20
-          ruff check program
-
   desktop:
     runs-on: ubuntu-latest
     timeout-minutes: 50

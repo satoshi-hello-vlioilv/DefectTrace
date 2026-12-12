@@ -1,5 +1,2 @@
-# Python が作る物
-__pycache__/
-*.pyc
 # エージェントの作業ツリー
 /.claude/worktrees/
