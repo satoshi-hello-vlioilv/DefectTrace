@@ -20,7 +20,7 @@ use crate::views::{classify, pairs, views, DragImages, DragPreview, Scene};
 use crate::widgets::{empty, seg, seg_btn, tip};
 use gpui::prelude::*;
 use gpui::{
-    canvas, div, list, px, rgb, AnyElement, App, ClickEvent, Context, Entity, FontWeight, Image, ListAlignment, ListOffset, ListState,
+    canvas, div, list, px, rgb, AnyElement, App, ClickEvent, Context, Entity, FontWeight, Hsla, Image, ListAlignment, ListOffset, ListState,
     SharedString, Subscription, Task, TextRun, Window,
 };
 use gpui_component::scroll::Scrollbar;
@@ -37,6 +37,8 @@ const THUMB_KEEP: usize = 3000;
 enum Row {
     /// CAB（フォルダ）の見出し: 名前・状態の字（8枚・読込中・失敗）・状態・失敗の訳
     Head { label: String, text: String, state: CabState, why: Option<String> },
+    /// グループ順（仕分け）の群の見出し: 記号・色・名前・枚数・CAB ごとの内訳（版 4.14 の class-view.js の gsep）
+    Group { mark: SharedString, color: Hsla, name: SharedString, n: usize, cabs: String },
     /// 読み込み中の CAB の枠
     Wait { text: String },
     /// カードの 1 段（画像の番号）
@@ -196,10 +198,28 @@ impl GridView {
             order.extend_from_slice(its);
         };
         if let Some(ord) = classify::group_order(cx) {
-            // グループ順（仕分け）: CAB の見出しを出さず、グループの順に並べる（グループに入らない画像は後ろ）
-            let mut its: Vec<usize> = (0..m.items.len()).filter(|&i| m.shown(&m.items[i])).collect();
-            its.sort_by_key(|&i| ord.get(&m.items[i].mkey()).copied().unwrap_or(usize::MAX));
-            push_cards(&mut rows, &mut order, &its);
+            // グループ順（仕分け）: CAB の見出しの代わりに群の見出し（記号・名前・枚数・CAB ごとの内訳）を置き、グループの順に並べる
+            // （グループに入らない画像は「未分類」として後ろ）。中身の無い群は見出しも出さない
+            let mut its: Vec<(usize, usize)> = (0..m.items.len())
+                .filter(|&i| m.shown(&m.items[i]))
+                .map(|i| (ord.get(&m.items[i].mkey()).copied().unwrap_or(usize::MAX), i))
+                .collect();
+            its.sort_unstable();
+            for chunk in its.chunk_by(|a, b| a.0 / classify::GROUP_STRIDE == b.0 / classify::GROUP_STRIDE) {
+                let members: Vec<usize> = chunk.iter().map(|x| x.1).collect();
+                if let Some((mark, color, name)) = classify::group_head(chunk[0].0 / classify::GROUP_STRIDE, cx) {
+                    let mut cabs: Vec<(String, usize)> = vec![];
+                    for &i in &members {
+                        match cabs.iter_mut().find(|c| c.0 == m.items[i].cab) {
+                            Some(c) => c.1 += 1,
+                            None => cabs.push((m.items[i].cab.clone(), 1)),
+                        }
+                    }
+                    let cabs = cabs.iter().map(|(c, n)| format!("{c}（{n}）")).collect::<Vec<_>>().join("・");
+                    rows.push(Row::Group { mark, color, name, n: members.len(), cabs });
+                }
+                push_cards(&mut rows, &mut order, &members);
+            }
         } else {
             let g = m.group.clone().unwrap_or_default();
             let mut by_rank: HashMap<usize, Vec<usize>> = HashMap::new();
@@ -463,6 +483,28 @@ impl GridView {
                 )
                 .into_any_element()
             }
+            Row::Group { mark, color, name, n, cabs } => base
+                .child(
+                    div()
+                        .flex()
+                        .gap(u(8.))
+                        .py(u(2.))
+                        .border_b_1()
+                        .border_color(rgb(pal::LINE2))
+                        .text_size(u(fs::XS))
+                        .text_color(rgb(pal::SUB))
+                        .child(
+                            div()
+                                .flex()
+                                .gap(u(4.))
+                                .font_weight(FontWeight::BOLD)
+                                .child(div().text_color(*color).child(mark.clone()))
+                                .child(div().text_color(rgb(pal::TXT)).child(name.clone())),
+                        )
+                        .child(div().text_color(rgb(pal::OK)).child(format!("{n}枚")))
+                        .child(div().font_family(mono_font()).overflow_hidden().text_ellipsis().whitespace_nowrap().child(cabs.clone())),
+                )
+                .into_any_element(),
             Row::Wait { text } => base
                 .child(
                     div()
