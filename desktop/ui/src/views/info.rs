@@ -202,6 +202,12 @@ pub fn defect_head(h: &Value) -> AnyElement {
         .into_any_element()
 }
 
+/// 表示項目の値の 1 行（書式を当て、動かさない）。拡大の窓のロットの項目などが使う。
+pub fn value_row(p: &Value, cx: &App) -> AnyElement {
+    let (id, label, value, n) = item(p);
+    pin_row(&id, &label, &value, n, None, false, cx)
+}
+
 /// 画像情報の行（欠陥の項目〈画像表示〉・画像の項目・ロット情報の画像情報の項目 と「画像」）。movable: 動かせる（右のブロック）。
 pub fn image_rows(movable: bool, cx: &App) -> Vec<AnyElement> {
     let m = model(cx).read(cx);

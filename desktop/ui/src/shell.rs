@@ -219,6 +219,7 @@ impl MainView {
         let ls = self.layout.read(cx);
         let weights: Vec<(String, f32, bool)> =
             ids.iter().map(|id| (id.clone(), ls.layout.w.get(id).copied().unwrap_or(1.0), ls.shows_folded(id))).collect();
+        let open_sum = weights.iter().filter(|x| !x.2).map(|x| x.1).sum::<f32>().max(f32::EPSILON);
         let v = &self.views;
         let mut children: Vec<AnyElement> = vec![];
         for (i, (id, w, folded)) in weights.into_iter().enumerate() {
@@ -240,7 +241,8 @@ impl MainView {
             if folded {
                 slot = slot.flex_none();
             } else {
-                slot.style().flex_grow = Some(w);
+                // 開いているブロックの重みの和で割る（和が 1 未満だと、flex は空いた高さの一部しか配らず、下が空く）
+                slot.style().flex_grow = Some(w / open_sum);
                 slot.style().flex_shrink = Some(1.0);
                 slot.style().flex_basis = Some(px(0.).into());
             }

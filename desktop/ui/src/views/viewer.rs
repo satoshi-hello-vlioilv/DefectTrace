@@ -12,9 +12,9 @@ mod measure;
 
 use crate::api::{api, q};
 use crate::model::{model, Item, ModelEvent};
-use crate::theme::{css_color, fs, mono_font, pal, u};
-use crate::views::{pins, Scene};
-use crate::widgets::{btn, btn_primary, hint, kv_row, tip};
+use crate::theme::{fs, mono_font, pal, u};
+use crate::views::{info, Scene};
+use crate::widgets::{btn, btn_primary, hint, tip};
 use gpui::prelude::*;
 use gpui::{
     canvas, div, point, px, quad, rgb, size, AnyElement, App, BorderStyle, Bounds, ClickEvent, Context, CursorStyle, Entity, FontWeight,
@@ -677,39 +677,11 @@ impl Viewer {
         }
         let m = model(cx).read(cx);
         if let Some(d) = &m.img_info {
-            if let Some(h) = d["head"].as_object() {
-                let side_bg = h.get("scolor").and_then(|c| c.as_str()).and_then(css_color).unwrap_or(rgb(pal::ACC).into());
-                let mk = h.get("kcolor").and_then(|c| c.as_str()).and_then(css_color).unwrap_or(rgb(pal::TXT).into());
-                let s = |k: &str| h.get(k).map(crate::model::key_of).unwrap_or_default();
-                col.push(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap(u(8.))
-                        .my(u(2.))
-                        .font_weight(FontWeight::BOLD)
-                        .child(format!("欠陥No:{}", s("no")))
-                        .child(div().flex().gap(u(6.)).child(s("kname")).child(div().text_color(mk).child(if s("kmark").is_empty() {
-                            "●".into()
-                        } else {
-                            s("kmark")
-                        })))
-                        .child(div().px(u(5.)).rounded(u(3.)).bg(side_bg).text_color(rgb(pal::PANE)).text_size(u(fs::XS)).child(s("sname")))
-                        .into_any_element(),
-                );
+            // 画像情報のブロックと同じ見出しと行（info.rs の 1 か所。拡大の窓では動かせない）
+            if d["head"].is_object() {
+                col.push(info::defect_head(&d["head"]));
             }
-            let rows = |list: &Value| -> Vec<AnyElement> {
-                list.as_array().map(|a| a.iter().map(|p| pin_row(p, cx)).collect()).unwrap_or_default()
-            };
-            col.extend(rows(&d["card"]));
-            col.extend(rows(&d["pinned"]));
-            col.extend(m.lot_pins("image").iter().map(|p| pin_row(p, cx)));
-            if let Some(it) = m.current() {
-                let bits = d["bits"].as_u64().map(|b| format!(" {b}bit")).unwrap_or_default();
-                let wh = format!("{}/{}  {}×{}{bits}", it.cab, it.name, d["width"], d["height"]);
-                col.push(kv_row("画像", wh, false).text_size(u(fs::SM)).into_any_element());
-            }
+            col.extend(info::image_rows(false, cx));
             if d["detect_index"].is_null() {
                 col.push(
                     hint(if d["map_final"] == true {
@@ -733,7 +705,7 @@ impl Viewer {
                 .child("ロット")
                 .into_any_element(),
         );
-        col.extend(m.lot_pins("summary").iter().chain(m.lot_pins("lot").iter()).map(|p| pin_row(p, cx)));
+        col.extend(m.lot_pins("summary").iter().chain(m.lot_pins("lot").iter()).map(|p| info::value_row(p, cx)));
         div()
             .id("vInfo")
             .flex()
@@ -859,17 +831,6 @@ impl Viewer {
                 .into_any_element(),
         )
     }
-}
-
-/// 項目の 1 行（名前と値。値は表示項目の書式を当てる）。
-fn pin_row(p: &Value, cx: &App) -> AnyElement {
-    let id = p["id"].as_str().unwrap_or("");
-    let value = crate::model::key_of(&p["value"]);
-    let text = pins::pin_text(id, &value, p["num"].as_f64(), cx);
-    let num = p["num"].is_number();
-    kv_row(p["label"].as_str().unwrap_or("（無題）").to_string(), if text.is_empty() { "—".into() } else { text }, num)
-        .text_size(u(fs::SM))
-        .into_any_element()
 }
 
 /// 計測の印（線・枠・端の丸・番号）を描く。番号は終わりの端の外側（欠陥の上に置かない）。
