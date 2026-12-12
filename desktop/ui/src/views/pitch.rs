@@ -14,17 +14,15 @@ use crate::views::map::parts::{
 };
 use crate::views::pairs::Defect;
 use crate::views::{views, Scene};
-use crate::widgets::{btn, check_label, empty, tip};
+use crate::widgets::{btn, check_label, empty, measure, tip};
 use gpui::prelude::*;
 use gpui::{
     actions, div, rgb, AnyElement, App, AppContext, Context, Div, Entity, FocusHandle, FontWeight, KeyBinding, ScrollHandle, SharedString,
     Task, Window,
 };
 use gpui_component::input::{InputEvent, InputState};
-use gpui_component::scroll::{Scrollbar, ScrollbarMode};
 use gpui_component::slider::{SliderEvent, SliderState};
 use serde_json::Value;
-use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -118,6 +116,8 @@ pub fn rows_of(d: &PitchData, img_only: bool, sort: &str) -> Vec<usize> {
 /// ピッチ候補（中央）。
 pub struct PitchView {
     data: Option<Arc<PitchData>>,
+    /// 一覧の欄の幅（測った値。鎖を縮めて 1 段に収めるかを決める）
+    list_w: std::rc::Rc<std::cell::Cell<f32>>,
     err: Option<String>,
     tol: Entity<InputState>,
     tol_r: Entity<SliderState>,
@@ -135,8 +135,6 @@ pub struct PitchView {
     sel: Option<(usize, usize)>,
     focus: FocusHandle,
     scroll: ScrollHandle,
-    /// 候補ごとの欠陥の帯の横の送り（版 4.14 の .ptstrip の横のスクロールバー。選んだ欠陥まで送る）
-    strips: HashMap<usize, ScrollHandle>,
     reload: Option<Task<()>>,
     task: Option<Task<()>>,
 }
@@ -226,8 +224,8 @@ impl PitchView {
             sel: None,
             focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
-            strips: HashMap::new(),
             reload: None,
+            list_w: Default::default(),
             task: None,
         }
     }
@@ -268,7 +266,6 @@ impl PitchView {
                 match r {
                     Ok(d) => {
                         me.data = Some(Arc::new(PitchData::parse(&d)));
-                        me.strips.clear();
                         me.err = None;
                         me.sel = None;
                         me.rebuild(cx);
@@ -306,10 +303,6 @@ impl PitchView {
         self.sel = Some((ci, k));
         if let Some(r) = self.rows.iter().position(|&x| x == ci) {
             self.scroll.scroll_to_item(r);
-        }
-        // 帯の中の欠陥（欠陥と間隔が交互に並ぶ）
-        if let Some(h) = self.strips.get(&ci) {
-            h.scroll_to_item(2 * k);
         }
         if let Some(key) = &c.members[k].img {
             let m = model(cx);
@@ -578,6 +571,8 @@ impl PitchView {
         for &ci in &self.rows {
             let c = &d.chains[ci];
             let gsel = self.sel.is_some_and(|s| s.0 == ci);
+            // 鎖が欄に入りきらないときは、欠陥のカードと間隔を縮めて 1 段に収める（それでも入らなければ次の段へ折り返す）
+            let small = Strip::fit(c.members.len(), self.list_w.get());
             let mut strip: Vec<AnyElement> = vec![];
             for (k, m) in c.members.iter().enumerate() {
                 let on = self.sel == Some((ci, k));
@@ -589,7 +584,7 @@ impl PitchView {
                         .flex_col()
                         .flex_none()
                         .items_center()
-                        .w(u(88.))
+                        .w(u(small.card))
                         .p(u(3.))
                         .border_2()
                         .border_color(if on { rgb(col::PAIR).into() } else { gpui::transparent_black() })
@@ -607,7 +602,7 @@ impl PitchView {
                                 }
                             });
                         })
-                        .child(thumb_box(m.img.as_deref(), 80., 80., false, who, cx))
+                        .child(thumb_box(m.img.as_deref(), small.card - 8., small.card - 8., false, who, cx))
                         .child(
                             div()
                                 .flex()
@@ -625,6 +620,7 @@ impl PitchView {
                                 .text_size(u(fs::XS))
                                 .line_height(u(14.))
                                 .text_color(rgb(pal::SUB))
+                                .whitespace_nowrap()
                                 .child(format!("{:.2} m", m.y)),
                         )
                         .child(
@@ -633,6 +629,7 @@ impl PitchView {
                                 .text_size(u(fs::XS))
                                 .line_height(u(14.))
                                 .text_color(rgb(pal::SUB))
+                                .whitespace_nowrap()
                                 .child(format!("{} mm", fmt2(m.x))),
                         )
                         .into_any_element(),
@@ -648,18 +645,30 @@ impl PitchView {
                             .flex_col()
                             .flex_none()
                             .items_center()
-                            .w(u(78.))
-                            .px(u(4.))
+                            .w(u(small.gap))
+                            .px(u(if small.gap < 78. { 2. } else { 4. }))
                             .font_family(mono_font())
                             .text_size(u(fs::XS))
                             .text_color(rgb(pal::SUB))
                             .tooltip(tip(format!("ピッチとの差 {} m", sgn(diff, 3))))
                             .child(
-                                div().w_full().flex().justify_center().pb(u(2.)).border_b_2().border_color(rgb(col::PITCH_GAP)).child(
-                                    format!("{}{:.3} m ▸", if gap > 1 { format!("×{gap} ") } else { String::new() }, c.intervals[k]),
-                                ),
+                                div()
+                                    .w_full()
+                                    .flex()
+                                    .justify_center()
+                                    .whitespace_nowrap()
+                                    .pb(u(2.))
+                                    .border_b_2()
+                                    .border_color(rgb(col::PITCH_GAP))
+                                    .child(format!(
+                                        "{}{:.3} m ▸",
+                                        if gap > 1 { format!("×{gap} ") } else { String::new() },
+                                        c.intervals[k]
+                                    )),
                             )
-                            .child(div().h(u(3.)).mt(u(3.)).w(u(70. * dv / 100.)).rounded(u(2.)).bg(rgb(col::PAIR)).opacity(0.7))
+                            .child(
+                                div().h(u(3.)).mt(u(3.)).w(u((small.gap - 8.) * dv / 100.)).rounded(u(2.)).bg(rgb(col::PAIR)).opacity(0.7),
+                            )
                             .into_any_element(),
                     );
                 }
@@ -725,21 +734,13 @@ impl PitchView {
                     .child(div().absolute().left_0().top_0().bottom_0().w(u(5.)).bg(parts::side_color(&c.side, cx)))
                     .child(head)
                     .child({
-                        // 入りきらない帯は横に送れる（つまみをいつも出す。送れることが見える）
-                        let h = self.strips.entry(ci).or_default().clone();
-                        div()
-                            .relative()
-                            .child(
-                                div()
-                                    .id(SharedString::from(format!("strip-{ci}")))
-                                    .flex()
-                                    .items_center()
-                                    .pb(u(14.))
-                                    .overflow_x_scroll()
-                                    .track_scroll(&h)
-                                    .children(strip),
-                            )
-                            .child(Scrollbar::horizontal(&h).mode(ScrollbarMode::Always))
+                        // 入りきらない鎖は次の段へ折り返す（間隔と次の欠陥はひとまとまりで送る。横に送らせない）
+                        let mut it = strip.into_iter();
+                        let mut units: Vec<AnyElement> = it.next().into_iter().collect();
+                        while let (Some(gap), Some(card)) = (it.next(), it.next()) {
+                            units.push(div().flex().flex_none().items_center().child(gap).child(card).into_any_element());
+                        }
+                        div().flex().flex_wrap().items_center().gap_y(u(6.)).children(units)
                     })
                     .into_any_element(),
             );
@@ -754,8 +755,37 @@ impl PitchView {
             .p(u(8.))
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
+            .relative()
+            .child(measure(self.list_w.clone(), true, who))
             .children(out)
             .into_any_element()
+    }
+}
+
+/// 鎖のカードと間隔の幅（版 4.14 の .ptstrip: カード 88・間隔 78）。
+#[derive(Clone, Copy)]
+struct Strip {
+    card: f32,
+    gap: f32,
+}
+
+impl Strip {
+    const FULL: Strip = Strip { card: 88., gap: 78. };
+    const SMALL: Strip = Strip { card: 76., gap: 68. };
+    /// 一覧の余白（左右 8）と候補の枠（左 13・右 8・枠 2）。
+    const EDGE: f32 = 16. + 21. + 2.;
+
+    fn need(self, n: usize) -> f32 {
+        n as f32 * self.card + n.saturating_sub(1) as f32 * self.gap + Self::EDGE
+    }
+
+    /// n 個の鎖を幅 w の欄に置くときの大きさ（測る前〈0〉はそのまま）。
+    fn fit(n: usize, w: f32) -> Strip {
+        if w <= 0.0 || Self::FULL.need(n) <= w || Self::SMALL.need(n) > w {
+            Self::FULL
+        } else {
+            Self::SMALL
+        }
     }
 }
 

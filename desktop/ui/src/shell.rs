@@ -358,6 +358,8 @@ impl MainView {
                     .gap(u(10.))
                     .px(u(10.))
                     .py(u(6.))
+                    .relative()
+                    .child(crate::widgets::measure(v.card_zone.read(cx).row_w.clone(), true, v.card_zone.entity_id()))
                     .child(self.view_seg(cx))
                     .child(v.grid_toolbar.clone())
                     .child(v.card_zone.clone()),

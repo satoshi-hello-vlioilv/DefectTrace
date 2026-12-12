@@ -13,7 +13,7 @@ use crate::views::map::parts::{
     self, face_tag, fld, fmt2, input_el, input_text, mark_span, num_input, pbar, psum, remembered, sgn, thumb_box,
 };
 use crate::views::{views, Scene};
-use crate::widgets::{btn, btn_primary, check_label, empty, seg, seg_btn, tip};
+use crate::widgets::{btn, btn_primary, check_label, empty, measure, seg, seg_btn, tip};
 use gpui::prelude::*;
 use gpui::{
     actions, div, px, rgb, AnyElement, App, AppContext, Context, Div, Entity, EntityId, FocusHandle, FontWeight, KeyBinding, ScrollHandle,
@@ -183,6 +183,8 @@ const PAGE: usize = 150;
 /// 転写候補（中央）。
 pub struct PairsView {
     data: Option<Arc<PairsData>>,
+    /// 一覧の欄の幅（測った値。カードの置き方を決める）
+    list_w: std::rc::Rc<std::cell::Cell<f32>>,
     err: Option<String>,
     /// 欠陥 i → 組の数（画像のカードの「転写候補 n」の札）
     pair_n: HashMap<i64, usize>,
@@ -288,6 +290,7 @@ impl PairsView {
             img_only: remembered("pImgOnly", "1", cx) != "0",
             sort,
             sort_open: false,
+            list_w: Default::default(),
             plist: vec![],
             pshow: PAGE,
             sel: None,
@@ -662,7 +665,7 @@ impl PairsView {
         ]))
     }
 
-    fn list(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn list(&self, cx: &mut Context<Self>) -> AnyElement {
         let Some(d) = self.data.clone() else {
             return empty(if self.err.is_some() { "" } else { "ロットを選択してください" }).into_any_element();
         };
@@ -680,7 +683,7 @@ impl PairsView {
         let who = cx.entity_id();
         let me = cx.entity();
         let tol = input_text(&self.tol, cx).parse::<f64>().unwrap_or(0.5).max(0.5);
-        let narrow = f32::from(window.viewport_size().width) < 1300.0;
+        let fit = Fit::of(self.list_w.get());
         let bname = if self.front { parts::side_name(&d.front, cx) } else { parts::side_name(&d.back, cx) };
         let show = self.pshow.min(self.plist.len());
         let mut rows: Vec<AnyElement> = Vec::with_capacity(show + 1);
@@ -714,10 +717,10 @@ impl PairsView {
                 let lab = |t: &'static str| {
                     div().font_family(crate::theme::ui_font()).text_size(u(fs::XS)).text_color(rgb(pal::SUB)).mr(u(4.)).child(t)
                 };
+                // 狭い置き方（Below・Column）では、2 つの欄が裏のカードの下で幅を分け合う
                 let dl = |w: f32| {
                     div()
-                        .w(u(w))
-                        .flex_none()
+                        .map(|d| if fit.below() { d.flex_1().min_w_0() } else { d.w(u(w)).flex_none() })
                         .flex()
                         .flex_col()
                         .items_end()
@@ -770,9 +773,15 @@ impl PairsView {
                             }
                         });
                     })
-                    .child(dcard(e, dup, who, cx));
-                let row =
-                    if narrow { row.child(div().flex().flex_col().gap(u(4.)).child(dl1).child(dl2)) } else { row.child(dl1).child(dl2) };
+                    .child(dcard(e, dup, who, cx).map(|d| if fit.below() { d.flex_shrink_1().min_w(u(CARD_MIN)) } else { d }));
+                let row = match fit {
+                    Fit::Wide => row.child(dl1).child(dl2),
+                    Fit::Stack => row.child(div().flex().flex_col().gap(u(4.)).child(dl1).child(dl2)),
+                    // 転写距離・幅差は裏のカードの下の段へ（版 4.14 の狭い幅の .pc と同じく、横へはみ出させない）
+                    Fit::Below | Fit::Column => {
+                        row.flex_col().items_stretch().gap(u(4.)).child(div().flex().gap(u(8.)).px(u(4.)).child(dl1).child(dl2))
+                    }
+                };
                 cands.push(row.into_any_element());
             }
             let m = me.clone();
@@ -797,7 +806,8 @@ impl PairsView {
                         }
                     });
                 })
-                .child(dcard(base, Some(head), who, cx))
+                .map(|d| if fit == Fit::Column { d.flex_col().items_stretch() } else { d })
+                .child(dcard(base, Some(head), who, cx).map(|d| if fit.below() { d.flex_shrink_1().min_w(u(CARD_MIN)) } else { d }))
                 .child(div().flex().flex_col().flex_1().min_w_0().children(cands));
             rows.push(if gsel {
                 div().rounded(u(7.)).border_1().border_color(rgb(pal::ACC)).child(pg).into_any_element()
@@ -830,8 +840,42 @@ impl PairsView {
             .p(u(8.))
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
+            .relative()
+            .child(measure(self.list_w.clone(), true, who))
             .children(rows)
             .into_any_element()
+    }
+}
+
+/// 狭まったときのカードの縮み（縮小画像と 1 行の字が入る幅）。
+const CARD_MIN: f32 = 236.0;
+
+/// 組のカードの置き方（一覧の欄の幅で決める。窓の幅では決めない: 欄の幅は左右の欄の開き方で変わる）。
+#[derive(Clone, Copy, PartialEq)]
+enum Fit {
+    /// 表・裏・転写距離・幅差を横 1 列
+    Wide,
+    /// 転写距離と幅差を裏の右に縦に積む
+    Stack,
+    /// 転写距離・幅差を裏のカードの下の段へ
+    Below,
+    /// さらに狭い: 表のカードの下に裏（とその下の転写距離・幅差）
+    Column,
+}
+
+impl Fit {
+    /// 欄の幅 w（測る前は 0）から。境は、横に並べる物の幅の合計（カード 260・間 8〜12・欄 150/140・枠と余白）。
+    fn of(w: f32) -> Fit {
+        match w {
+            w if w <= 0.0 || w >= 880.0 => Fit::Wide,
+            w if w >= 730.0 => Fit::Stack,
+            w if w >= 2.0 * CARD_MIN + 60.0 => Fit::Below,
+            _ => Fit::Column,
+        }
+    }
+
+    fn below(self) -> bool {
+        matches!(self, Fit::Below | Fit::Column)
     }
 }
 
@@ -906,7 +950,7 @@ impl Render for PairsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let bar = self.bar(window, cx);
         let sum = self.summary(cx);
-        let list = self.list(window, cx);
+        let list = self.list(cx);
         div()
             .id("pairView")
             .key_context("DtPairs")

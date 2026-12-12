@@ -118,7 +118,14 @@ impl Render for SummaryBar {
 // ---------------------------------------------------------------- 画像表示の項目
 
 /// 画像表示の項目（ツールバーの右。各画像の下に出す項目の置き場）。画像一覧の見方のときだけ出す。
-pub struct CardZone {}
+pub struct CardZone {
+    /// ツールバーの段の幅（shell.rs が測る。置き方を決める）
+    pub row_w: std::rc::Rc<std::cell::Cell<f32>>,
+}
+
+/// ツールバーの段がこれより狭いときは、画像表示の枠を 2 段目の全幅に置く（横に置くと札の枠が細くなり、何段にも折れる）。
+/// 1 段目の切り替え・列（約 600）の横に、札が 3 段ほどで入る幅（400）が残るか。
+const ZONE_BESIDE: f32 = 1000.0;
 
 impl CardZone {
     pub fn new(_window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -129,17 +136,19 @@ impl CardZone {
             }
         })
         .detach();
-        CardZone {}
+        CardZone { row_w: Default::default() }
     }
 }
 
 impl Render for CardZone {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if model(cx).read(cx).view != View::Grid {
             return div();
         }
-        // 狭い幅（中央が狭い）では、画像表示の枠をいつも 2 段目の全幅に置く（1 段目の切り替え・列の位置が、数の出入りで動かない）
-        let narrow = f32::from(window.viewport_size().width) <= 1500.0;
+        // 中央が狭いときは、画像表示の枠をいつも 2 段目の全幅に置く（1 段目の切り替え・列の位置が、数の出入りで動かない）。
+        // 窓の幅でなく、ツールバーの段の幅で決める（左右の欄の開き方で中央の幅が変わる）
+        let w = self.row_w.get();
+        let narrow = w > 0.0 && w < ZONE_BESIDE;
         let z = pins::place_zone("card", cx);
         let d = div().min_w_0().child(z);
         if narrow {

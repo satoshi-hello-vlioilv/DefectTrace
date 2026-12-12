@@ -15,10 +15,10 @@ use crate::theme::{fs, mono_font, pal, u};
 use crate::views::layout::block;
 use crate::views::pins::{self, dragging, pin_text};
 use crate::views::{views, Scene};
-use crate::widgets::{btn_mini, flag, hint, tip, Tone};
+use crate::widgets::{btn_mini, flag, hint, measure, tip, Tone};
 use gpui::prelude::*;
 use gpui::{
-    canvas, div, px, rgb, uniform_list, AnyElement, App, AppContext, Context, ElementId, Entity, FontWeight, ScrollStrategy, Task,
+    div, px, rgb, uniform_list, AnyElement, App, AppContext, Context, ElementId, Entity, FontWeight, ScrollStrategy, Task,
     UniformListScrollHandle, Window,
 };
 use gpui_component::input::{Input, InputEvent, InputState};
@@ -207,24 +207,6 @@ const TREE_MIN: f32 = 128.0;
 const HEAD_H: f32 = 30.0;
 /// 木の 1 行の高さ。
 const ROW_H: f32 = 20.0;
-
-/// 親の高さを測って cell に入れる（変われば who を描き直す）。親は relative にする。
-fn measure(cell: Rc<Cell<f32>>, who: gpui::EntityId) -> impl IntoElement {
-    canvas(
-        |b, _, _| b,
-        move |b, _, _, cx| {
-            let h = f32::from(b.size.height);
-            if (h - cell.get()).abs() > 0.5 {
-                cell.set(h);
-                cx.notify(who);
-            }
-        },
-    )
-    .absolute()
-    .top_0()
-    .left_0()
-    .size_full()
-}
 
 impl TreeView {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -677,31 +659,44 @@ impl TreeView {
                 if s.items.is_empty() {
                     spans.push(mono(s.time.clone(), true, false).into_any_element());
                 }
+                // 続く項目（材質など）は 1 つの字にまとめる（狭い欄では、まとめた字の後ろから … で省く。項目ごとに … が並ばない）
+                let mut run: Vec<String> = vec![];
+                let flush = |run: &mut Vec<String>, spans: &mut Vec<AnyElement>| {
+                    if !run.is_empty() {
+                        let t = std::mem::take(run).join(" ");
+                        spans.push(mono(t, false, false).flex_shrink_1().min_w_0().overflow_hidden().text_ellipsis().into_any_element());
+                    }
+                };
                 for (k, (id, file, value, num)) in s.items.iter().enumerate() {
                     let t = pin_text(id, value, *num, cx);
                     let t = if t.is_empty() && k == 0 { "—".to_string() } else { t };
-                    let e = if k == 0 {
-                        mono(t, true, false)
+                    if k == 0 {
+                        spans.push(mono(t, true, false).into_any_element());
                     } else if file == "@lot" {
-                        mono(t, false, true)
-                    } else {
-                        mono(t, false, false).flex_shrink_1().min_w_0().overflow_hidden().text_ellipsis()
-                    };
-                    spans.push(e.into_any_element());
+                        flush(&mut run, &mut spans);
+                        // 時刻は最後まで残す（縮みにくくする。ほかの項目が先に … になる）
+                        let mut e = mono(t, false, true).min_w_0().overflow_hidden().text_ellipsis();
+                        e.style().flex_shrink = Some(0.05);
+                        spans.push(e.into_any_element());
+                    } else if !t.is_empty() {
+                        run.push(t);
+                    }
                 }
+                flush(&mut run, &mut spans);
                 flags = lot_flags(&s.flags, i);
                 s.tip.clone()
             }
         };
         let (path, eq) = (n.path.clone(), n.eq.clone());
-        div()
+        // 行は木の幅いっぱいまで（狭い欄では、旗は残して、時刻・材質などの字の方を … で省く）
+        let row = div()
             .id(ElementId::Name(format!("tl-{i}").into()))
+            .w_full()
+            .min_w_0()
             .h(u(20.))
             .flex()
             .items_center()
             .gap(u(6.))
-            .ml(px(8.0 * n.depth as f32) + px(2.))
-            .mr(px(2.))
             .pl(px(12.))
             .pr(u(4.))
             .rounded(px(3.))
@@ -718,8 +713,8 @@ impl TreeView {
             })
             .children(spans)
             .child(div().flex_1().min_w(px(4.)))
-            .children(flags)
-            .into_any_element()
+            .children(flags);
+        div().w_full().pl(px(8.0 * n.depth as f32) + px(2.)).pr(px(2.)).child(row).into_any_element()
     }
 }
 
@@ -862,8 +857,8 @@ impl Render for TreeView {
                     .child("記録落ちの可能性（要確認）"),
             );
         // 上と下の高さを測る（変われば描き直し、欄の最小の高さに入れる）
-        let head = head.relative().child(measure(self.head_h.clone(), cx.entity_id()));
-        let legend = legend.relative().child(measure(self.legend_h.clone(), cx.entity_id()));
+        let head = head.relative().child(measure(self.head_h.clone(), false, cx.entity_id()));
+        let legend = legend.relative().child(measure(self.legend_h.clone(), false, cx.entity_id()));
         let body = div().flex().flex_col().size_full().min_h_0().child(head).child(list).child(legend);
         block("tree", bn, body, cx)
     }

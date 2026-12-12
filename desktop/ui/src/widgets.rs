@@ -445,3 +445,22 @@ pub fn float_below(right: bool, child: impl IntoElement) -> impl IntoElement {
     let spot = if right { spot.right_0() } else { spot.left_0() };
     spot.child(deferred(anchored().anchor(anchor).snap_to_window_with_margin(px(8.)).child(child)).with_priority(2))
 }
+
+/// 親の大きさを測って cell に入れる（幅なら wide = true。変われば who を描き直す）。親は relative にする。
+/// 置き方を欄の幅・高さで切り替えるとき（窓の幅でなく、その欄が実際に取れた大きさで決める）に使う。
+pub fn measure(cell: std::rc::Rc<std::cell::Cell<f32>>, wide: bool, who: gpui::EntityId) -> impl IntoElement {
+    gpui::canvas(
+        |b, _, _| b,
+        move |b, _, _, cx| {
+            let v = f32::from(if wide { b.size.width } else { b.size.height });
+            if (v - cell.get()).abs() > 0.5 {
+                cell.set(v);
+                cx.notify(who);
+            }
+        },
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
+}
