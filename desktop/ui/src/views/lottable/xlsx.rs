@@ -16,8 +16,6 @@ pub struct Sheet {
     pub header: bool,
 }
 
-pub const MIME: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
-
 fn xml(s: &str) -> String {
     let mut o = String::with_capacity(s.len());
     for ch in s.chars() {

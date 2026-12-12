@@ -308,9 +308,6 @@ impl Store {
         self.ver += 1;
         self.live.remove(t);
     }
-    pub fn holding(&self, t: &str) -> bool {
-        self.live.contains_key(t)
-    }
     /// 保存した設定を置き換える（初めての表の並び・新しく出た列を隠して足す）。
     pub fn replace(&mut self, t: &str, l: &Layout) {
         self.saved.insert(t.into(), serde_json::to_value(l).unwrap_or(Value::Null));

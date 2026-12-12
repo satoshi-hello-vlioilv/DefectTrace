@@ -1,5 +1,5 @@
 # 作る・配る・試すための作業用の道具（cargo xtask <仕事>。使い方は src/main.rs）。配る exe には入らない。
-# 窓（Tauri）に依らないので、WebKitGTK の無い所でも速く作れる。desktop/build.rs（アイコン）と試験（tests/golden.rs）も使う。
+# 窓（GPUI）に依らないので速く作れる。ui/build.rs（アイコン）と試験（tests/golden.rs・tests/xtask.rs）も使う。
 [package]
 name = "xtask"
 version = "0.0.0"

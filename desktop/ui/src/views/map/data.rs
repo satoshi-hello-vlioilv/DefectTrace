@@ -412,12 +412,6 @@ impl MapState {
         });
     }
 
-    /// 描いているか（面とフィルタ）。番号 i で。
-    pub fn wants(&self, i: i64) -> bool {
-        let Some(d) = &self.data else { return false };
-        d.by_i.get(&i).is_some_and(|k| self.visible.binary_search(k).is_ok())
-    }
-
     pub fn set_side(&mut self, s: &str, cx: &mut Context<Self>) {
         self.side = s.to_string();
         self.refilter(cx);

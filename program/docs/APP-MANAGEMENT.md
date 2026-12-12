@@ -181,7 +181,7 @@ DefectTrace では: `desktop/src/update.rs`・`install.rs`・`main.rs`、確か�
 | 使用の履歴 | 日ごとの使った PC の数（直近 14 日）→ PC で絞る → 表（日付・時刻・使った時間・PC・ログイン名・版。版が変わった行に「更新 前 → 後」）→ 記録を残す日数・古い記録を今すぐ整理 |
 
 - 管理者からのお願いを受けた PC は、見出しの下に「管理者からの更新のお願い」の帯（開き直して更新・あとで〈4 時間〉）。
-- 形は 3 回の案出しと別のエージェントの採点で決めた（`program/tools/proposals/2026-10-28-settings*`。N 83.6 点）。確かめは `program/tools/settings-check.mjs`。
+- 形は 3 回の案出しと別のエージェントの採点で決めた（`program/tools/proposals/2026-10-28-settings*.json`。N 83.6 点）。確かめは画面の撮影（`shoot` の settings・fleet・release の場面）。
 
 ## 9. 確かめ方
 

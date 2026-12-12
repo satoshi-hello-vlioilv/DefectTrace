@@ -74,17 +74,6 @@ impl<K: Eq + Hash + Clone, V: Clone> Lru<K, V> {
         Self::evict(&mut g, self.budget, self.weigh);
     }
 
-    /// 重さを付け直す（後から中身が増える物: ロットは .dat を読むたびに重くなる）。
-    pub fn reweigh(&self, k: &K, w: usize) {
-        let mut g = self.inner.lock().unwrap();
-        let old = match g.map.get_mut(k) {
-            Some(e) => std::mem::replace(&mut e.w, w),
-            None => return,
-        };
-        g.total = g.total - old + w;
-        Self::evict(&mut g, self.budget, self.weigh);
-    }
-
     fn evict(g: &mut Inner<K, V>, budget: usize, weigh: Option<fn(&V) -> usize>) {
         if let Some(f) = weigh {
             g.total = 0;
@@ -135,12 +124,9 @@ mod tests {
         assert_eq!(c.get(&"b"), None);
         assert_eq!((c.get(&"a"), c.get(&"c")), (Some(1), Some(3)));
         assert_eq!(c.stats(), (2, 8));
-        c.reweigh(&"c", 20); // 重くなった物も、いちばん新しい 1 つは残す
-        assert_eq!(c.stats(), (1, 20));
-        assert_eq!(c.insert("d", 4, 1), 4);
-        assert_eq!(c.get(&"c"), None, "前に使った重い物から捨てる");
+        assert_eq!(c.insert("d", 4, 2), 4);
         c.put("d", 5, 2);
-        assert_eq!((c.get(&"d"), c.stats()), (Some(5), (1, 2)), "put は置き換える");
+        assert_eq!((c.get(&"d"), c.stats()), (Some(5), (3, 10)), "put は置き換える（重さは足さない）");
     }
 
     #[test]
