@@ -8,7 +8,8 @@
 //!   - theme・widgets: 色と文字・共通の部品（同じ物は同じ形・同じ色）
 //!   - prefs: この PC の覚え
 //!
-//! 窓（exe）と撮影の道具（examples/shoot.rs）は、`install` で問い合わせの係と覚えの場所を渡し、`main_view` で画面を作る。
+//! 窓（exe。src/exe/main.rs）と撮影の道具（examples/shoot.rs）は、問い合わせの係と覚えの場所を渡し（`install`。窓は起動画面を先に出すので
+//! `init` と `connect` に分けて）、`main_view`・`main_root` で画面を作る。
 
 pub mod api;
 pub mod model;
@@ -22,24 +23,40 @@ pub mod widgets;
 
 pub use api::{api, Api, Backend, Res};
 
-use gpui::{App, AppContext, Entity, Window};
+use gpui::{App, AppContext, Context, Entity, Window};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-/// 画面を使う準備（部品集・色・キー・問い合わせの係・覚え・状態）。窓を開く前に 1 度。
-pub fn install(cx: &mut App, backend: Arc<dyn Backend>, prefs: Option<PathBuf>) {
+/// 部品集・色・キーの準備。窓を開く前に 1 度（起動画面もこれで描く）。
+pub fn init(cx: &mut App) {
     gpui_component::init(cx);
     theme::apply(cx);
     shell::bind_keys(cx);
+}
+
+/// 問い合わせの係と覚えの場所を渡し、状態を作る（窓は起動の仕事が済んでから。中身の係ができるまで画面は作れない）。
+pub fn connect(cx: &mut App, backend: Arc<dyn Backend>, prefs: Option<PathBuf>) {
     cx.set_global(Api(backend));
     cx.set_global(prefs::Prefs::load(prefs));
     model::install(cx);
 }
 
-/// 画面の根（部品集の Root の中に枠組み）。window_h: 窓の高さ（低い窓ではロット情報をたたんでおく）。
-pub fn main_view(window: &mut Window, cx: &mut App) -> Entity<gpui_component::Root> {
+/// 画面を使う準備（init と connect をまとめて。撮影の道具など、起動画面の要らない所）。
+pub fn install(cx: &mut App, backend: Arc<dyn Backend>, prefs: Option<PathBuf>) {
+    init(cx);
+    connect(cx, backend, prefs);
+}
+
+/// 画面の根（部品集の Root の中に枠組み）。窓の根を起動画面から差し替えるとき（`Window::replace_root`）に使う。
+pub fn main_root(window: &mut Window, cx: &mut Context<gpui_component::Root>) -> gpui_component::Root {
+    // 低い窓ではロット情報をたたんでおく
     let h = f32::from(window.viewport_size().height);
     views::layout::LayoutState::install(h, cx);
     let v = cx.new(|cx| shell::MainView::new(window, cx));
-    cx.new(|cx| gpui_component::Root::new(v, window, cx))
+    gpui_component::Root::new(v, window, cx)
+}
+
+/// 画面の根を新しく作る（窓を開くとき・撮影の道具）。
+pub fn main_view(window: &mut Window, cx: &mut App) -> Entity<gpui_component::Root> {
+    cx.new(|cx| main_root(window, cx))
 }

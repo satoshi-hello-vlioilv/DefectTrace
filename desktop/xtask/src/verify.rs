@@ -5,7 +5,7 @@
 //! ```
 //!
 //! 利用者の PC を真似る: 作業場所（DT_LOCAL_ROOT）はまっさら、配る形は共有を真似たフォルダ、更新の置き場も共有を真似たフォルダ。
-//! 窓は自己診断（DT_SELFTEST）で起こし、結果のファイル（selftest.js が更新の係の状態と、動いている exe・program を添える）を読む。
+//! 窓は自己診断（DT_SELFTEST）で起こし、結果のファイル（ui/src/exe/selftest.rs が更新の係の状態と、動いている exe・program を添える）を読む。
 //!
 //!   1. 共有の exe を開く → この PC の app へ写り、版ごとの写しの窓で開く。使っている間に置き場の次の版（+1）を取り込む（ready）。置き場を控える
 //!   2. app の exe（ショートカットの行き先）を開く → 起動の最初に +1 へ入れ替わり、その版で開く。直前の版は控えに
@@ -62,7 +62,7 @@ fn brand_text(key: &str) -> String {
 }
 
 /// 配る形 stage の版を書き換えて ZIP にし、置き場の <アプリ>/versions/<版>/（old_layout なら版 4.3.0 までの <アプリ>/<版>/）に
-/// release.json と並べて置く。broken: 画面が開けない版（取り込みの確かめは通る。画面の JS が最初に止まり、開けた合図を送らない）
+/// release.json と並べて置く。broken: 画面が開けない版（取り込みの確かめは通る。窓は画面の印が無いので画面を開かず、開けた合図を送らない）
 fn place(stage: &Path, ver: &str, rel_root: &Path, broken: bool, old_layout: bool) -> Result<(), String> {
     let b = bundle::brand(&version::program())?;
     let name = b["name"].as_str().unwrap_or_default().to_string();
@@ -72,7 +72,8 @@ fn place(stage: &Path, ver: &str, rel_root: &Path, broken: bool, old_layout: boo
     copy_tree(stage, &top)?;
     version::set_version(&top.join("program"), ver)?;
     if broken {
-        std::fs::write(top.join("program").join("app").join("static").join("app.js"), "throw new Error(\"試験のために壊した版\");\n")
+        // 配る形の目印は残し（取り込みの確かめは通る）、画面の印 dt-screen を消す（窓が画面を開かない。ui/src/exe/main.rs の screen_mark）
+        std::fs::write(top.join("program").join("app").join("static").join("index.html"), "<!doctype html><!-- 試験のために壊した版 -->\n")
             .map_err(|e| e.to_string())?;
     }
     let dest = if old_layout { rel_root.join(&name).join(ver) } else { rel_root.join(&name).join("versions").join(ver) };

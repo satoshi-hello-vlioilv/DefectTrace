@@ -15,6 +15,7 @@ pub mod pairs;
 pub mod pins;
 pub mod pitch;
 pub mod settings;
+pub mod splash;
 pub mod tree;
 pub mod viewer;
 

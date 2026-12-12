@@ -42,24 +42,25 @@ fn program_matches_the_recorded_release() {
 fn digest_covers_what_is_shipped() {
     let files: HashSet<String> = release_files(&version::program()).into_keys().collect();
     assert!(!files.contains(version::VERSION_FILE), "release を書くと要約が変わってしまう");
-    assert!(files.contains("app/static/app.js") && files.contains("config/config.json"));
+    assert!(files.contains("app/static/index.html") && files.contains("config/config.json"));
     assert!(
         !files.iter().any(|k| k.starts_with("tests/") || k.starts_with("docs/") || k.starts_with("tools/") || k.ends_with(".md")),
         "説明・試験・道具は含めない"
     );
 }
 
-/// 窓（desktop/）の版はアプリの版と同じ（窓の版と中身の版がずれない）。
+/// 窓（desktop/ の中身と desktop/ui の画面・exe）の版はアプリの版と同じ（窓の版と中身の版がずれない）。
 #[test]
 fn desktop_has_the_same_version() {
     let want = read(&version::program()).unwrap().version;
     let desktop = version::repo().join("desktop");
-    let cargo = std::fs::read_to_string(desktop.join("Cargo.toml")).unwrap();
-    let cargo = cargo.lines().find_map(|l| l.strip_prefix("version = \"")?.strip_suffix('"')).unwrap().to_string();
-    let conf: serde_json::Value = serde_json::from_slice(&std::fs::read(desktop.join("tauri.conf.json")).unwrap()).unwrap();
+    let of = |toml: &str| {
+        let text = std::fs::read_to_string(desktop.join(toml)).unwrap();
+        text.lines().find_map(|l| l.strip_prefix("version = \"")?.strip_suffix('"').map(str::to_string)).unwrap()
+    };
     assert_eq!(
-        (cargo.as_str(), conf["version"].as_str().unwrap()),
-        (want.as_str(), want.as_str()),
-        "desktop/Cargo.toml と tauri.conf.json の version をアプリの版に合わせてください"
+        (of("Cargo.toml"), of("ui/Cargo.toml")),
+        (want.clone(), want),
+        "desktop/Cargo.toml と desktop/ui/Cargo.toml の version をアプリの版に合わせてください"
     );
 }

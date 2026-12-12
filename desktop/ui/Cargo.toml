@@ -11,6 +11,17 @@ publish = false
 name = "dt_ui"
 path = "src/lib.rs"
 
+# exe の名前は program/app/brand.json の exe と同じ（dt_core::brand の試験が食い違いを止める）
+[[bin]]
+name = "DefectTrace"
+path = "src/exe/main.rs"
+
+[build-dependencies]
+# アイコンを描く（作業用の道具 xtask のアイコンだけ）・Windows の exe にアイコンと版の情報を埋め込む
+xtask = { path = "../xtask", default-features = false }
+embed-resource = "3.0"
+serde_json = "1"
+
 [dependencies]
 dt_core = { package = "defecttrace-desktop", path = "..", default-features = false }
 # GPUI（Zed の GPU 描画の画面の仕組み。crates.io の写し gpui-pre）と、その上の部品集（入力欄〈日本語の IME〉・選ぶ欄・つまみ など）
@@ -19,6 +30,12 @@ gpui-component = "=0.13.0"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+# 窓を開く（この OS の描き手と字の仕組み）
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.16", default-features = false, features = ["font-kit", "wayland", "x11"] }
+
+# ショートカットを作る（src/exe/lnk.rs）・プロセスを PID で見る（src/exe/proc.rs）・1 つだけ起動（src/exe/single.rs）
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_System_Com", "Win32_UI_Shell", "Win32_Storage_FileSystem"] }
 
 [dev-dependencies]
 # 撮影の道具（examples/shoot.rs）: 窓を出さずに描いて PNG にする（wgpu の描き手・試しの仕組み）
