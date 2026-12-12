@@ -14,7 +14,7 @@ use crate::prefs::{pref, set_pref};
 use crate::theme::{css_color, fs, mono_font, pal, u};
 use crate::views::layout::block;
 use crate::views::{views, DragImages, Scene, Views};
-use crate::widgets::{seg, seg_btn, tip};
+use crate::widgets::{seg, seg_btn, tip, Squeeze};
 use gpui::prelude::*;
 use gpui::{
     div, img, px, rgb, AnyElement, App, ClickEvent, Context, Entity, FontWeight, Hsla, Image, ObjectFit, SharedString, Subscription, Window,
@@ -461,7 +461,7 @@ impl ClassifyView {
             div()
                 .id("cls-chip")
                 .flex()
-                .flex_none()
+                .squeeze_box()
                 .items_center()
                 .gap(u(4.))
                 .pl(u(6.))
@@ -474,12 +474,13 @@ impl ClassifyView {
                 .text_size(u(12.5))
                 .whitespace_nowrap()
                 .tooltip(tip(format!("仕分けで絞っています（{}）", self.rule_text(g))))
-                .child(div().text_color(col).child(mk))
-                .child("仕分け:")
-                .child(div().font_weight(FontWeight::SEMIBOLD).child(g.name.clone()))
+                .child(div().keep().text_color(col).child(mk))
+                .child(div().keep().child("仕分け:"))
+                .child(div().squeeze_text().font_weight(FontWeight::SEMIBOLD).child(g.name.clone()))
                 .child(
                     div()
                         .id("cls-chip-x")
+                        .keep()
                         .px(u(5.))
                         .text_color(col)
                         .cursor_pointer()
@@ -658,7 +659,7 @@ impl ClassifyView {
                 .child(div().flex_none().w(u(18.)).text_center().text_size(u(14.)).text_color(col).child(mk))
                 // 名前と数: 狭い欄では数を名前の下の段へ送る（名前は NAME_MIN より縮めない。… だけにしない）
                 .child(
-                    div().flex().flex_1().min_w_0().flex_wrap().items_center().gap_x(u(8.)).child(name).child(
+                    div().squeeze_row().gap_x(u(8.)).child(name).child(
                         div()
                             .flex_none()
                             .font_family(mono_font())
@@ -803,8 +804,7 @@ impl Render for ClassifyView {
             .pt(u(6.))
             .px(u(10.))
             .pb(u(10.))
-            .size_full()
-            .overflow_y_scroll()
+            .flex_1()
             .child(head)
             .when(!rows.is_empty(), |d| d.child(div().flex().flex_col().gap(u(6.)).children(rows)))
             .child(add)

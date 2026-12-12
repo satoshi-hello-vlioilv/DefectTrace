@@ -16,7 +16,7 @@ use crate::model::{model, View};
 use crate::theme::{fs, pal, u};
 use crate::views::layout::{block, layout_state};
 use crate::views::{views, Scene};
-use crate::widgets::{measure, seg, seg_btn, tip};
+use crate::widgets::{measure, seg, seg_btn, tip, Squeeze};
 use data::{col, shape_of, MapState, Shape};
 use draw::HitIndex;
 use gpui::prelude::*;
@@ -592,8 +592,6 @@ pub struct MapBlock {
     /// 図の上（面・印の操作）と下（凡例・横と縦の札）の高さ（測った値。欄の最小の高さに使う）
     top_h: Rc<std::cell::Cell<f32>>,
     bot_h: Rc<std::cell::Cell<f32>>,
-    /// 欄が低いときの中の縦の送り
-    scroll: gpui::ScrollHandle,
 }
 
 /// 右の欄の MAP の図の最小の高さ（map_canvas の min_h と同じ）。
@@ -613,7 +611,7 @@ impl MapBlock {
         let ls = layout_state(cx);
         let st2 = st.clone();
         cx.observe(&ls, move |_, _, cx| st2.update(cx, |s, cx| s.on_layout(cx))).detach();
-        MapBlock { st, t: Target::default(), top_h: Rc::default(), bot_h: Rc::default(), scroll: gpui::ScrollHandle::new() }
+        MapBlock { st, t: Target::default(), top_h: Rc::default(), bot_h: Rc::default() }
     }
 }
 
@@ -641,10 +639,7 @@ fn head_bn(st: &Entity<MapState>, cx: &App) -> Vec<AnyElement> {
         })
         .child(if big { "⤡ 右へ戻す" } else { "⤢ 中央で大きく" });
     // 狭い欄では、数（58件〈画像あり 9〉）の方を … で省き、ボタンは切らない
-    vec![
-        div().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(st.read(cx).title(cx)).into_any_element(),
-        go.into_any_element(),
-    ]
+    vec![div().squeeze_text().child(st.read(cx).title(cx)).into_any_element(), go.into_any_element()]
 }
 
 impl MapBlock {
@@ -669,15 +664,11 @@ impl Render for MapBlock {
         if model(cx).read(cx).view == View::Map {
             return block("map", bn, div(), cx);
         }
-        // 欄が低すぎて入りきらないとき（shell.rs が最小の高さを減らしたとき）は、中を縦に送って凡例・横と縦の札まで届く
+        // 欄が低すぎて入りきらないとき（shell.rs が最小の高さを減らしたとき）は、ブロックの枠（layout::block）が中を縦に送る
         let body = div()
-            .id("mapBody")
-            .track_scroll(&self.scroll)
             .flex()
             .flex_col()
             .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
             .px(u(8.))
             .py(u(4.))
             .gap(u(6.))
@@ -705,15 +696,6 @@ impl Render for MapBlock {
                     .children(msg(&st, cx))
                     .child(measure(self.bot_h.clone(), false, who)),
             );
-        // 送れるときは、つまみをいつも出す（下に凡例・札が隠れていることが見える）
-        let body = div()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_h_0()
-            .relative()
-            .child(body)
-            .child(gpui_component::scroll::Scrollbar::vertical(&self.scroll).mode(gpui_component::scroll::ScrollbarMode::Always));
         let pop = popup(self, window, cx);
         div().size_full().child(block("map", bn, body, cx)).children(pop).into_any_element()
     }

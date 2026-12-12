@@ -12,7 +12,7 @@ use crate::model::{model, View};
 use crate::prefs::{pref, set_pref};
 use crate::theme::{fs, pal, u};
 use crate::views::{views, Scene};
-use crate::widgets::tip;
+use crate::widgets::{tip, Squeeze};
 use gpui::prelude::*;
 use gpui::{
     div, px, rgb, AnyElement, App, AppContext, ClickEvent, Context, Entity, FontWeight, Global, MouseButton, Pixels, Point, SharedString,
@@ -265,6 +265,8 @@ pub struct LayoutState {
     /// 入れる所（このブロックの上か下）
     drop_at: Option<(&'static str, bool)>,
     split: Option<Split>,
+    /// ブロックの中の縦の送り（ブロックごと。中身が高さに収まらないときに送ってスクロールバーを出す。`block` が使う）
+    scrolls: std::cell::RefCell<HashMap<&'static str, gpui::ScrollHandle>>,
 }
 
 #[derive(Clone)]
@@ -289,7 +291,16 @@ impl LayoutState {
         let mut layout = pref::<Layout>(cx, "dtLayout").map(|l| l.sanitize(window_h)).unwrap_or_else(|| Layout::standard(window_h));
         layout.fit();
         let widths = COLS.iter().map(|c| (c.to_string(), pref::<f32>(cx, &format!("w_{c}")).unwrap_or(default_width(c)))).collect();
-        let e = cx.new(|_| LayoutState { layout, prev: None, widths, away: vec![], dragging: None, drop_at: None, split: None });
+        let e = cx.new(|_| LayoutState {
+            layout,
+            prev: None,
+            widths,
+            away: vec![],
+            dragging: None,
+            drop_at: None,
+            split: None,
+            scrolls: Default::default(),
+        });
         cx.set_global(LayoutHandle(e.clone()));
         e
     }
@@ -579,9 +590,7 @@ pub fn block_head(id: &'static str, bn: Vec<AnyElement>, cx: &App) -> impl IntoE
                 .child(div().text_size(u(fs::XS)).child(if folded { "▸" } else { "▾" }))
                 .child(div().font_weight(FontWeight::BOLD).text_size(u(fs::MD)).child(title.clone())),
         )
-        .child(
-            div().flex().items_center().gap(u(6.)).min_w_0().overflow_hidden().text_color(rgb(pal::SUB)).text_size(u(fs::SM)).children(bn),
-        )
+        .child(div().flex().items_center().gap(u(6.)).squeeze_box().text_color(rgb(pal::SUB)).text_size(u(fs::SM)).children(bn))
         .child(div().flex_1())
         .child(
             div()
@@ -631,8 +640,38 @@ pub fn block(id: &'static str, bn: Vec<AnyElement>, body: impl IntoElement, cx: 
         })
         .on_drop::<DragSplit>(move |_, _, cx| l4.update(cx, |s, cx| s.split_end(cx)))
         .child(block_head(id, bn, cx))
-        .when(!folded, |d| d.child(div().flex().flex_col().flex_1().min_h_0().child(body)))
+        .when(!folded, |d| d.child(block_body(id, body, &st.scrolls)))
         .children(line.map(drop_line))
+        .into_any_element()
+}
+
+/// ブロックの中身の枠（全部のブロックで一律）。中身はブロックの高さいっぱいに伸び（`flex_1` の物が残りを取る）、
+/// 縮めきれない分（字・ボタン・札など縮まない物の高さの和）が高さを超えたら、枠の中を縦に送り、スクロールバーを出す。
+/// 中身の側では送りを作らない（中身の一番外は `flex_1` にし、`min_h_0`・`overflow_y_scroll` を付けない。付けると
+/// 中身が潰れて下が切れたまま送れない）。中の一覧（木・画像一覧など）が自分で送る物は、その一覧に `min_h_0` を付ける。
+fn block_body(
+    id: &'static str,
+    body: impl IntoElement,
+    scrolls: &std::cell::RefCell<HashMap<&'static str, gpui::ScrollHandle>>,
+) -> AnyElement {
+    let sc = scrolls.borrow_mut().entry(id).or_default().clone();
+    div()
+        .relative()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_h_0()
+        .child(
+            div()
+                .id(SharedString::from(format!("bb-{id}")))
+                .track_scroll(&sc)
+                .flex()
+                .flex_col()
+                .size_full()
+                .overflow_y_scroll()
+                .child(div().flex().flex_col().flex_none().min_h_full().child(body)),
+        )
+        .child(gpui_component::scroll::Scrollbar::vertical(&sc).mode(gpui_component::scroll::ScrollbarMode::Always))
         .into_any_element()
 }
 
@@ -940,6 +979,18 @@ impl Render for LayoutMenu {
 }
 
 /// 撮影の場面。
+/// 撮影の場面の配置の形（PRESETS の鍵か MODES の鍵）を当てる。
+fn apply(key: &str, w: &mut Window, cx: &mut App) {
+    let h = f32::from(w.viewport_size().height);
+    layout_state(cx).update(cx, |s, cx| if PRESETS.iter().any(|p| p.0 == key) { s.preset(key, h, cx) } else { s.set_mode(key, cx) })
+}
+
+/// 配置の形を当て、帯に札を出す（filter-on）。
+fn apply_fon(key: &str, w: &mut Window, cx: &mut App) {
+    apply(key, w, cx);
+    crate::views::filters::scene_filter_on(w, cx);
+}
+
 pub fn scenes() -> Vec<Scene> {
     vec![
         Scene {
@@ -960,28 +1011,18 @@ pub fn scenes() -> Vec<Scene> {
             },
             settle_ms: 300,
         },
-        // 仕分けを広く（左2列・中・右）
-        Scene {
-            name: "layout-cls",
-            run: |w, cx| {
-                let h = f32::from(w.viewport_size().height);
-                layout_state(cx).update(cx, |s, cx| s.preset("cls", h, cx))
-            },
-            settle_ms: 300,
-        },
-        // 画像を大きく
-        Scene {
-            name: "layout-big",
-            run: |w, cx| {
-                let h = f32::from(w.viewport_size().height);
-                layout_state(cx).update(cx, |s, cx| s.preset("big", h, cx))
-            },
-            settle_ms: 300,
-        },
-        // 欄の数: 左・中（右の欄のブロックが左へ寄る）
-        Scene { name: "layout-lc", run: |_, cx| layout_state(cx).update(cx, |s, cx| s.set_mode("lc", cx)), settle_ms: 300 },
-        // 欄の数: 中・右（左の欄のブロックが右へ寄る）
-        Scene { name: "layout-cr", run: |_, cx| layout_state(cx).update(cx, |s, cx| s.set_mode("cr", cx)), settle_ms: 300 },
+        // 画面の配置の各形 × 一覧（ロットを開いた所）・帯に札が出た所（filter-on）。どの形でもブロック・帯が収まるかを見る
+        // （標準・左・中・右は lot と filter-on の場面）
+        Scene { name: "layout-cls", run: |w, cx| apply("cls", w, cx), settle_ms: 300 },
+        Scene { name: "layout-cls-fon", run: |w, cx| apply_fon("cls", w, cx), settle_ms: 1500 },
+        Scene { name: "layout-big", run: |w, cx| apply("big", w, cx), settle_ms: 300 },
+        Scene { name: "layout-big-fon", run: |w, cx| apply_fon("big", w, cx), settle_ms: 1500 },
+        Scene { name: "layout-llcr", run: |w, cx| apply("llcr", w, cx), settle_ms: 300 },
+        Scene { name: "layout-llcr-fon", run: |w, cx| apply_fon("llcr", w, cx), settle_ms: 1500 },
+        Scene { name: "layout-lc", run: |w, cx| apply("lc", w, cx), settle_ms: 300 },
+        Scene { name: "layout-lc-fon", run: |w, cx| apply_fon("lc", w, cx), settle_ms: 1500 },
+        Scene { name: "layout-cr", run: |w, cx| apply("cr", w, cx), settle_ms: 300 },
+        Scene { name: "layout-cr-fon", run: |w, cx| apply_fon("cr", w, cx), settle_ms: 1500 },
     ]
 }
 

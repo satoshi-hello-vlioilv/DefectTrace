@@ -227,16 +227,21 @@ impl MainView {
         const HEAD: f32 = 32.0;
         const SPLIT: f32 = 8.0;
         let tree_min = if weights.iter().any(|x| x.0 == "tree" && !x.2) { v.tree.read(cx).min_height() } else { 0.0 };
-        let others =
-            weights.iter().filter(|x| x.0 != "tree" && x.0 != "map").count() as f32 * HEAD + weights.len().saturating_sub(1) as f32 * SPLIT;
+        // ほかのブロック（木・MAP 以外）の見出しと境目。開いているブロックは中身にも最小の高さ（BODY_MIN）を残す
+        // （0 まで潰すと、中身もスクロールバーも見えず、たたんだように見える。中身は block の枠が縦に送る）
+        const BODY_MIN: f32 = 56.0;
+        let heads = weights.iter().filter(|x| x.0 != "tree").count() as f32 * HEAD + weights.len().saturating_sub(1) as f32 * SPLIT;
+        let n_open = weights.iter().filter(|x| x.0 != "tree" && x.0 != "map" && !x.2).count() as f32;
+        let map_open = weights.iter().any(|x| x.0 == "map" && !x.2);
         let col_h = self.col_h.get();
-        let map_min = {
-            let want = v.map.read(cx).min_height(cx);
-            if col_h > 0.0 {
-                want.min((col_h - tree_min - others).max(HEAD))
-            } else {
-                want
-            }
+        let want = v.map.read(cx).min_height(cx);
+        let (body_min, map_min) = if col_h > 0.0 {
+            let avail = (col_h - tree_min - heads).max(0.0);
+            let n = n_open + if map_open { 1.0 } else { 0.0 };
+            let body = if n > 0.0 { (avail / n).min(BODY_MIN) } else { 0.0 };
+            (body, want.min(HEAD + (avail - n_open * body).max(body)))
+        } else {
+            (BODY_MIN, want)
         };
         let mut children: Vec<AnyElement> = vec![];
         for (i, (id, w, folded)) in weights.into_iter().enumerate() {
@@ -269,6 +274,8 @@ impl MainView {
                 // MAP は、図の下の凡例・横と縦の札が欄の下端で切れない高さより低くしない（欄に入りきる範囲で）
                 if id == "map" {
                     slot = slot.min_h(px(map_min));
+                } else if id != "tree" {
+                    slot = slot.min_h(px(HEAD + body_min));
                 }
             }
             children.push(slot.child(view).into_any_element());

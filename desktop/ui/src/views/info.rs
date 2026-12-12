@@ -8,6 +8,7 @@ use crate::theme::{css_color, fs, mono_font, pal, u};
 use crate::views::layout::block;
 use crate::views::pins::{self, chip, drop_target, grouped, kv, pin_row, pin_text, sep_chip, sep_row};
 use crate::views::{views, Scene};
+use crate::widgets::Squeeze;
 use crate::widgets::{hint, tip};
 use gpui::prelude::*;
 use gpui::{div, px, rgb, AnyElement, App, Context, Div, ElementId, FontWeight, SharedString, Window};
@@ -259,7 +260,7 @@ impl Render for ImageInfo {
         } else {
             String::new()
         };
-        let mut body = div().id("imgInfo").flex().flex_col().flex_1().min_h_0().px(u(8.)).py(u(4.)).overflow_y_scroll();
+        let mut body = div().id("imgInfo").flex().flex_col().flex_1().px(u(8.)).py(u(4.));
         match (&m.img_info, &m.img_err, m.current()) {
             (_, Some(e), Some(_)) => body = body.child(hint(e.clone()).text_color(rgb(pal::NG))),
             (Some(d), _, Some(_)) => {
@@ -281,8 +282,7 @@ impl Render for ImageInfo {
             }
             _ => body = body.child(hint("画像をクリックで表示")),
         }
-        let bn =
-            vec![div().text_color(rgb(pal::SUB)).overflow_hidden().text_ellipsis().whitespace_nowrap().child(title).into_any_element()];
+        let bn = vec![div().text_color(rgb(pal::SUB)).squeeze_text().child(title).into_any_element()];
         let b = div().id("blk-img").flex().flex_col().size_full().min_h_0().child(block("img", bn, body, cx));
         drop_target(b, "image")
     }
@@ -496,7 +496,7 @@ fn side_key(g: &str) -> Value {
 impl Render for LotInfo {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let m = model(cx).read(cx);
-        let mut body = div().id("lotInfo").flex().flex_col().flex_1().min_h_0().px(u(8.)).py(u(4.)).overflow_y_scroll();
+        let mut body = div().id("lotInfo").flex().flex_col().flex_1().px(u(8.)).py(u(4.));
         match (&m.lot, &m.lot_info) {
             (None, _) => body = body.child(hint("ロットを選択すると表示")),
             (Some(_), None) => body = body.child(hint("読込中...")),

@@ -464,3 +464,26 @@ pub fn measure(cell: std::rc::Rc<std::cell::Cell<f32>>, wide: bool, who: gpui::E
     .left_0()
     .size_full()
 }
+
+/// 帯・ツールバー・見出しの並べ方（全部の帯で同じ書き方にする）。伸び縮みする物（札の並び・字）と
+/// 固定の物（ボタン・数）が 1 行に並ぶ所では、伸び縮みする側にこれを付け、固定の側は `keep` で縮ませない。
+/// 狭くなると、伸び縮みする側が先に「…」で省かれるか次の段へ折り返し、ボタンへ食い込まない。
+pub trait Squeeze: Styled + Sized {
+    /// 縮められる 1 行の字（入らない分は「…」）。全部の字は tooltip で読めるようにする。
+    fn squeeze_text(self) -> Self {
+        self.min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis()
+    }
+    /// 縮められる札・まとまり（並びの幅を超えない。中の字は `squeeze_text` で縮む）。
+    fn squeeze_box(self) -> Self {
+        self.min_w_0().max_w_full().overflow_hidden()
+    }
+    /// 縮められる並び（残りの幅を取り、入らない札は次の段へ）。
+    fn squeeze_row(self) -> Self {
+        self.flex().flex_1().flex_wrap().items_center().min_w_0()
+    }
+    /// 縮ませない物（ボタン・数・印）。
+    fn keep(self) -> Self {
+        self.flex_none()
+    }
+}
+impl<T: Styled + Sized> Squeeze for T {}

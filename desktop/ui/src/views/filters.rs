@@ -18,7 +18,7 @@ use crate::model::{model, ModelEvent, Ph, View};
 use crate::prefs::{pref, set_pref};
 use crate::theme::{fs, pal, u};
 use crate::views::{views, Scene};
-use crate::widgets::{dismiss, float_below, tip};
+use crate::widgets::{dismiss, float_below, tip, Squeeze};
 use gpui::prelude::*;
 use gpui::{
     div, px, rgb, AnyElement, App, AppContext, Context, Div, Entity, FontWeight, Global, SharedString, Stateful, Subscription, Window,
@@ -381,7 +381,7 @@ impl FilterBar {
         div()
             .id(SharedString::from(format!("f-chip-{k}")))
             .flex()
-            .flex_none()
+            .squeeze_box()
             .items_center()
             .gap(u(4.))
             .pl(u(4.))
@@ -396,11 +396,12 @@ impl FilterBar {
             .whitespace_nowrap()
             .tooltip(tip(txt.clone()))
             .child(scope_badge(if temp { "temp" } else { f["scope"].as_str().unwrap_or("") }))
-            .child(div().font_weight(FontWeight::SEMIBOLD).child(f["name"].as_str().unwrap_or("").to_string()))
-            .child(div().text_color(rgb(col::CHIP_SUB)).child(format!("（{txt}）")))
+            .child(div().keep().font_weight(FontWeight::SEMIBOLD).child(f["name"].as_str().unwrap_or("").to_string()))
+            .child(div().squeeze_text().text_color(rgb(col::CHIP_SUB)).child(format!("（{txt}）")))
             .child(
                 div()
                     .id(SharedString::from(format!("f-off-{k}")))
+                    .keep()
                     .px(u(5.))
                     .text_size(u(fs::MD))
                     .cursor_pointer()
@@ -439,17 +440,9 @@ impl Render for FilterBar {
         let mut chips: Vec<AnyElement> = cls.into_iter().collect();
         chips.extend(fs_on.iter().map(|x| self.chip(x, cx)));
         let chips_box = if on {
-            div().flex().flex_wrap().items_center().gap(u(6.)).flex_1().min_w_0().children(chips)
+            div().squeeze_row().gap(u(6.)).children(chips)
         } else {
-            div()
-                .flex_1()
-                .min_w_0()
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .text_size(u(12.5))
-                .text_color(rgb(pal::SUB))
-                .child("なし（全部の画像を出しています）")
+            div().flex_1().squeeze_text().text_size(u(12.5)).text_color(rgb(pal::SUB)).child("なし（全部の画像を出しています）")
         };
         let count: AnyElement = match (err, has_lot && fctx(cx).is_some()) {
             (Some(e), _) => div().text_size(u(fs::MD)).text_color(rgb(pal::NG)).child(e).into_any_element(),
@@ -545,16 +538,15 @@ pub fn scenes() -> Vec<Scene> {
             },
             settle_ms: 1500,
         },
-        Scene {
-            name: "filter-on",
-            run: |w, cx| {
-                views(cx).filter_window.update(cx, |me, cx| {
-                    me.open_win(None, w, cx);
-                    me.scene_value("2", w, cx);
-                    me.narrow_only(cx);
-                });
-            },
-            settle_ms: 1500,
-        },
+        Scene { name: "filter-on", run: scene_filter_on, settle_ms: 1500 },
     ]
+}
+
+/// 撮影の場面 filter-on: 「絞るだけ」で一覧を絞り、帯に札が出た所（画面の配置の各形の場面も使う。layout.rs）。
+pub fn scene_filter_on(w: &mut Window, cx: &mut App) {
+    views(cx).filter_window.update(cx, |me, cx| {
+        me.open_win(None, w, cx);
+        me.scene_value("2", w, cx);
+        me.narrow_only(cx);
+    });
 }

@@ -642,9 +642,6 @@ pub fn pin_row(pid: &str, label: &str, value: &str, num: Option<f64>, place: Opt
         .w(relative_w())
         .pl(u(5.))
         .min_w_0()
-        .overflow_hidden()
-        .text_ellipsis()
-        .whitespace_nowrap()
         .font_weight(FontWeight::BOLD)
         .text_color(rgb(if ini { ink::INI_TXT } else { pal::PIN }))
         .border_l(px(3.))
@@ -654,20 +651,14 @@ pub fn pin_row(pid: &str, label: &str, value: &str, num: Option<f64>, place: Opt
     }
     let label = if label.is_empty() { "（無題）".to_string() } else { label.to_string() };
     k = k.child(label.clone());
-    let v = div()
-        .flex_1()
-        .min_w_0()
-        .overflow_hidden()
-        .text_ellipsis()
-        .whitespace_nowrap()
-        .when(right, |d| d.text_right().font_family(mono_font()))
-        .child(text);
+    // 名前・値は省かずに折り返す（版 4.14 の table.kv td: overflow-wrap:anywhere・上に揃える）
+    let v = div().flex_1().min_w_0().when(right, |d| d.text_right().font_family(mono_font())).child(text);
     let mut row = div()
         .id(ElementId::Name(format!("row-{pl}-{pid}").into()))
         .group(group.clone())
         .relative()
         .flex()
-        .items_center()
+        .items_start()
         .gap(u(6.))
         .pr(u(4.))
         .py(u(2.))

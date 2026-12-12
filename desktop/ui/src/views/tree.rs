@@ -859,7 +859,7 @@ impl Render for TreeView {
         // 上と下の高さを測る（変われば描き直し、欄の最小の高さに入れる）
         let head = head.relative().child(measure(self.head_h.clone(), false, cx.entity_id()));
         let legend = legend.relative().child(measure(self.legend_h.clone(), false, cx.entity_id()));
-        let body = div().flex().flex_col().size_full().min_h_0().child(head).child(list).child(legend);
+        let body = div().flex().flex_col().flex_1().child(head).child(list).child(legend);
         block("tree", bn, body, cx)
     }
 }
