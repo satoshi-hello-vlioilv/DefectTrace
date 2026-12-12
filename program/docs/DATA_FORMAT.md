@@ -12,8 +12,8 @@
 
 ## 設備ごとの実データで確かめたこと（2026-10-27・DL2・LS3・LS4・NS1・TLV から 1 ロットずつ無作為に）
 
-解析結果（scan_*.txt）から .dat を全バイトのまま作り直し（`program/tools/scan_rebuild.py`。SHA256 で一致を確かめる）、
-`program/tools/real_data_check.py` で確かめた。定義の XML（InspectDataInfo.xml）は先頭しか無いので、欄の位置はデータから探した。
+解析結果（scan_*.txt）から .dat を全バイトのまま作り直し（`cd desktop && cargo xtask scan-rebuild <作り直し> scan_*.txt`。SHA256 で一致を確かめる）、
+`cargo xtask real-data <作り直し>` で確かめた（道具は `desktop/xtask/src/realdata.rs`。版 5.0.0 までは同じ物が Python だった）。定義の XML（InspectDataInfo.xml）は先頭しか無いので、欄の位置はデータから探した。
 
 | 確かめたこと | 結果（5 設備とも） |
 |---|---|
