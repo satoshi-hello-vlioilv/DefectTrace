@@ -60,7 +60,7 @@ ruff check program
   正解データを作り直す（`pip install flask pillow` のうえで `python program/tests/make_golden.py desktop/tests/golden.json`）。
   試験のロット（`desktop/xtask/src/fixture.rs`）は、版 4.8.0 までの Python の `fixture_lot.py` とバイトまで同じ物を作る（乱数も Python と同じ。`pyrand.rs`）。
   変えると正解データと合わなくなるので、変えるときは正解データも作り直す。
-- 窓（`desktop/ui`。GPUI）を Linux で作る・動かすには X とキー配列と Vulkan が要る（`libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libxcb-xkb-dev libvulkan-dev mesa-vulkan-drivers libasound2-dev xvfb`）。
+- 窓（`desktop/ui`。GPUI）を Linux で作る・動かすには X とキー配列と字（fontconfig・freetype）と Vulkan が要る（`libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libxcb-xkb-dev libvulkan-dev mesa-vulkan-drivers libasound2-dev libfontconfig1-dev libfreetype-dev pkg-config xvfb`）。
   画面の撮影の日本語の字は IPA フォント（`fonts-ipafont`。`DT_UI_FONT` で替えられる）。
 - Windows だけのコード（`#[cfg(windows)]`）は Linux の確かめではコンパイルされない。変えたときは `rustup target add x86_64-pc-windows-msvc` のうえで
   `cargo clippy --target x86_64-pc-windows-msvc --all-targets -- -D warnings` も通す。窓全体が Linux から Windows 向けに組めないときは、その部分だけを
