@@ -402,8 +402,14 @@ fn main() {
     let root = locate::local_root();
     // 前の窓から渡されて開いた（更新・開き直し・この PC へ写した後）なら、前の窓が終わりきるまで少し待って握る
     let handed = arg_u32("--wait-pid").is_some();
+    let t0 = Instant::now();
     match single::acquire_within(&root, if handed { HANDED_PATIENCE } else { Duration::ZERO }) {
-        Ok(Some(i)) => single::hold(i),
+        Ok(Some(i)) => {
+            if t0.elapsed() > Duration::from_millis(100) {
+                log(&format!("START 前の窓が 1 つだけ起動の印を手放すのを {} ms 待ちました", t0.elapsed().as_millis()));
+            }
+            single::hold(i)
+        }
         Ok(None) => {
             // もう開いている: その窓を前に出してもらって終わる
             log(&format!(
