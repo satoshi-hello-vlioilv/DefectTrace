@@ -190,13 +190,13 @@ DefectTrace では: `desktop/src/update.rs`・`install.rs`・`main.rs`、確か�
 | 名乗り・鍵・使用状況の決まり（使い始め・要更新・掃除・消せない PC・鍵の確かめ） | `cargo test`（`desktop/src/presence.rs`） |
 | 配布の置き場の探し方・置く・配る・消す | `cargo test`（`release.rs`・`distribute.rs`） |
 | 本物の窓での更新の通し | `cd desktop && xvfb-run -a cargo xtask verify-update --exe target/debug/DefectTrace`（CI は Linux と Windows） |
-| 画面 | 撮影（`program/tools/ui-check.mjs`）と評価の通し（`program/tools/*-check.mjs`） |
+| 画面 | 撮影（`cd desktop && cargo run -p defecttrace-ui --example shoot -- <出力>`）と本物の窓の自己診断（`DT_SELFTEST`。`desktop/ui/src/exe/selftest.rs`） |
 
 ## 10. LotScope との違い
 
 | 項目 | LotScope | DefectTrace |
 |---|---|---|
-| 作り | 窓は Rust・Tauri、中身は Python・Flask | 窓も中身も Rust（exe だけ） |
+| 作り | 窓は Rust・Tauri、中身は Python・Flask | 窓も画面（GPUI）も中身も Rust（exe だけ） |
 | 使用状況の置き場 | マスタの共有フォルダの `presence_tpa\` | 配布の置き場の `<アプリ>\shared\presence\` |
 | 権限 | 権限の表（4 段・マスタ編集の段） | `release_users`（管理者とそれ以外の 2 段） |
 | 切断（管理者がその PC の書き込みを止める） | あり（`<鍵>.revoke.json`） | なし（共有のマスタを書かないため） |

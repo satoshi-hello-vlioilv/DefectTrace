@@ -1,5 +1,5 @@
-//! 画面の問い合わせに答える（版 3.8 の Flask の答えと同じ形。画面の JS は fetch("/api/…") のまま）。
-//! 窓（main.rs）は Tauri の自前の仕組み（dt://）で、試しの入口（examples/serve.rs）は HTTP で、ここへ渡す。
+//! 画面の問い合わせに答える（版 3.8 の Flask の答えと同じ形）。
+//! 画面（ui/。GPUI）は HTTP ではなく関数で直接呼ぶ（ui/src/api.rs の Backend。窓は ui/src/exe/native.rs、撮影の道具は ui/examples/shoot.rs）。
 
 use crate::analysis::{self, PitchCond};
 use crate::cache::Lru;

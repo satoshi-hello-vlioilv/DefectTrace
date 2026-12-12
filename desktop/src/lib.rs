@@ -1,4 +1,4 @@
-//! 窓（Tauri）に依らない処理。exe（src/main.rs）・試験・測る道具（examples）が使う。
+//! 窓に依らない処理（検査データ・画像・解析・更新と配布）。窓と画面（ui/。exe は ui/src/exe）・試験・測る道具（examples）が使う。
 
 pub mod analysis;
 pub mod app;
