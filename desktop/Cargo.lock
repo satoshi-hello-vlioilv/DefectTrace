@@ -1702,6 +1702,7 @@ dependencies = [
  "gpui-pre-platform",
  "gpui-pre-wgpu",
  "image",
+ "regex",
  "serde",
  "serde_json",
  "xtask",

@@ -19,6 +19,8 @@ gpui-component = "=0.13.0"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+# ロット表の式（extract・match など。中身 dt_core が使っている物と同じ版。新しい箱は増えない）
+regex = "1"
 
 [dev-dependencies]
 # 撮影の道具（examples/shoot.rs）: 窓を出さずに描いて PNG にする（wgpu の描き手・試しの仕組み）
