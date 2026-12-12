@@ -58,3 +58,11 @@ impl Render for PairViewer {
 pub fn scenes() -> Vec<Scene> {
     vec![]
 }
+
+/// 欠陥（DETECT_INFO の番号 d）の転写候補の数（画像のカードの「転写候補 n」の札。無ければ 0）。
+pub fn pair_count(_d: i64, _cx: &gpui::App) -> usize {
+    0
+}
+
+/// カードの「転写候補 n」の札を押したとき: 転写候補の見方に替え、その欠陥の候補を選ぶ。
+pub fn show_pairs_of(_d: i64, _window: &mut Window, _cx: &mut gpui::App) {}
