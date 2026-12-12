@@ -1,4 +1,4 @@
-//! 画面の撮影（窓を出さずに描いて PNG にする。版 4.14 までの program/tools/ui-check.mjs・ui-variants.mjs の代わり）。
+//! 画面の撮影（窓を出さずに描いて PNG にする。採点・見比べに使う）。
 //!
 //!     cd desktop && cargo run -p defecttrace-ui --example shoot -- <出力フォルダ> [--scenes start,lot,viewer-open] [--sizes 1728x1152,1536x864,1280x720]
 //!

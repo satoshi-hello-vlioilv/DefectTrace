@@ -171,21 +171,6 @@ pub fn mono(text: impl Into<SharedString>) -> Div {
     div().font_family(mono_font()).child(text.into())
 }
 
-/// 名前と値の 1 行（画像情報・ロット情報の表）。値は右寄せの等幅（num）か、左寄せ。
-pub fn kv_row(k: impl Into<SharedString>, v: impl Into<SharedString>, num: bool) -> Div {
-    let v = div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(v.into());
-    div()
-        .flex()
-        .items_center()
-        .gap(u(8.))
-        .px(u(6.))
-        .py(u(3.))
-        .border_b_1()
-        .border_color(rgb(pal::LINE2))
-        .child(div().flex_none().w(u(150.)).text_color(rgb(pal::TXT)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(k.into()))
-        .child(if num { v.text_right().font_family(mono_font()) } else { v })
-}
-
 /// 表示項目の札（ピン）。label は茶の太字、値は等幅。×（外す）は呼ぶ側が `x` に渡す。
 pub fn chip(label: impl Into<SharedString>, value: Option<SharedString>, x: Option<AnyElement>) -> Div {
     div()
@@ -206,11 +191,6 @@ pub fn chip(label: impl Into<SharedString>, value: Option<SharedString>, x: Opti
         .child(div().text_color(rgb(pal::PIN)).font_weight(FontWeight::BOLD).overflow_hidden().text_ellipsis().child(label.into()))
         .children(value.map(|v| div().font_family(mono_font()).overflow_hidden().text_ellipsis().child(v)))
         .children(x)
-}
-
-/// 札の × ボタン（外す）。
-pub fn chip_x(id: impl Into<ElementId>) -> Stateful<Div> {
-    div().id(id).px(u(3.)).text_color(rgb(pal::SUB)).cursor_pointer().hover(|s| s.text_color(rgb(pal::NG))).child("×")
 }
 
 /// ドロップ先の欄（点線の枠・左に小さな名前「一覧」「画像表示」など）。over: 持って来ている間（緑）。
@@ -292,16 +272,6 @@ pub fn close_x(id: impl Into<ElementId>) -> Stateful<Div> {
 /// 色の点（面・分類の印の前に）。
 pub fn dot(color: Hsla) -> Div {
     div().flex_none().size(u(8.)).rounded(u(4.)).bg(color)
-}
-
-/// 縦の空き。
-pub fn spacer() -> Div {
-    div().flex_1()
-}
-
-/// 1px の区切り線（横）。
-pub fn hr() -> Div {
-    div().h(px(1.)).bg(rgb(pal::LINE))
 }
 
 /// 四角のチェック（on: Some(true) 入っている〈青地に ✓〉・Some(false) 空・None 一部〈−〉）。どのチェックもこの形。

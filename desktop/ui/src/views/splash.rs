@@ -71,8 +71,6 @@ fn hint(text: &str) -> Option<&'static str> {
     let has = |xs: &[&str]| xs.iter().any(|x| text.contains(x));
     if has(&["program フォルダ", "index.html"]) {
         Some("配られた ZIP を展開したフォルダの exe から開いてください（exe と program フォルダが並んでいる形）。")
-    } else if has(&["WebView2"]) {
-        Some("Microsoft Edge WebView2 ランタイムを入れてから開き直してください（Windows 11 には入っています）。")
     } else if has(&["作業場所", "書けません"]) {
         Some("この PC の作業場所（%LOCALAPPDATA%\\DefectTrace）に書けるか確かめてから開き直してください。")
     } else if has(&["配る版", "取り込めません"]) {

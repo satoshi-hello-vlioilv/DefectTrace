@@ -50,9 +50,6 @@ pub mod pal {
     pub const XFER: u32 = 0x2f7d78;
     pub const PITCH: u32 = 0x3f7d55;
     pub const META: u32 = 0x3c4b5c;
-    // 編集できる欄
-    pub const EDIT_BG: u32 = 0xfff8ea;
-    pub const EDIT_LINE: u32 = 0xecd29a;
     pub const PLAIN_SOFT: u32 = 0xeef2f6;
     pub const PLAIN_INK: u32 = 0x5a6b7c;
 }
@@ -63,7 +60,6 @@ pub mod fs {
     pub const SM: f32 = 12.0;
     pub const MD: f32 = 13.0;
     pub const LG: f32 = 15.0;
-    pub const XL: f32 = 18.0;
     /// 画像のカードの項目の行・下の札（版 4.14 は 11px と 10px。読める下限の 11px にそろえ、列の数の計算〈grid の need〉も同じ大きさで測る）
     pub const CARD: f32 = 11.0;
 }
