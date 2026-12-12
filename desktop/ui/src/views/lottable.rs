@@ -33,7 +33,7 @@ use gpui::{
     Size, Stateful, Subscription, TextRun, UniformListScrollHandle, Window,
 };
 use gpui_component::input::{Input, InputEvent, InputState};
-use gpui_component::scroll::{ScrollableElement, ScrollbarHandle};
+use gpui_component::scroll::ScrollbarHandle;
 use serde_json::{json, Value};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -1341,7 +1341,8 @@ impl LotTable {
         let n = v.rows.len();
         let f = FREEZE.min(cols.len());
         let fw: f32 = widths[..f].iter().sum();
-        self.hs.set_content(total);
+        // 右端の列が縦の棒の下に隠れないよう、棒の分だけ先まで送れるようにする
+        self.hs.set_content(total + crate::widgets::BAR_GUTTER);
         let sx = self.hs.x();
         let l = self.st.get(TARGET);
         // 見出し
@@ -1380,7 +1381,9 @@ impl LotTable {
         )
         .track_scroll(&self.list)
         .flex_1()
-        .w_full();
+        .w_full()
+        // 最後の行が横の棒の下に隠れないよう、下に棒の分の空き
+        .pb(px(crate::widgets::BAR_GUTTER));
         // 横の回し（Shift＋ホイール・タッチパッドの横）を縦へ変えない（横は外側の on_scroll_wheel で動かす）
         let mut list = list;
         list.style().restrict_scroll_to_axis = Some(true);
@@ -1410,8 +1413,9 @@ impl LotTable {
             }))
             .child(head)
             .child(list)
-            .vertical_scrollbar(&self.list)
-            .horizontal_scrollbar(&self.hs)
+            // 送りの棒は止まっていても出す（右の列・下の行が隠れていると分かるように。木・ブロックと同じ widgets の棒）
+            .child(crate::widgets::vbar(&self.list))
+            .child(crate::widgets::hbar(&self.hs))
             .into_any_element()
     }
 

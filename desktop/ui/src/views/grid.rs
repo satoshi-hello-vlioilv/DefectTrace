@@ -23,7 +23,6 @@ use gpui::{
     canvas, div, list, px, rgb, AnyElement, App, ClickEvent, Context, Entity, FontWeight, Hsla, Image, ListAlignment, ListOffset,
     ListState, SharedString, Subscription, Task, TextRun, Window,
 };
-use gpui_component::scroll::Scrollbar;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
@@ -594,7 +593,8 @@ impl Render for GridView {
         let probe = canvas(
             |b, _, _| b,
             move |b, _, _, cx| {
-                let w = f32::from(b.size.width);
+                // 右の送りの棒の空き（widgets::BAR_GUTTER）を除いた幅で列を決める（カードが棒の下へはみ出さない）
+                let w = f32::from(b.size.width) - crate::widgets::BAR_GUTTER;
                 let _ = me.update(cx, |g, cx| {
                     if (w - g.width).abs() > 0.5 {
                         g.width = w;
@@ -658,9 +658,11 @@ impl Render for GridView {
                 })
                 .flex_1()
                 .size_full()
-                .pb(u(8.)),
+                .pb(u(8.))
+                .pr(px(crate::widgets::BAR_GUTTER)),
             )
-            .child(Scrollbar::vertical(&self.list))
+            // 送りの棒は止まっていても出す（続きがあると分かるように。木・ブロック・ロット表と同じ widgets の棒）
+            .child(crate::widgets::vbar(&self.list))
             .into_any_element()
     }
 }

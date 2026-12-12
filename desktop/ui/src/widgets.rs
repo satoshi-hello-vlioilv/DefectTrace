@@ -492,3 +492,18 @@ pub trait Squeeze: Styled + Sized {
     }
 }
 impl<T: Styled + Sized> Squeeze for T {}
+
+/// 送りの棒の分の空き（部品集の棒は中身の上に重ねて描く〈つまみ 6px・端から 4px〉ので、中身の右〈横の棒なら下〉にこの幅を取り、
+/// 札・枠に被らせない。版 4.14 の overflow:auto〈棒の分だけ中身が狭まる〉に当たる。常に取るので、はみ出しの有無で中身が動かない）。
+pub const BAR_GUTTER: f32 = 12.;
+
+/// 縦の送りの棒（はみ出すときは常に出す。隠れた行があると分かるように。どの一覧・ブロックもこれで揃える）。
+/// 置く枠は `relative`、中身は右に `BAR_GUTTER` の空きを取る。
+pub fn vbar<H: gpui_component::scroll::ScrollbarHandle + Clone>(h: &H) -> gpui_component::scroll::Scrollbar {
+    gpui_component::scroll::Scrollbar::vertical(h).mode(gpui_component::scroll::ScrollbarMode::Always)
+}
+
+/// 横の送りの棒（`vbar` と同じ決まり。中身は下に `BAR_GUTTER` の空きを取る）。
+pub fn hbar<H: gpui_component::scroll::ScrollbarHandle + Clone>(h: &H) -> gpui_component::scroll::Scrollbar {
+    gpui_component::scroll::Scrollbar::horizontal(h).mode(gpui_component::scroll::ScrollbarMode::Always)
+}

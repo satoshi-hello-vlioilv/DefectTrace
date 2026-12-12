@@ -669,9 +669,9 @@ fn block_body(
                 .flex_col()
                 .size_full()
                 .overflow_y_scroll()
-                .child(div().flex().flex_col().flex_none().min_h_full().child(body)),
+                .child(div().flex().flex_col().flex_none().min_h_full().pr(px(crate::widgets::BAR_GUTTER)).child(body)),
         )
-        .child(gpui_component::scroll::Scrollbar::vertical(&sc).mode(gpui_component::scroll::ScrollbarMode::Always))
+        .child(crate::widgets::vbar(&sc))
         .into_any_element()
 }
 

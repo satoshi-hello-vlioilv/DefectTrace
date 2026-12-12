@@ -821,15 +821,11 @@ impl Render for TreeView {
         )
         .track_scroll(&self.scroll)
         .size_full()
-        .py(u(4.));
-        // 木がはみ出すときは送りの棒を出す（ほかのブロックの中身〈layout.rs の block_body〉と同じく常に出す。
+        .py(u(4.))
+        .pr(px(crate::widgets::BAR_GUTTER));
+        // 木がはみ出すときは送りの棒を出す（ほかのブロックの中身〈layout.rs の block_body〉と同じ widgets::vbar。
         // 無いと、隠れた行〈2 つ目のロット・ほかの設備〉が無いように見える。版 5.0.0 の採点で見つけた）
-        let list = div()
-            .relative()
-            .flex_1()
-            .min_h_0()
-            .child(list)
-            .child(gpui_component::scroll::Scrollbar::vertical(&self.scroll).mode(gpui_component::scroll::ScrollbarMode::Always));
+        let list = div().relative().flex_1().min_h_0().child(list).child(crate::widgets::vbar(&self.scroll));
         let legend = div()
             .flex()
             .flex_none()
