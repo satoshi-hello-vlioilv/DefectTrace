@@ -31,7 +31,7 @@ jobs:
     timeout-minutes: 50
     steps:
       - uses: actions/checkout@v4
-      - name: 窓を作る部品（GPUI: X・キー配列・Vulkan の描き手 lavapipe）と画面の無い X
+      - name: "窓を作る部品（GPUI: X・キー配列・Vulkan の描き手 lavapipe）と画面の無い X"
         run: |
           sudo apt-get update
           sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libxcb-xkb-dev libvulkan-dev mesa-vulkan-drivers libasound2-dev xvfb
