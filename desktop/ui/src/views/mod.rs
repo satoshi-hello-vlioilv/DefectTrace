@@ -115,6 +115,7 @@ pub fn all_scenes() -> Vec<Scene> {
         settings::scenes(),
         desktop::scenes(),
         layout::scenes(),
+        splash::scenes(),
     ]
     .into_iter()
     .flatten()

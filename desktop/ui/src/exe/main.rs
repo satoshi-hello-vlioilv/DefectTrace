@@ -402,7 +402,11 @@ fn main() {
             ..Default::default()
         };
         let state = splash.clone();
-        let opening = cx.open_window(opts, move |window, cx| cx.new(|cx| Splash::new(state, ICON_PNG.to_vec(), window, cx)));
+        let opening = cx.open_window(opts, move |window, cx| cx.new(|cx| {
+                let mut v = Splash::new(state, window, cx);
+                v.set_icon(ICON_PNG.to_vec(), cx);
+                v
+            }));
         // 窓を閉じたら終わる（更新の係などの裏の糸は待たない）
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {

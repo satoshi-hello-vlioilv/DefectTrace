@@ -99,12 +99,16 @@ impl MainView {
                     cx.notify();
                 })
             }))
-            .child(btn_ghost("btnSettings", "⚙ 設定").tooltip(tip("この PC・使用状況・配布・使用の履歴")).on_click(move |_, _, cx| {
-                v3.settings.update(cx, |d, cx| {
-                    d.open = true;
-                    cx.notify();
-                })
-            }))
+            .child(
+                btn_ghost("btnSettings", crate::views::settings::button_label(cx))
+                    .tooltip(tip("この PC・使用状況・配布・使用の履歴"))
+                    .on_click(move |_, _, cx| {
+                        v3.settings.update(cx, |d, cx| {
+                            d.open = true;
+                            cx.notify();
+                        })
+                    }),
+            )
             .child(
                 btn_ghost("btnReset", "表示設定を初期化")
                     .tooltip(tip("表示項目を初期値に戻す"))
@@ -184,10 +188,35 @@ impl MainView {
     }
 
     // ------------------------------------------------------------ 欄（ブロックを上から並べる）
-    fn column(&self, col: &'static str, cx: &mut Context<Self>) -> impl IntoElement {
+    /// 欄に出すブロック。ロット表のときは画像の見方のブロック（画像情報・MAP・ロット情報）を出さない（版 4.14 の layout-view.js の render）。
+    fn live_ids(&self, col: &str, cx: &App) -> Vec<String> {
+        let table = model(cx).read(cx).mode == Mode::Table;
+        let ids = self.layout.read(cx).layout.place.get(col).cloned().unwrap_or_default();
+        ids.into_iter().filter(|id| !(table && matches!(id.as_str(), "img" | "map" | "lot"))).collect()
+    }
+
+    /// 出す欄と、その幅。中央（画像一覧）に最小の幅（420px か窓の 38%）を残す: 欄の幅（覚えた幅か標準）の和が入りきらなければ、
+    /// 欄を比率で細くする（覚えた幅は変えない。版 4.14 の roomForCenter）。中身の無い欄は出さない。
+    fn columns(&self, window_w: f32, cx: &App) -> Vec<(&'static str, f32)> {
+        const MIN_W: [(&str, f32); 3] = [("left", 180.), ("col2", 180.), ("right", 300.)]; // 右は MAP の操作が 1 行に入る幅
         let ls = self.layout.read(cx);
-        let ids = ls.layout.place.get(col).cloned().unwrap_or_default();
-        let width = ls.width(col);
+        let docks: Vec<&'static str> =
+            ls.layout.shown_cols().iter().copied().filter(|c| !self.live_ids(c, cx).is_empty()).collect();
+        let room = window_w - (window_w * 0.38).max(420.) - docks.len() as f32 * 5.;
+        let sum: f32 = docks.iter().map(|c| ls.width(c)).sum();
+        let k = if sum > room && sum > 0. { room / sum } else { 1. };
+        docks
+            .into_iter()
+            .map(|c| {
+                let min = MIN_W.iter().find(|m| m.0 == c).map_or(180., |m| m.1);
+                (c, (ls.width(c) * k).round().max(min))
+            })
+            .collect()
+    }
+
+    fn column(&self, col: &'static str, width: f32, cx: &mut Context<Self>) -> impl IntoElement {
+        let ids = self.live_ids(col, cx);
+        let ls = self.layout.read(cx);
         let weights: Vec<(String, f32, bool)> =
             ids.iter().map(|id| (id.clone(), ls.layout.w.get(id).copied().unwrap_or(1.0), ls.shows_folded(id))).collect();
         let v = &self.views;
@@ -201,8 +230,11 @@ impl MainView {
                 "lot" => v.lot_info.clone().into_any_element(),
                 _ => continue,
             };
+            // ブロックの間の境目（ドラッグで上下の高さ・ダブルクリックで元の高さ。layout.rs）
             if i > 0 {
-                children.push(div().h(px(5.)).flex_none().bg(rgb(pal::LINE)).into_any_element());
+                if let (Some(a), Some(b)) = (crate::views::layout::static_id(&ids[i - 1]), crate::views::layout::static_id(&id)) {
+                    children.push(crate::views::layout::hsplit(a, b, cx));
+                }
             }
             let mut slot = div().flex().flex_col().min_h_0().overflow_hidden();
             if folded {
@@ -358,10 +390,10 @@ impl Render for MainView {
             self.ready = true;
             crate::api::api(cx).send(cx, "POST", "/__desktop/ready", serde_json::json!({})).detach();
         }
-        let shown = self.layout.read(cx).layout.shown_cols();
-        let (left, col2, right) = (shown.contains(&"left"), shown.contains(&"col2"), shown.contains(&"right"));
+        let cols = self.columns(f32::from(window.viewport_size().width), cx);
+        let w_of = |c: &str| cols.iter().find(|x| x.0 == c).map(|x| x.1);
+        let (left, col2, right) = (w_of("left"), w_of("col2"), w_of("right"));
         let v = self.views.clone();
-        let _ = window;
         div()
             .id("dt-main")
             .key_context("DtMain")
@@ -403,10 +435,10 @@ impl Render for MainView {
                     .flex()
                     .flex_1()
                     .min_h_0()
-                    .when(left, |d| d.child(self.column("left", cx)).child(self.splitter("left", false, cx)))
-                    .when(col2, |d| d.child(self.column("col2", cx)).child(self.splitter("col2", false, cx)))
+                    .when_some(left, |d, w| d.child(self.column("left", w, cx)).child(self.splitter("left", false, cx)))
+                    .when_some(col2, |d, w| d.child(self.column("col2", w, cx)).child(self.splitter("col2", false, cx)))
                     .child(self.center(cx))
-                    .when(right, |d| d.child(self.splitter("right", true, cx)).child(self.column("right", cx))),
+                    .when_some(right, |d, w| d.child(self.splitter("right", true, cx)).child(self.column("right", w, cx))),
             )
             .child(self.footer(cx))
             // 重ねて出す窓（後に描く物が上。閉じているときは何も描かない）

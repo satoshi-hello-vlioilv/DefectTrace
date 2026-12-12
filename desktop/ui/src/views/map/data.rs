@@ -311,17 +311,7 @@ impl MapState {
     /// 中央の大きな MAP を出している間は、右の MAP のブロックを貸し出し中としてたたんで見せる（利用者の配置は変えない）。
     fn lend(&mut self, on: bool, cx: &mut Context<Self>) {
         let ls = layout_state(cx);
-        ls.update(cx, |l, cx| {
-            let away = l.away.iter().any(|a| a == "map");
-            if on != away {
-                if on {
-                    l.away.push("map".into());
-                } else {
-                    l.away.retain(|a| a != "map");
-                }
-                cx.notify();
-            }
-        });
+        ls.update(cx, |l, cx| l.set_away("map", on, cx));
         self.fold_seen = on.then(|| ls.read(cx).layout.folded("map"));
     }
 
