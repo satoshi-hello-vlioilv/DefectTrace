@@ -15,6 +15,7 @@ pub mod images;
 pub mod install;
 pub mod locate;
 pub mod lot;
+pub mod lotdsp;
 pub mod lotlist;
 pub mod lotstore;
 pub mod masters;

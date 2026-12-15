@@ -69,6 +69,8 @@ pub struct App {
     feats: Mutex<Vec<(LotKey, Arc<LotFeats>)>>,
     /// 転写・ピッチ計算のマスタ（10 秒覚える。src/calc.rs）
     calc: crate::calc::MasterCache,
+    /// ロット検索（LotDsp。src/lotdsp）
+    pub lotdsp: Arc<crate::lotdsp::LotDsp>,
 }
 
 /// ロット・画像の組（覚えの鍵）
@@ -212,6 +214,7 @@ impl App {
         if let Some(o) = how.as_object_mut() {
             o.remove("equipments");
         }
+        let lotdsp = crate::lotdsp::LotDsp::new(&cfg.home, crate::masters::lotscope_homes());
         let lotstore = crate::lotstore::LotStore::open(&cfg.home, &format!("{}|{how}", env!("CARGO_PKG_VERSION")));
         Arc::new(App {
             cfg,
@@ -227,6 +230,7 @@ impl App {
             session: Default::default(),
             feats: Default::default(),
             calc: Default::default(),
+            lotdsp,
         })
     }
 
@@ -532,6 +536,9 @@ impl App {
 
     /// 問い合わせ 1 つ。知らない道は None（呼ぶ側が静的ファイル・404 にする）。
     pub fn handle(&self, method: &str, path: &str, query: &str, body: &[u8]) -> Option<Reply> {
+        if path.starts_with("/api/lotdsp/") {
+            return self.lotdsp.handle(method, path, query, body, &self.cfg, self.program.as_deref());
+        }
         let a = Args(parse_query(query));
         let b: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
         let r: R = match (method, path) {

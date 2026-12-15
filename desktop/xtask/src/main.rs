@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use xtask::{bundle, fixture, realdata, score, selftest, verify, version};
+use xtask::{bundle, fixture, lotdsp_cases, realdata, score, selftest, verify, version};
 
 const HELP: &str = "使い方: cargo xtask <仕事>（desktop の下で）
 
@@ -16,6 +16,7 @@ const HELP: &str = "使い方: cargo xtask <仕事>（desktop の下で）
   score <採点.json>                                改良の採点の合計と判定（program/tools/proposals/）
   scan-rebuild <作り直し> <scan_*.txt>...          実データの解析結果から .dat を作り直す（合わなければ終了コード 1）
   real-data <作り直し>                             作り直した実データの形を確かめる（外れたら終了コード 1）
+  lotdsp-cases <焼いた表> <見本の HTML> <出力>      ロット検索の突き合わせの答えを LotScope の焼いた表から抜き出す
 
 版
   version                                          アプリの版（program/app/version.json）
@@ -91,6 +92,9 @@ fn run(args: &[String]) -> Result<bool, String> {
             return Ok(realdata::scan_rebuild(Path::new(arg(args, 1)?), &scans)? == 0);
         }
         Some("real-data") => return Ok(realdata::real_data(Path::new(arg(args, 1)?))? == 0),
+        Some("lotdsp-cases") => {
+            println!("{}", lotdsp_cases::extract(Path::new(arg(args, 1)?), Path::new(arg(args, 2)?), Path::new(arg(args, 3)?))?)
+        }
         Some("version") => println!("{}", version::read(&program)?.version),
         Some("digest") => {
             let files = version::release_files(&program);

@@ -41,6 +41,8 @@ pub fn defaults() -> Value {
             "default_inner_diameter_mm": 558, "hot_inner_diameter_mm": 610, "default_density": 2.7, "equipment_inner_diameter_mm": {},
             "end_back_equipment": ["L-"], "trace_ratio": "adjacent", "tolerance_percent": 5, "found_pitch_mm": 610,
         },
+        // ロット検索（LotDsp からロットの工程を取り込む。src/lotdsp）
+        "lotdsp": crate::lotdsp::default_settings(),
     })
 }
 
