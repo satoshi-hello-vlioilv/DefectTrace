@@ -14,6 +14,7 @@ pub mod map;
 pub mod pairs;
 pub mod pins;
 pub mod pitch;
+pub mod report;
 pub mod settings;
 pub mod splash;
 pub mod tree;
@@ -49,6 +50,7 @@ pub struct Views {
     pub version_box: Entity<desktop::VersionBox>,
     pub desktop_bars: Entity<desktop::DesktopBars>,
     pub layout_menu: Entity<layout::LayoutMenu>,
+    pub report: Entity<report::ReportWindow>,
 }
 
 impl Global for Views {}
@@ -84,6 +86,7 @@ impl Views {
             version_box: cx.new(|cx| desktop::VersionBox::new(window, cx)),
             desktop_bars: cx.new(|cx| desktop::DesktopBars::new(window, cx)),
             layout_menu: cx.new(|cx| layout::LayoutMenu::new(window, cx)),
+            report: cx.new(|cx| report::ReportWindow::new(window, cx)),
         };
         cx.set_global(v.clone());
         v
@@ -116,6 +119,7 @@ pub fn all_scenes() -> Vec<Scene> {
         desktop::scenes(),
         layout::scenes(),
         splash::scenes(),
+        report::scenes(),
     ]
     .into_iter()
     .flatten()
@@ -127,7 +131,7 @@ pub fn todo(what: &str) -> Div {
     div().p(u(6.)).text_color(rgb(pal::SUB)).text_size(u(12.)).child(format!("（{what}）"))
 }
 
-/// 重ねて出す窓（拡大・比較・フィルタ・設定・データ項目・配置の選び）。Esc で上から閉じる。
+/// 重ねて出す窓（拡大・比較・フィルタ・設定・データ項目・配置の選び・印刷と PDF）。Esc で上から閉じる。
 pub trait Overlay {
     fn is_open(&self) -> bool;
     fn close(&mut self, window: &mut Window, cx: &mut gpui::Context<Self>)
@@ -146,6 +150,7 @@ pub fn close_top(window: &mut Window, cx: &mut App) -> bool {
             }
         };
     }
+    try_close!(v.report);
     try_close!(v.layout_menu);
     try_close!(v.data_items);
     try_close!(v.settings);

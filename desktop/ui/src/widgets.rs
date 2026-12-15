@@ -46,6 +46,11 @@ pub fn btn_primary(id: impl Into<ElementId>, label: impl IntoElement) -> Statefu
     btn_base(id, label).bg(rgb(pal::ACC)).border_color(rgb(pal::ACC)).text_color(rgb(pal::PANE)).hover(|s| s.bg(rgb(0x174a8c)))
 }
 
+/// 今は押せないボタン（灰の地・淡い字。押せない訳は、呼ぶ側が字で隣に添える〈色だけで伝えない〉）。
+pub fn btn_off(id: impl Into<ElementId>, label: impl IntoElement) -> Stateful<Div> {
+    btn_base(id, label).bg(rgb(pal::SURFACE_4)).text_color(rgb(pal::FAINT)).cursor_default()
+}
+
 /// 見出し帯（紺）の上のボタン（透明・淡い字）。
 pub fn btn_ghost(id: impl Into<ElementId>, label: impl IntoElement) -> Stateful<Div> {
     btn_base(id, label)

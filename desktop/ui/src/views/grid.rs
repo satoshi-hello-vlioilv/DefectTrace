@@ -16,8 +16,8 @@ pub use band::LoadBand;
 use crate::model::{key_of, model, Item, ModelEvent, View};
 use crate::prefs::{pref, set_pref};
 use crate::theme::{fs, mono_font, pal, u, ui_font};
-use crate::views::{classify, pairs, views, DragImages, DragPreview, Scene};
-use crate::widgets::{empty, seg, seg_btn, tip};
+use crate::views::{classify, pairs, report, views, DragImages, DragPreview, Scene};
+use crate::widgets::{btn, btn_off, empty, seg, seg_btn, tip};
 use gpui::prelude::*;
 use gpui::{
     canvas, div, list, px, rgb, AnyElement, App, ClickEvent, Context, Entity, FontWeight, Hsla, Image, ListAlignment, ListOffset,
@@ -440,6 +440,21 @@ impl GridView {
         cx.notify();
     }
 
+    /// 印刷・PDF に渡す画像（並べた順の番号）: 選んだ画像があればそれ、無ければ一覧に見えている（絞った）画像。→ (番号, 選んだ物か)
+    pub fn report_targets(&self, cx: &App) -> (Vec<usize>, bool) {
+        let m = model(cx).read(cx);
+        let cur = m.current().map(Item::mkey);
+        let shown: Vec<usize> =
+            if self.order.is_empty() { (0..m.items.len()).filter(|&i| m.shown(&m.items[i])).collect() } else { self.order.clone() };
+        if !self.picked.is_empty() || cur.is_some() {
+            let sel: Vec<usize> = shown.iter().copied().filter(|&i| self.is_picked(&m.items[i].mkey(), cur.as_deref())).collect();
+            if !sel.is_empty() {
+                return (sel, true);
+            }
+        }
+        (shown, false)
+    }
+
     /// ドラッグで運ぶ物: 選んだ中のカードなら選んだ全部（並べた順）、そうでなければその 1 枚。
     fn drag_of(&self, it: &Item, cur: Option<&str>, items: &[Item]) -> DragImages {
         let key = it.mkey();
@@ -730,7 +745,35 @@ impl Render for GridToolbar {
                         .on_click(move |_, _, cx| g3.update(cx, |g, cx| g.set_cols(n, cx)))
                 })))
         });
-        div().flex().flex_none().items_center().gap(u(10.)).children(tabs).children(sizer)
+        // 印刷・PDF: 選んだ画像があればそれ、無ければ見えている画像を渡す（何枚を渡すかを字で見せる）
+        let report = (view == View::Grid && m.lot.is_some()).then(|| {
+            let (its, sel) = g.report_targets(cx);
+            let n = its.len();
+            let label = div()
+                .flex()
+                .items_center()
+                .gap(u(6.))
+                .child("印刷・PDF")
+                .child(div().text_size(u(fs::SM)).text_color(rgb(pal::SUB)).child(if sel { format!("選んだ {n} 枚") } else { format!("表示中 {n} 枚") }));
+            if n == 0 {
+                return btn_off("gridReport", label).tooltip(tip("印刷・PDF にする画像がありません"));
+            }
+            let lot = m.lot.as_ref().map(|l| l.path.clone()).unwrap_or_default();
+            btn("gridReport", label)
+                .tooltip(tip(if sel {
+                    "選んだ画像を、ロットの基本情報と一緒に印刷する・PDF に保存する"
+                } else {
+                    "一覧に見えている画像を、ロットの基本情報と一緒に印刷する・PDF に保存する（Ctrl・Shift＋クリックで選ぶと、選んだ画像だけ）"
+                }))
+                .on_click(move |_, w, cx| {
+                    // 押したときの選びで渡す（描いた後に選びが変わっていても、今の物）
+                    let (its, sel) = views(cx).grid.read(cx).report_targets(cx);
+                    let items = &model(cx).read(cx).items;
+                    let picks: Vec<report::Pick> = its.iter().filter_map(|&i| items.get(i)).map(report::Pick::from).collect();
+                    report::open_from(&lot, picks, if sel { "選んだ画像" } else { "表示中の画像" }, w, cx);
+                })
+        });
+        div().flex().flex_none().items_center().gap(u(10.)).children(tabs).children(sizer).children(report)
     }
 }
 

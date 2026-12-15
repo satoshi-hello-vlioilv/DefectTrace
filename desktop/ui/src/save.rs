@@ -25,22 +25,48 @@ fn downloads() -> PathBuf {
 
 /// 名前 name で bytes を書き出す（置き場所を尋ねる）。
 pub fn save_file(name: &str, bytes: Vec<u8>, window: &mut Window, cx: &mut App) {
+    save_file_then(name, bytes, window, cx, |_, _, _| {});
+}
+
+/// 保存の結果（書いた場所・やめた・書けない〈訳〉）。
+#[derive(Clone, Debug, PartialEq)]
+pub enum SaveResult {
+    Saved(PathBuf),
+    Cancelled,
+    Failed(String),
+}
+
+/// save_file と同じ。済んだら done に結果を渡す（小窓の中に「保存しました」を出すとき）。
+pub fn save_file_then(
+    name: &str,
+    bytes: Vec<u8>,
+    window: &mut Window,
+    cx: &mut App,
+    done: impl FnOnce(SaveResult, &mut Window, &mut App) + 'static,
+) {
     if let Some(dir) = std::env::var_os("DT_SAVE_DIR") {
         let p = PathBuf::from(dir).join(name);
-        finish(&p, std::fs::write(&p, &bytes), window, cx);
+        let r = finish(&p, std::fs::write(&p, &bytes), window, cx);
+        done(r, window, cx);
         return;
     }
     let rx = cx.prompt_for_new_path(&downloads(), Some(name));
     let handle = window.window_handle();
     cx.spawn(async move |cx| {
-        let Ok(Ok(Some(p))) = rx.await else { return };
+        let Ok(Ok(Some(p))) = rx.await else {
+            let _ = handle.update(cx, |_, window, cx| done(SaveResult::Cancelled, window, cx));
+            return;
+        };
         let r = std::fs::write(&p, &bytes);
-        let _ = handle.update(cx, |_, window, cx| finish(&p, r, window, cx));
+        let _ = handle.update(cx, |_, window, cx| {
+            let r = finish(&p, r, window, cx);
+            done(r, window, cx)
+        });
     })
     .detach();
 }
 
-fn finish(p: &Path, r: std::io::Result<()>, window: &mut Window, cx: &mut App) {
+fn finish(p: &Path, r: std::io::Result<()>, window: &mut Window, cx: &mut App) -> SaveResult {
     match r {
         Ok(()) => {
             if !cx.has_global::<Saved>() {
@@ -51,7 +77,12 @@ fn finish(p: &Path, r: std::io::Result<()>, window: &mut Window, cx: &mut App) {
             let n = Notification::success(format!("保存しました: {}（押すとフォルダを開きます）", p.display()))
                 .on_click(move |_, _, cx| cx.reveal_path(&path));
             window.push_notification(n, cx);
+            SaveResult::Saved(p.to_path_buf())
         }
-        Err(e) => window.push_notification(Notification::error(format!("保存できません（{}）: {e}", p.display())), cx),
+        Err(e) => {
+            let why = format!("保存できません（{}）: {e}", p.display());
+            window.push_notification(Notification::error(why.clone()), cx);
+            SaveResult::Failed(why)
+        }
     }
 }

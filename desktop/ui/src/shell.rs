@@ -494,5 +494,6 @@ impl Render for MainView {
             .child(v.settings.clone())
             .child(v.data_items.clone())
             .child(v.layout_menu.clone())
+            .child(v.report.clone())
     }
 }
