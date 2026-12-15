@@ -16,6 +16,7 @@ pub mod locate;
 pub mod lot;
 pub mod lotlist;
 pub mod lotstore;
+pub mod masters;
 pub mod pins;
 pub mod pool;
 pub mod presence;

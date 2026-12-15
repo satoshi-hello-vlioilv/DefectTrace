@@ -27,6 +27,8 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 zip = { version = "9", default-features = false, features = ["deflate"] }
 sha2 = "0.10"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+# 設備名を比べる（全角半角をそろえる NFKC。LotScope と同じ比べ方: src/masters.rs）
+unicode-normalization = "0.1"
 
 [dev-dependencies]
 # 試験で本物の MSZIP の CAB（塊をまたいで前の塊を辞書に使う）を作る
