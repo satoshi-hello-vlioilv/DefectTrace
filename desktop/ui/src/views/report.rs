@@ -727,6 +727,24 @@ pub fn open_from(lot: &str, images: Vec<Pick>, from: impl Into<SharedString>, wi
     r.update(cx, |r, cx| r.show(lot, images, from, window, cx));
 }
 
+/// 開いているロットの画像を渡して開く（Ctrl+P。選んだ画像があればそれ、無ければ画像一覧に見えている画像。どの入口とも同じ数え方）。
+/// ロットを開いていない・渡す画像が無い・小窓が開いているときは何もしない。
+pub fn open_for_lot(window: &mut Window, cx: &mut App) {
+    if views(cx).report.read(cx).open {
+        return;
+    }
+    let Some(lot) = model(cx).read(cx).lot.as_ref().map(|l| l.path.clone()) else { return };
+    let (its, sel) = views(cx).grid.read(cx).report_targets(cx);
+    let picks: Vec<Pick> = {
+        let items = &model(cx).read(cx).items;
+        its.iter().filter_map(|&i| items.get(i)).map(Pick::from).collect()
+    };
+    if picks.is_empty() {
+        return;
+    }
+    open_from(&lot, picks, if sel { "選んだ画像" } else { "表示中の画像" }, window, cx);
+}
+
 // ================================================================ 撮影の場面
 /// 試験のロットの初めの n 枚を、紙の選び（用紙・向き・1 枚の数）と印刷できるかを決めて開く。
 fn open_scene(n: usize, paper: &str, landscape: bool, per: usize, can_print: bool, window: &mut Window, cx: &mut App) {

@@ -476,7 +476,7 @@ impl GridView {
         let me = cx.entity();
         let print = btn_primary("selReport", "⎙ 印刷・PDF")
             .tooltip(tip(
-                "選んだ画像を、ロットの基本情報と一緒に紙に並べ、PDF に保存する・印刷する（表示中の全部なら、上の絞りの帯の「⎙ 印刷」）",
+                "選んだ画像を、ロットの基本情報と一緒に紙に並べ、PDF に保存する・印刷する（Ctrl+P。表示中の全部なら、上の絞りの帯の「⎙ 印刷」）",
             ))
             .on_click(move |_, w, cx| {
                 let (its, _) = views(cx).grid.read(cx).report_targets(cx);
@@ -861,7 +861,7 @@ pub fn print_shown_button(cx: &App) -> Option<gpui::Stateful<gpui::Div>> {
     Some(
         crate::views::filters::fbtn("fPrint", "⎙ 印刷")
             .tooltip(tip(format!(
-                "表示中の {n} 枚すべてを、ロットの基本情報と一緒に紙に並べ、PDF に保存する・印刷する（選んだ画像だけなら、選ぶと下に出る帯の「印刷・PDF」）"
+                "表示中の {n} 枚すべてを、ロットの基本情報と一緒に紙に並べ、PDF に保存する・印刷する（選んだ画像だけなら、選ぶと下に出る帯の「印刷・PDF」。Ctrl+P は選んでいれば選んだ画像、無ければ表示中の画像）"
             )))
             .on_click(move |_, w, cx| {
                 // 押したときに見えている物を渡す
@@ -897,6 +897,15 @@ fn three_cols(_: &mut Window, cx: &mut App) {
 pub fn scenes() -> Vec<Scene> {
     vec![
         Scene { name: "grid-select", run: select_many, settle_ms: 600 },
+        // 3 枚を選んで Ctrl+P（選んだ画像で印刷・PDF の小窓が開く）
+        Scene {
+            name: "print-ctrl-p",
+            run: |w, cx| {
+                select_many(w, cx);
+                crate::views::report::open_for_lot(w, cx);
+            },
+            settle_ms: 1500,
+        },
         Scene { name: "grid-cols3", run: three_cols, settle_ms: 800 },
         // 選びを解いた（選びの帯が消える）
         Scene {

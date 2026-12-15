@@ -12,7 +12,19 @@ use gpui::{
     MouseUpEvent, SharedString, Window,
 };
 
-actions!(dt, [StepPrev, StepNext, OpenViewer, CloseTop, FindItems]);
+actions!(dt, [StepPrev, StepNext, OpenViewer, CloseTop, FindItems, ToggleCalc, OpenPrint]);
+
+/// Ctrl+P・Ctrl+K を受ける所: 画面全体（入力欄に字を打っているときは受けない。入力欄の中の Ctrl+K・Ctrl+P を奪わない）。
+pub const KEYS_OUTSIDE_INPUT: &str = "DtMain && !Input";
+
+/// Ctrl+K の行き先（計算の画面にいれば画像を見るへ、ほかからは計算の画面へ）。
+pub fn calc_toggle_target(now: Mode) -> Mode {
+    if now == Mode::Calc {
+        Mode::Images
+    } else {
+        Mode::Calc
+    }
+}
 
 /// キーの割り当て（画面全体。入力欄の中では入力欄が先に受ける）。
 pub fn bind_keys(cx: &mut App) {
@@ -22,6 +34,10 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("enter", OpenViewer, Some("DtMain")),
         KeyBinding::new("escape", CloseTop, Some("DtMain")),
         KeyBinding::new("ctrl-f", FindItems, Some("DtMain")),
+        // 計算の画面を開く・画像を見るへ戻る（切り替えの字の説明と、下の案内の行に出す）
+        KeyBinding::new("ctrl-k", ToggleCalc, Some(KEYS_OUTSIDE_INPUT)),
+        // 印刷・PDF（選んでいれば選んだ画像、無ければ表示中の画像。⎙ のボタンの字の説明と、下の案内の行に出す）
+        KeyBinding::new("ctrl-p", OpenPrint, Some(KEYS_OUTSIDE_INPUT)),
     ]);
 }
 
@@ -209,7 +225,7 @@ impl MainView {
                 mode == Mode::Images,
                 None,
                 Mode::Images,
-                "開いたロットの画像・MAP・ロット情報を見る",
+                "開いたロットの画像・MAP・ロット情報を見る（計算の画面から Ctrl+K）",
             ))
             .child(tab(
                 "mode-list",
@@ -227,7 +243,7 @@ impl MainView {
                 mode == Mode::Calc,
                 None,
                 Mode::Calc,
-                "LotDsp からロットの工程を取り込み、転写距離とロールのピッチを計算する",
+                "LotDsp からロットの工程を取り込み、転写距離とロールのピッチを計算する（Ctrl+K。もう一度で画像を見るへ戻る）",
             ))
             .child(div().flex_1())
             .when(mode != Mode::Calc, |d| {
@@ -487,9 +503,9 @@ impl MainView {
             .child(div().text_color(if m.status_err { rgb(pal::NG) } else { rgb(pal::TXT) }).child(m.status.clone()))
             .child(div().flex_1())
             .child(div().text_color(rgb(pal::SUB)).whitespace_nowrap().overflow_hidden().child(if m.mode == Mode::Calc {
-                "表の黄色の欄は押すと直せます（Enter で下の行へ）/ 直すと少し待って計算し直します / 列は「列表示」・書き出しは「CSV 出力」"
+                "Ctrl+K 画像を見るへ / 黄色の欄は押すと直せます（Enter で下の行へ）/ 直すと少し待って計算し直します / 列は「列表示」・書き出しは「CSV 出力」"
             } else {
-                "クリック 選択 / ダブルクリック・Enter 拡大・比較 / ← → 送り（ピッチ：↑↓ 候補切替）/ Esc 閉じる / 表示する項目は右上の「データ項目」から"
+                "Ctrl+P 印刷・PDF / Ctrl+K 計算 / クリック 選択 / ダブルクリック・Enter 拡大・比較 / ← → 送り（ピッチ：↑↓ 候補切替）/ Esc 閉じる"
             }))
     }
 }
@@ -530,6 +546,13 @@ impl Render for MainView {
             .on_action(cx.listener(|_, _: &CloseTop, w, cx| {
                 close_top(w, cx);
             }))
+            .on_action(cx.listener(|_, _: &ToggleCalc, _, cx| {
+                model(cx).update(cx, |m, cx| {
+                    let to = calc_toggle_target(m.mode);
+                    m.set_mode(to, cx)
+                })
+            }))
+            .on_action(cx.listener(|_, _: &OpenPrint, w, cx| crate::views::report::open_for_lot(w, cx)))
             .on_action(cx.listener(|me, _: &FindItems, _, cx| {
                 me.views.data_items.update(cx, |d, cx| {
                     d.open = true;
@@ -560,5 +583,28 @@ impl Render for MainView {
             .child(v.data_items.clone())
             .child(v.layout_menu.clone())
             .child(v.report.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{KeyBindingContextPredicate, KeyContext};
+
+    #[test]
+    fn ctrl_k_toggles_calc() {
+        assert_eq!(calc_toggle_target(Mode::Images), Mode::Calc);
+        assert_eq!(calc_toggle_target(Mode::Table), Mode::Calc);
+        assert_eq!(calc_toggle_target(Mode::Calc), Mode::Images);
+    }
+
+    #[test]
+    fn ctrl_keys_leave_inputs_alone() {
+        // 画面全体では受け、入力欄（gpui-component の "Input"）に字を打っているときは受けない
+        let p = KeyBindingContextPredicate::parse(KEYS_OUTSIDE_INPUT).unwrap();
+        let main = KeyContext::parse("DtMain").unwrap();
+        let input = KeyContext::parse("Input mode=editor").unwrap();
+        assert!(p.depth_of(std::slice::from_ref(&main)).is_some());
+        assert!(p.depth_of(&[main, input]).is_none());
     }
 }
