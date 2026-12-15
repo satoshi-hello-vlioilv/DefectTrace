@@ -459,7 +459,7 @@ impl GridView {
     }
 
     /// 選びの帯（画像を選ぶと一覧の下に浮く）: 何枚を選んでいるか・印刷・PDF（主）・大きく見る・選びを解く。
-    /// 選んでいないときは出さない（印刷・PDF の入口はこの帯だけ。見えている全部を紙にするときは帯の「表示中すべて」）。
+    /// 選んでいないときは出さない（選んでいないときの入口は、絞りの帯の右端の「⎙ 印刷」〈表示中の全部〉）。
     fn select_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let m = model(cx).read(cx);
         if m.lot.is_none() || m.view != View::Grid {
@@ -852,6 +852,35 @@ impl Render for GridToolbar {
         });
         div().flex().flex_none().items_center().gap(u(10.)).children(tabs).children(sizer)
     }
+}
+
+/// 選んでいないときも届く印刷の入口（絞りの帯の右端、表示中の枚数の隣。filters の FilterBar が置く）。選びに依らず、
+/// 一覧に見えている画像を全部渡す（選んだ画像だけを渡すのは、選ぶと出る下の選びの帯）。1280 幅でも帯が折れない短い字にし、
+/// 何枚を渡すかは隣の枚数と字の説明で示す。画像一覧のときだけ。
+pub fn print_shown_button(cx: &App) -> Option<gpui::Stateful<gpui::Div>> {
+    let m = model(cx).read(cx);
+    if m.view != View::Grid || m.lot.is_none() {
+        return None;
+    }
+    let n = m.items.iter().filter(|it| m.shown(it)).count();
+    if n == 0 {
+        return Some(
+            crate::views::filters::fbtn("fPrint", "⎙ 印刷").text_color(rgb(pal::FAINT)).tooltip(tip("印刷・PDF にする画像がありません")),
+        );
+    }
+    let lot = m.lot.as_ref().map(|l| l.path.clone()).unwrap_or_default();
+    Some(
+        crate::views::filters::fbtn("fPrint", "⎙ 印刷")
+            .tooltip(tip(format!(
+                "表示中の {n} 枚すべてを、ロットの基本情報と一緒に紙に並べ、PDF に保存する・印刷する（選んだ画像だけなら、選ぶと下に出る帯の「印刷・PDF」）"
+            )))
+            .on_click(move |_, w, cx| {
+                // 押したときに見えている物を渡す
+                let m = model(cx).read(cx);
+                let picks: Vec<report::Pick> = m.items.iter().filter(|it| m.shown(it)).map(report::Pick::from).collect();
+                report::open_from(&lot, picks, "表示中の画像", w, cx);
+            }),
+    )
 }
 
 // ================================================================ 撮影の場面

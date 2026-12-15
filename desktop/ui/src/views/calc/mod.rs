@@ -728,6 +728,21 @@ pub fn open_lot_no(cx: &App) -> Option<String> {
     model(cx).read(cx).lot_info.as_ref().and_then(data::lot_no_of_info)
 }
 
+/// 計算している（引いている）ロットが、開いているロットと別なら、開いているロットのロットNo（見出しの「別のロット」の札と、
+/// 左の「開いているロットで計算する」に使う）。どちらかが無ければ None。
+pub fn other_lot(cx: &App) -> Option<String> {
+    crate::views::views(cx).calc.read(cx).other_lot(cx)
+}
+
+impl CalcView {
+    /// `other_lot` の中身（計算の画面を描く中からはこちら。自分を読み直さない）。
+    pub fn other_lot(&self, cx: &App) -> Option<String> {
+        let open = open_lot_no(cx)?;
+        let cur = self.busy_lot().or_else(|| self.lot_label().map(|l| l.0))?;
+        (cur != open).then_some(open)
+    }
+}
+
 /// 開いているロットの設備名（検査の設備。発見設備の候補）。
 pub fn open_lot_equipment(cx: &App) -> Option<String> {
     model(cx).read(cx).lot.as_ref().map(|l| l.eq.clone()).filter(|s| !s.is_empty())
@@ -823,6 +838,23 @@ pub(crate) fn card(title: &'static str, sub: Option<String>, accent: bool) -> gp
     )
 }
 
+/// 撮影の場面: ロット lot を LotDsp から引いている間（撮影では LotDsp に繋がないので、引いている状態を作る。経過 secs 秒）。
+pub(crate) fn shoot_busy(lot: &str, secs: u64, window: &mut Window, cx: &mut App) {
+    crate::views::views(cx).calc.update(cx, |c, cx| {
+        c.set_lot_no(lot, window, cx);
+        c.search = Search::Busy {
+            lot: lot.into(),
+            window: false,
+            t0: Instant::now() - Duration::from_secs(secs),
+            stage: "search".into(),
+            reused: false,
+            route: "direct".into(),
+            cancelling: false,
+        };
+        cx.notify();
+    });
+}
+
 /// 撮影の場面: 見本の LotDsp の画面（tests/fixtures/lotdsp/progress_L7150C0.html）を取り込む。
 pub(crate) fn import_fixture(window: &mut Window, cx: &mut App) {
     let html = std::fs::read_to_string(
@@ -890,20 +922,7 @@ pub fn scenes() -> Vec<Scene> {
             name: "calc-searching",
             run: |w, cx| {
                 open_calc(cx);
-                let c = crate::views::views(cx).calc;
-                c.update(cx, |c, cx| {
-                    c.set_lot_no("L7150C0", w, cx);
-                    c.search = Search::Busy {
-                        lot: "L7150C0".into(),
-                        window: false,
-                        t0: Instant::now() - Duration::from_secs(7),
-                        stage: "search".into(),
-                        reused: false,
-                        route: "direct".into(),
-                        cancelling: false,
-                    };
-                    cx.notify();
-                });
+                shoot_busy("L7150C0", 7, w, cx);
             },
             settle_ms: 600,
         },

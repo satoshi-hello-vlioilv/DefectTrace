@@ -66,35 +66,47 @@ impl MainView {
     // ------------------------------------------------------------ 見出し帯
     fn header(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let m = model(cx);
-        // 転写・ピッチ計算のときは、開いているロットでなく、計算しているロット（LotDsp から取り込んだ物）を出す
+        // 転写・ピッチ計算のときは、開いているロットでなく、計算しているロット（LotDsp から取り込んだ物）を枠の札「計算 L7150C0」で出す。
+        // 開いているロットと違うロットなら「⚠ 別のロット」の札を足す（色だけでなく印と字で分ける。開いているロットで計算し直す
+        // ボタンは左の「計算するロット」の札の先頭）。引いている間は、引いているロットを出す（前に計算したロットより先に）
         let calc_crumb = (m.read(cx).mode == Mode::Calc).then(|| {
-            let lab = self.views.calc.read(cx).lot_label();
-            let busy = self.views.calc.read(cx).busy_lot();
-            div()
+            let c = self.views.calc.read(cx);
+            let (lab, busy) = (c.lot_label(), c.busy_lot());
+            let other = crate::views::calc::other_lot(cx);
+            let chip = div()
+                .id("calcCrumb")
                 .flex()
-                .gap(u(8.))
+                .flex_none()
+                .items_center()
+                .gap(u(6.))
+                .px(u(8.))
+                .py(u(2.))
+                .rounded(u(4.))
+                .border_1()
+                .border_color(rgb(pal::HEAD_LINE))
                 .text_color(rgb(pal::HEAD_TXT))
                 .whitespace_nowrap()
-                .overflow_hidden()
-                .child("転写・ピッチ計算")
-                .child("›")
-                .child(match lab {
-                    Some((no, via)) => div()
-                        .flex()
-                        .gap(u(6.))
-                        .child(div().font_family(mono_font()).text_color(rgb(pal::PANE)).font_weight(FontWeight::BOLD).child(no))
-                        .when(!via.is_empty(), |d| d.child(format!("（{via}）")))
-                        .into_any_element(),
-                    None => match busy {
-                        Some(no) => div()
-                            .flex()
-                            .gap(u(6.))
-                            .child(div().font_family(mono_font()).text_color(rgb(pal::PANE)).child(no))
-                            .child("を引いています…")
-                            .into_any_element(),
-                        None => div().child("ロットを引いていません").into_any_element(),
-                    },
-                })
+                .child("計算");
+            let chip = match (busy, lab) {
+                (Some(no), _) => chip
+                    .tooltip(tip(format!("計算するロット {no} を LotDsp から引いています")))
+                    .child(div().font_family(mono_font()).text_color(rgb(pal::PANE)).font_weight(FontWeight::BOLD).child(no))
+                    .child("を引いています…"),
+                (None, Some((no, via))) => chip
+                    .tooltip(tip(if via.is_empty() {
+                        format!("計算しているロット {no}")
+                    } else {
+                        format!("計算しているロット {no}（{via} から取り込み）")
+                    }))
+                    .child(div().font_family(mono_font()).text_color(rgb(pal::PANE)).font_weight(FontWeight::BOLD).child(no))
+                    .when(!via.is_empty(), |d| d.child(format!("（{via}）"))),
+                (None, None) => chip.tooltip(tip("計算するロットは、左の欄で LotDsp から引く")).child("まだ引いていません"),
+            };
+            div().flex().flex_none().items_center().gap(u(6.)).child(chip).children(other.map(|open| {
+                crate::widgets::flag("⚠ 別のロット", crate::widgets::Tone::Warn)
+                    .id("calcOther")
+                    .tooltip(tip(format!("開いているロットは {open}。計算しているロットとは別です")))
+            }))
         });
         let crumb = m.read(cx).lot.clone().filter(|_| calc_crumb.is_none()).map(|l| {
             div()

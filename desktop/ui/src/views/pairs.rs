@@ -1155,19 +1155,39 @@ pub fn scenes() -> Vec<Scene> {
                     p.img_only = false;
                     p.rebuild(cx);
                 });
-                let ab = {
-                    let p = views(cx).pairs.read(cx);
-                    p.plist.first().zip(p.data.as_ref()).and_then(|(g, d)| {
-                        let c = g.cands.first()?;
-                        Some((d.defects.get(&g.base)?.y, d.defects.get(&c.d)?.y))
-                    })
-                };
+                let ab = first_pair_ab(cx);
                 // 撮影では LotDsp に繋がないので、計算するロットは見本の画面から取り込んでおく
                 crate::views::calc::import_fixture(w, cx);
                 let (a, b) = ab.unwrap_or((100.0, 112.9));
                 fill_calc(a, b, false, w, cx);
             },
             settle_ms: 1500,
+        },
+        // 別のロット（L7150C0）を計算していたところで「この組で転写計算 ▸」を押し、開いているロットを引いている間
+        // （汚れ位置 A・B と「引いています」が見える）
+        Scene {
+            name: "calc-from-pair-busy",
+            run: |w, cx| {
+                model(cx).update(cx, |m, cx| m.set_view(View::Pairs, cx));
+                views(cx).pairs.update(cx, |p, cx| {
+                    p.img_only = false;
+                    p.rebuild(cx);
+                });
+                let ab = first_pair_ab(cx).unwrap_or((100.0, 112.9));
+                crate::views::calc::import_fixture(w, cx);
+                // 取り込み（見本）が終わってから押す
+                let h = w.window_handle();
+                cx.spawn(async move |cx| {
+                    cx.background_executor().timer(std::time::Duration::from_millis(700)).await;
+                    let _ = h.update(cx, |_, w, cx| {
+                        fill_calc(ab.0, ab.1, false, w, cx);
+                        let open = crate::views::calc::open_lot_no(cx).unwrap_or_else(|| "L2610-0042".into());
+                        crate::views::calc::shoot_busy(&open, 2, w, cx);
+                    });
+                })
+                .detach();
+            },
+            settle_ms: 1800,
         },
         Scene { name: "view-pairs", run: |_, cx| model(cx).update(cx, |m, cx| m.set_view(View::Pairs, cx)), settle_ms: 800 },
         // 画像ありのみを外して候補を出し、最初の組を選ぶ
@@ -1196,6 +1216,15 @@ pub fn scenes() -> Vec<Scene> {
             settle_ms: 1200,
         },
     ]
+}
+
+/// 撮影の場面: 転写候補の最初の組の長さ方向位置（基準・候補）。
+fn first_pair_ab(cx: &App) -> Option<(f64, f64)> {
+    let p = views(cx).pairs.read(cx);
+    p.plist.first().zip(p.data.as_ref()).and_then(|(g, d)| {
+        let c = g.cands.first()?;
+        Some((d.defects.get(&g.base)?.y, d.defects.get(&c.d)?.y))
+    })
 }
 
 /// 「この組で転写計算 ▸」: 組の長さ方向位置を汚れ位置 A（基準）・B（候補）に入れ、転写・ピッチ計算へ移る（手で打ち直さない）。

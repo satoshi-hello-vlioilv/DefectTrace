@@ -152,13 +152,36 @@ impl CalcView {
                 .tooltip(tip("LotDsp（ロット問い合わせ）の進度情報を読み、工程を取り込みます（Enter でも検索）"))
                 .on_click(move |_, _, cx| m1.update(cx, |c, cx| c.search(false, cx)))
         };
+        // 計算しているロットが開いているロットと別なら、欄のすぐ下に「開いているロットで計算する」（「⚠ 別のロット」の札は見出しとロット名の横）。
+        // まだ何も取り込んでいなければ、開いているロットで引く小さな字のリンク
+        let other = (!busy).then(|| self.other_lot(cx)).flatten();
         let open_no = super::open_lot_no(cx).filter(|n| *n != self.query_text(cx) || self.lot.is_none());
-        let from_open = open_no.filter(|_| !busy).map(|no| {
-            btn_link("calcFromOpen", format!("開いているロット {no} で検索"))
-                .text_size(u(fs::SM))
-                .tooltip(tip("DefectTrace で開いているロットの「ロットNo」（条件の XML）を入れて引きます"))
-                .on_click(move |_, w, cx| m2.update(cx, |c, cx| c.search_open_lot(w, cx)))
-        });
+        let from_open = if let Some(no) = other {
+            // 縦を取らない 1 行のボタン（札〈⚠ 別のロット〉と同じ琥珀。1280 幅の左の欄でも 1 段に入る字の大きさ・余白）
+            Some(
+                btn("calcFromOpen", format!("⟳ 開いているロット {no} で計算する"))
+                    .justify_center()
+                    .px(u(6.))
+                    .text_size(u(fs::SM))
+                    .whitespace_nowrap()
+                    .bg(rgb(pal::AMBER_SOFT))
+                    .border_color(rgb(pal::AMBER))
+                    .text_color(rgb(pal::AMBER_INK))
+                    .tooltip(tip(
+                        "いま計算しているロットは、開いているロットと別です。DefectTrace で開いているロットの「ロットNo」（条件の XML）で LotDsp から引き直し、計算します",
+                    ))
+                    .on_click(move |_, w, cx| m2.update(cx, |c, cx| c.search_open_lot(w, cx)))
+                    .into_any_element(),
+            )
+        } else {
+            open_no.filter(|_| !busy).map(|no| {
+                btn_link("calcFromOpen", format!("開いているロット {no} で検索"))
+                    .text_size(u(fs::SM))
+                    .tooltip(tip("DefectTrace で開いているロットの「ロットNo」（条件の XML）を入れて引きます"))
+                    .on_click(move |_, w, cx| m2.update(cx, |c, cx| c.search_open_lot(w, cx)))
+                    .into_any_element()
+            })
+        };
         let tools = div()
             .flex()
             .flex_wrap()
@@ -200,7 +223,8 @@ impl CalcView {
             body = body.child(self.report_panel(rep.clone(), false, cx));
         }
         // 取り込めたら、同じ札の下に「何のロットか」（要約）を続ける（検索 → 何のロットか を 1 つのまとまりに）
-        if let Some(sum) = self.basic_summary(cx) {
+        // 引いている間は、前に計算したロットの要約を出さない（引いているロットと混同しない。下の条件〈汚れ位置 A/B〉を上に残す）
+        if let Some(sum) = self.basic_summary(cx).filter(|_| !busy) {
             body = body.child(div().pt(u(8.)).border_t_1().border_color(rgb(pal::LINE2)).child(sum));
         }
         super::card("計算するロット", Some("ロット番号で LotDsp から引く".into()), false).child(body).into_any_element()
@@ -269,8 +293,9 @@ impl CalcView {
                     .items_center()
                     .gap(u(6.))
                     .child(div().flex_none().font_family(mono_font()).font_weight(FontWeight::BOLD).child(lot.clone()))
-                    // 長いロット番号でも経過秒を押し出さない（字の方を折り返す）
-                    .child(div().flex_1().min_w_0().child("を LotDsp から読んでいます"))
+                    // 1 段に収める（どこから読むかは下の段の名前〈LotDsp に届くか…〉で分かる。見出しの札と同じ「引いています」）。
+                    // 長いロット番号でも経過秒を押し出さない（字の方を … で切る）
+                    .child(div().flex_1().min_w_0().whitespace_nowrap().overflow_hidden().text_ellipsis().child("を引いています"))
                     .child(
                         div()
                             .flex_none()
