@@ -738,7 +738,8 @@ impl PairsView {
                             .child(div().text_size(u(fs::MD)).font_weight(FontWeight::BOLD).child(sgn(c.dy, 2)))
                             .child("m"),
                     )
-                    .child(div().text_color(rgb(pal::SUB)).child(format!("{} → {}", fmt2(Some(base.y)), fmt2(Some(e.y)))));
+                    .child(div().text_color(rgb(pal::SUB)).child(format!("{} → {}", fmt2(Some(base.y)), fmt2(Some(e.y)))))
+                    .child(calc_btn(SharedString::from(format!("pcCalc-{gi}-{ci}")), base.y, e.y).mt(u(3.)));
                 let dl2 = dl(140.)
                     .child(
                         div()
@@ -1086,6 +1087,15 @@ impl PairViewer {
                         .child(div().font_family(mono_font()).child(format!("転写候補比較  {eq} {lotno}  ({}/{})", k + 1, fl.len())))
                         .child(div().flex_1())
                         .child(
+                            calc_btn("pvCalc".into(), base.y, cand.y)
+                                .bg(rgb(col::PV_BTN))
+                                .border_color(rgb(pal::HEAD_LINE))
+                                .text_color(rgb(pal::PANE))
+                                .text_size(u(fs::MD))
+                                .px(u(10.))
+                                .py(u(3.)),
+                        )
+                        .child(
                             pv_btn("pvPrev", "前")
                                 .tooltip(tip("前の候補 (←)"))
                                 .on_click(move |_, _, cx| p1.update(cx, |p, cx| p.step(-1, cx))),
@@ -1136,6 +1146,49 @@ impl PairViewer {
 /// 撮影の場面（examples/shoot.rs が撮る）。
 pub fn scenes() -> Vec<Scene> {
     vec![
+        // 転写候補の最初の組で「この組で転写計算 ▸」を押した後（汚れ位置 A・B が入った計算の画面）
+        Scene {
+            name: "calc-from-pair",
+            run: |w, cx| {
+                model(cx).update(cx, |m, cx| m.set_view(View::Pairs, cx));
+                views(cx).pairs.update(cx, |p, cx| {
+                    p.img_only = false;
+                    p.rebuild(cx);
+                });
+                let ab = first_pair_ab(cx);
+                // 撮影では LotDsp に繋がないので、計算するロットは見本の画面から取り込んでおく
+                crate::views::calc::import_fixture(w, cx);
+                let (a, b) = ab.unwrap_or((100.0, 112.9));
+                fill_calc(a, b, false, w, cx);
+            },
+            settle_ms: 1500,
+        },
+        // 別のロット（L7150C0）を計算していたところで「この組で転写計算 ▸」を押し、開いているロットを引いている間
+        // （汚れ位置 A・B と「引いています」が見える）
+        Scene {
+            name: "calc-from-pair-busy",
+            run: |w, cx| {
+                model(cx).update(cx, |m, cx| m.set_view(View::Pairs, cx));
+                views(cx).pairs.update(cx, |p, cx| {
+                    p.img_only = false;
+                    p.rebuild(cx);
+                });
+                let ab = first_pair_ab(cx).unwrap_or((100.0, 112.9));
+                crate::views::calc::import_fixture(w, cx);
+                // 取り込み（見本）が終わってから押す
+                let h = w.window_handle();
+                cx.spawn(async move |cx| {
+                    cx.background_executor().timer(std::time::Duration::from_millis(700)).await;
+                    let _ = h.update(cx, |_, w, cx| {
+                        fill_calc(ab.0, ab.1, false, w, cx);
+                        let open = crate::views::calc::open_lot_no(cx).unwrap_or_else(|| "L2610-0042".into());
+                        crate::views::calc::shoot_busy(&open, 2, w, cx);
+                    });
+                })
+                .detach();
+            },
+            settle_ms: 1800,
+        },
         Scene { name: "view-pairs", run: |_, cx| model(cx).update(cx, |m, cx| m.set_view(View::Pairs, cx)), settle_ms: 800 },
         // 画像ありのみを外して候補を出し、最初の組を選ぶ
         Scene {
@@ -1163,6 +1216,50 @@ pub fn scenes() -> Vec<Scene> {
             settle_ms: 1200,
         },
     ]
+}
+
+/// 撮影の場面: 転写候補の最初の組の長さ方向位置（基準・候補）。
+fn first_pair_ab(cx: &App) -> Option<(f64, f64)> {
+    let p = views(cx).pairs.read(cx);
+    p.plist.first().zip(p.data.as_ref()).and_then(|(g, d)| {
+        let c = g.cands.first()?;
+        Some((d.defects.get(&g.base)?.y, d.defects.get(&c.d)?.y))
+    })
+}
+
+/// 「この組で転写計算 ▸」: 組の長さ方向位置を汚れ位置 A（基準）・B（候補）に入れ、転写・ピッチ計算へ移る（手で打ち直さない）。
+fn calc_btn(id: SharedString, a: f64, b: f64) -> gpui::Stateful<Div> {
+    crate::widgets::btn_mini(id, "この組で転写計算 ▸")
+        .tooltip(tip(format!("汚れ位置 A {a:.2} m・B {b:.2} m を入れて「転写・ピッチ計算」へ（どの工程で転写したかを計算）")))
+        .on_click(move |_, w, cx| {
+            cx.stop_propagation();
+            to_calc(a, b, w, cx);
+        })
+}
+
+/// 組の位置（m）を汚れ位置 A・B に入れて計算の画面へ。計算しているロットが開いているロットでなければ（まだ引いていなければ）、
+/// 開いているロットのロットNo で引く。
+pub fn to_calc(a: f64, b: f64, w: &mut Window, cx: &mut App) {
+    fill_calc(a, b, true, w, cx);
+}
+
+/// to_calc の中身。search: 計算するロットが無ければ引く（撮影の場面は見本を取り込むので引かない）。
+fn fill_calc(a: f64, b: f64, search: bool, w: &mut Window, cx: &mut App) {
+    let r = |v: f64| (v * 1000.0).round() / 1000.0;
+    let calc = views(cx).calc;
+    calc.update(cx, |c, cx| {
+        c.set_soil(Some(r(a)), Some(r(b)), w, cx);
+        // 計算しているロットが、組のロット（開いているロット）と違えば引き直す（別のロットに位置を入れない）
+        let open = crate::views::calc::open_lot_no(cx);
+        if search && !c.busy() && open.is_some() && c.lot_label().map(|x| x.0) != open {
+            c.search_open_lot(w, cx);
+        }
+    });
+    views(cx).pair_viewer.update(cx, |p, cx| {
+        p.open = false;
+        cx.notify();
+    });
+    model(cx).update(cx, |m, cx| m.set_mode(crate::model::Mode::Calc, cx));
 }
 
 /// 欠陥（DETECT_INFO の番号 d）の転写候補の数（画像のカードの「転写候補 n」の札。無ければ 0）。

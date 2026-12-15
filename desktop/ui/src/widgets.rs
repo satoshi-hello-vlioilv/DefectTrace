@@ -510,3 +510,37 @@ pub fn vbar<H: gpui_component::scroll::ScrollbarHandle + Clone>(h: &H) -> gpui_c
 pub fn hbar<H: gpui_component::scroll::ScrollbarHandle + Clone>(h: &H) -> gpui_component::scroll::Scrollbar {
     gpui_component::scroll::Scrollbar::horizontal(h).mode(gpui_component::scroll::ScrollbarMode::Always)
 }
+
+/// 段の様子（段の番号の札）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    /// 済んだ（✓。緑の枠）
+    Done,
+    /// いま手を動かす（塗った青に白の番号）
+    Now,
+    /// まだ（灰の枠に番号）
+    Later,
+}
+
+/// 段の番号の札（①②③…。済んだ段は ✓ に替える。形と字で分け、色だけに頼らない）。
+pub fn step_no(n: u8, st: Step) -> Div {
+    let (bg, ink, line) = match st {
+        Step::Done => (pal::OK_SOFT, pal::OK_INK, pal::OK),
+        Step::Now => (pal::ACC, pal::PANE, pal::ACC),
+        Step::Later => (pal::PANE, pal::SUB, pal::LINE),
+    };
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(u(20.))
+        .rounded(u(10.))
+        .bg(rgb(bg))
+        .border_1()
+        .border_color(rgb(line))
+        .text_color(rgb(ink))
+        .text_size(u(fs::SM))
+        .font_weight(FontWeight::BOLD)
+        .child(if st == Step::Done { "✓".to_string() } else { n.to_string() })
+}

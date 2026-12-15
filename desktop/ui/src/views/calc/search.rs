@@ -3,7 +3,7 @@
 
 use super::{data, CalcView, Search};
 use crate::theme::{fs, mono_font, pal, u};
-use crate::widgets::{btn, btn_link, btn_primary, flag, tip, Tone};
+use crate::widgets::{btn, btn_primary, flag, tip, Tone};
 use gpui::prelude::*;
 use gpui::{div, rgb, AnyElement, Context, Div, FontWeight, SharedString, Window};
 
@@ -143,7 +143,7 @@ impl CalcView {
     pub fn search_el(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let me = cx.entity();
         let busy = self.busy();
-        let (m1, m2, m3, m4) = (me.clone(), me.clone(), me.clone(), me.clone());
+        let (m1, m3, m4) = (me.clone(), me.clone(), me.clone());
         let input = div().flex_1().min_w_0().child(gpui_component::input::Input::new(&self.query));
         let go = if busy {
             btn("calcSearch", "検索中…").text_color(rgb(pal::SUB)).cursor_default()
@@ -152,13 +152,6 @@ impl CalcView {
                 .tooltip(tip("LotDsp（ロット問い合わせ）の進度情報を読み、工程を取り込みます（Enter でも検索）"))
                 .on_click(move |_, _, cx| m1.update(cx, |c, cx| c.search(false, cx)))
         };
-        let open_no = super::open_lot_no(cx).filter(|n| *n != self.query_text(cx) || self.lot.is_none());
-        let from_open = open_no.filter(|_| !busy).map(|no| {
-            btn_link("calcFromOpen", format!("開いているロット {no} で検索"))
-                .text_size(u(fs::SM))
-                .tooltip(tip("DefectTrace で開いているロットの「ロットNo」（条件の XML）を入れて引きます"))
-                .on_click(move |_, w, cx| m2.update(cx, |c, cx| c.search_open_lot(w, cx)))
-        });
         let tools = div()
             .flex()
             .flex_wrap()
@@ -179,14 +172,8 @@ impl CalcView {
                     .tooltip(tip("このロットの進度情報を、既定のブラウザで LotDsp に開きます"))
                     .on_click(move |_, _, cx| m4.update(cx, |c, cx| c.open_lotdsp(cx))),
             );
-        let mut body = div()
-            .flex()
-            .flex_col()
-            .gap(u(8.))
-            .p(u(10.))
-            .child(div().flex().items_center().gap(u(6.)).child(input).child(go))
-            .children(from_open)
-            .child(tools);
+        let mut body =
+            div().flex().flex_col().gap(u(8.)).p(u(10.)).child(div().flex().items_center().gap(u(6.)).child(input).child(go)).child(tools);
         if self.import_open {
             body = body.child(self.import_panel(cx));
         }
@@ -195,10 +182,21 @@ impl CalcView {
             Search::Failed { .. } => body = body.child(self.fail_panel(cx)),
             Search::Idle => {}
         }
-        if let (Some(rep), false) = (&self.report, busy) {
-            body = body.child(self.report_panel(rep.clone(), cx));
+        // 取り込みの知らせは、取り込めたら「計算するロット」の札に 1 行で出す（同じロットを 2 度言わない。縦を詰める）
+        if let (Some(rep), false, None) = (&self.report, busy, &self.lot) {
+            body = body.child(self.report_panel(rep.clone(), false, cx));
         }
-        super::card("ロット検索", Some("LotDsp の進度情報から取り込む".into()), false).child(body).into_any_element()
+        // ① ロットを引く: 済めば要約 1 行に畳む。見出しの下に開いているロット（別なら「開いているロットで計算する」）を常に出す
+        let open = self.step1_open();
+        let fold = self.lot_ready().then_some(open);
+        let sum = if open { vec![] } else { self.step1_summary() };
+        let line = self.open_lot_line(cx);
+        let card = self.step_card(1, None, sum, line, fold, cx);
+        if open {
+            card.child(body).into_any_element()
+        } else {
+            card.into_any_element()
+        }
     }
 
     fn import_panel(&mut self, cx: &mut Context<Self>) -> Div {
@@ -263,10 +261,17 @@ impl CalcView {
                     .flex()
                     .items_center()
                     .gap(u(6.))
-                    .child(div().font_family(mono_font()).font_weight(FontWeight::BOLD).child(lot.clone()))
-                    .child(div().flex_1().child("を LotDsp から読んでいます"))
+                    .child(div().flex_none().font_family(mono_font()).font_weight(FontWeight::BOLD).child(lot.clone()))
+                    // 1 段に収める（どこから読むかは下の段の名前〈LotDsp に届くか…〉で分かる。見出しの札と同じ「引いています」）。
+                    // 長いロット番号でも経過秒を押し出さない（字の方を … で切る）
+                    .child(div().flex_1().min_w_0().whitespace_nowrap().overflow_hidden().text_ellipsis().child("を引いています"))
                     .child(
-                        div().font_family(mono_font()).text_color(rgb(pal::ACC)).font_weight(FontWeight::BOLD).child(format!("{secs} 秒")),
+                        div()
+                            .flex_none()
+                            .font_family(mono_font())
+                            .text_color(rgb(pal::ACC))
+                            .font_weight(FontWeight::BOLD)
+                            .child(format!("{secs} 秒")),
                     ),
             )
             .child(div().flex().flex_col().gap(u(2.)).pl(u(2.)).children(rows))
@@ -337,7 +342,14 @@ impl CalcView {
             })
     }
 
-    fn report_panel(&mut self, (rep, via, hm): (serde_json::Value, String, String), cx: &mut Context<Self>) -> Div {
+    /// 取り込みの知らせ。compact: 「計算するロット」の要約の中の 1 行（ロット番号・どこから・何時は言わない。どこからは見出しの
+    /// 道筋に、何時は字の説明に出す）。
+    pub(super) fn report_panel(
+        &mut self,
+        (rep, via, hm): (serde_json::Value, String, String),
+        compact: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let (n, warn, planned, renamed) = data::report_counts(&rep);
         let lines = data::report_lines(&rep);
         let me = cx.entity();
@@ -364,21 +376,21 @@ impl CalcView {
                     .font_weight(FontWeight::BOLD)
                     .child(if warn > 0 { "⚠" } else { "✓" }),
             )
-            .child(div().font_family(mono_font()).font_weight(FontWeight::BOLD).child(lot))
-            .child(format!("{n} 工程を取り込みました"))
+            .when(!compact, |d| d.child(div().font_family(mono_font()).font_weight(FontWeight::BOLD).child(lot)))
+            .child(if compact { format!("{n} 工程を取り込み") } else { format!("{n} 工程を取り込みました") })
             .when(warn > 0, |d| d.child(flag(format!("注意 {warn}"), Tone::Warn)))
             .when(planned > 0, |d| d.child(flag(format!("未実績 {planned}"), Tone::Plain)))
             .when(renamed > 0, |d| d.child(flag(format!("読み替え {renamed}"), Tone::Plain)))
             .when(!lines.is_empty(), |d| d.child(div().text_color(rgb(pal::SUB)).child(if open { "▴ 閉じる" } else { "▾ 中身" })));
         let (bg, line) = if warn > 0 { (pal::AMBER_SOFT, pal::AMBER) } else { (pal::OK_SOFT, pal::OK) };
-        note_box(bg, line)
-            .child(head)
+        let b = if compact { note_box(bg, line).py(u(4.)).px(u(6.)) } else { note_box(bg, line) };
+        b.child(head)
             .when(open, |d| {
                 d.child(div().flex().flex_col().gap(u(2.)).children(
                     lines.into_iter().map(|(w, t)| div().text_color(rgb(if w { pal::WARN_INK } else { pal::TXT })).child(format!("・{t}"))),
                 ))
             })
-            .child(div().text_size(u(fs::XS)).text_color(rgb(pal::SUB)).child(format!("{via}・{hm}")))
+            .when(!compact, |d| d.child(div().text_size(u(fs::XS)).text_color(rgb(pal::SUB)).child(format!("{via}・{hm}"))))
     }
 }
 

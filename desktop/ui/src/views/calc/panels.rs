@@ -56,47 +56,89 @@ fn num_field(e: &Entity<InputState>) -> impl IntoElement {
 }
 
 impl CalcView {
-    /// 基本情報（取り込んだロットの項目。ここでは直さない）。
-    pub fn basic_el(&mut self, _cx: &mut Context<Self>) -> AnyElement {
-        let card = super::card("基本情報", None, false);
-        let Some(l) = &self.lot else {
-            return card
-                .child(
-                    div()
-                        .p(u(10.))
-                        .text_size(u(fs::SM))
-                        .text_color(rgb(pal::SUB))
-                        .child("ロットを取り込むと、ロットNo・材質・寸法などが出ます"),
-                )
-                .into_any_element();
-        };
+    /// 基本情報（取り込んだロットの項目。ここでは直さない）。札 1 枚（置き場を組み替えるときの部品 `Part::Basic`）。
+    /// 既定の置き場では、検索の札の下に要約だけを入れる（`basic_summary`）。
+    pub fn basic_el(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        // ② 何のロットか: 済めば要約（材質・寸法・用途。2 行まで）に畳む。開くとロットNo・取り込みの知らせ・「詳しく」
+        let ready = self.lot_ready();
+        let open = ready && self.steps_open[2];
+        let sum = if open { vec![] } else { self.step2_summary() };
+        let card = self.step_card(2, None, sum, None, ready.then_some(open), cx);
+        match self.basic_summary(cx).filter(|_| open) {
+            Some(b) => card.child(div().px(u(10.)).py(u(8.)).child(b)).into_any_element(),
+            None => card.into_any_element(),
+        }
+    }
+
+    /// 何のロットを計算しているか: 要約（ロットNo・材質・寸法と、取り込みの知らせ 1 行）と、「詳しく」で開く全部の項目。
+    /// ロットを取り込んでいなければ None。
+    pub fn basic_summary(&mut self, cx: &mut Context<Self>) -> Option<Div> {
+        // 取り込みの知らせ（1 行。どこから・何時は見出しの道筋と字の説明に）
+        let rep_el = self.report.clone().filter(|_| self.lot.is_some()).map(|r| self.report_panel(r, true, cx));
+        let l = self.lot.as_ref()?;
         let t = |k: &str| data::text(l.get(k));
         let n = |k: &str, d: u8| data::fmt_num(data::num(l.get(k)), d);
         let (dens, dsrc) = match &self.result {
             Some(r) => (data::fmt_num(data::num(r.get("density")), 3), r["density_source"].as_str() == Some("default")),
             None => (n("density", 3), false),
         };
-        card.child(
-            div()
-                .flex()
-                .flex_wrap()
-                .px(u(10.))
-                .py(u(6.))
-                .text_size(u(fs::SM))
-                .child(kv("ロットNo", t("lot_no"), "", None).font_family(mono_font()))
-                .child(kv("検査No", t("inspection_no"), "", None))
-                .child(kv("鋳造No", t("casting_no"), "", None))
-                .child(kv("指図（オーダーNo）", t("order_no"), "", None))
-                .child(kv("材質", t("material"), "", None))
-                .child(kv("調質", t("temper"), "", None))
-                .child(kv("製品の厚さ", n("product_thickness", 3), "mm", None))
-                .child(kv("製品の幅", n("product_width", 1), "mm", None))
-                .child(kv("製品の長さ", n("product_length", 1), "mm", None))
-                .child(kv("比重", dens, "", dsrc.then_some("既定")))
-                .child(kv("用途コード", t("use_code"), "", None))
-                .child(kv("用途名称", t("use_name"), "", None)),
-        )
-        .into_any_element()
+        let dash = |s: String| if s.is_empty() { "-".to_string() } else { s };
+        let lot_no = dash(t("lot_no"));
+        let mat = [t("material"), t("temper")].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ");
+        let size = format!("{} × {} × {} mm", dash(n("product_thickness", 3)), dash(n("product_width", 1)), dash(n("product_length", 1)));
+        let open = self.basic_open;
+        let me = cx.entity();
+        let toggle = btn_link("calcBasicMore", if open { "たたむ ▴" } else { "詳しく ▾" })
+            .flex_none()
+            .text_size(u(fs::SM))
+            .tooltip(tip("検査No・鋳造No・指図・比重・用途など、取り込んだ項目を全部出す"))
+            .on_click(move |_, _, cx| {
+                me.update(cx, |c, cx| {
+                    c.basic_open = !c.basic_open;
+                    cx.notify();
+                })
+            });
+        let mut out = div()
+            .flex()
+            .flex_col()
+            .gap(u(2.))
+            .child(
+                div()
+                    .flex()
+                    .items_baseline()
+                    .gap(u(8.))
+                    .min_w_0()
+                    .child(div().flex_none().font_family(mono_font()).font_weight(FontWeight::BOLD).text_size(u(fs::LG)).child(lot_no))
+                    .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(dash(mat)))
+                    .child(div().flex_1())
+                    .child(toggle),
+            )
+            .child(div().text_size(u(fs::SM)).text_color(rgb(pal::SUB)).child(format!("厚さ × 幅 × 長さ　{size}")))
+            .children(rep_el.map(|r| r.mt(u(4.))));
+        if open {
+            out = out.child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .mt(u(4.))
+                    .pt(u(4.))
+                    .border_t_1()
+                    .border_color(rgb(pal::LINE2))
+                    .text_size(u(fs::SM))
+                    .child(kv("検査No", t("inspection_no"), "", None))
+                    .child(kv("鋳造No", t("casting_no"), "", None))
+                    .child(kv("指図（オーダーNo）", t("order_no"), "", None))
+                    .child(kv("材質", t("material"), "", None))
+                    .child(kv("調質", t("temper"), "", None))
+                    .child(kv("製品の厚さ", n("product_thickness", 3), "mm", None))
+                    .child(kv("製品の幅", n("product_width", 1), "mm", None))
+                    .child(kv("製品の長さ", n("product_length", 1), "mm", None))
+                    .child(kv("比重", dens, "", dsrc.then_some("既定")))
+                    .child(kv("用途コード", t("use_code"), "", None))
+                    .child(kv("用途名称", t("use_name"), "", None)),
+            );
+        }
+        Some(out)
     }
 
     /// 発見設備の選ぶ欄（工程から。実績の無い工程は選べない）。
@@ -106,7 +148,7 @@ impl CalcView {
             format!("{}{}", v.replacen(':', ": ", 1), if me.has_meter(eq) { "　◉ 検査計" } else { "" })
         };
         let cur = self.found.clone().unwrap_or_default();
-        let shown = if cur.is_empty() { "工程を取り込むと選べます".to_string() } else { label(self, &cur) };
+        let shown = if cur.is_empty() { "引くと選べます".to_string() } else { label(self, &cur) };
         let me = cx.entity();
         let (m1, m2) = (me.clone(), me.clone());
         let trigger = select_box("calcFound", shown, 158., self.found_open)
@@ -195,12 +237,36 @@ impl CalcView {
             ));
         }
         body = body.child(cond_row("誤差", num_field(&self.tol), "%"));
-        super::card("解析条件", Some(sub), true).child(body).into_any_element()
+        // ③ 解析条件は畳まない（汚れ位置 A/B を直すのに段を開く手を増やさない）
+        self.step_card(3, Some(sub), vec![], None, None, cx)
+            .child(div().border_t_1().border_color(rgb(pal::LINE2)).child(body))
+            .into_any_element()
     }
 
     /// 結果（見方ごとの要点）。
     pub fn summary_el(&mut self, _cx: &mut Context<Self>) -> AnyElement {
-        let card = super::card("結果", None, false);
+        // ④ 結果: ロットがあれば開く（無ければ見出しと「出ます」の字だけ）
+        if self.lot.is_none() {
+            return self.step_card(4, None, vec!["ロットを引いて条件を入れると出ます".into()], None, None, _cx).into_any_element();
+        }
+        let body = self.result_body(_cx);
+        self.step_card(4, None, vec![], None, None, _cx)
+            .child(div().border_t_1().border_color(rgb(pal::LINE2)).child(body))
+            .into_any_element()
+    }
+
+    /// 結果の中身（引いている間は、前のロットの値と分かる札を上に置き、値を薄くする）。
+    pub(super) fn result_body(&mut self, _cx: &mut Context<Self>) -> Div {
+        let body = self.result_inner();
+        match self.stale_lot() {
+            Some(no) => {
+                div().flex().flex_col().child(div().px(u(10.)).pt(u(8.)).child(super::stale_note(&no, false))).child(body.opacity(0.4))
+            }
+            None => body,
+        }
+    }
+
+    fn result_inner(&mut self) -> Div {
         let tile = |label: &'static str, value: String, unit: &'static str, big: bool| {
             div()
                 .flex()
@@ -243,9 +309,7 @@ impl CalcView {
             );
         }
         let Some(r) = &self.result else {
-            return card
-                .child(body.child(div().text_size(u(fs::SM)).text_color(rgb(pal::SUB)).child("工程を取り込むと、ここに計算の結果が出ます")))
-                .into_any_element();
+            return body.child(div().text_size(u(fs::SM)).text_color(rgb(pal::SUB)).child("工程を取り込むと、ここに計算の結果が出ます"));
         };
         let procs = r["processes"].as_array().cloned().unwrap_or_default();
         if self.mode == CalcMode::Transfer {
@@ -273,7 +337,14 @@ impl CalcView {
                         .items_baseline()
                         .gap(u(6.))
                         .text_size(u(fs::SM))
-                        .child(div().text_color(rgb(pal::SUB)).child("最有力の起点"))
+                        // 1 行に収める（「一致」の札を 2 段目に落とさない）。「最有力の起点」は字の説明に
+                        .child(
+                            div()
+                                .id("calcLikely")
+                                .text_color(rgb(pal::SUB))
+                                .tooltip(crate::widgets::tip("最有力の起点（予測の転写距離が実転写距離にいちばん近い工程）"))
+                                .child("最有力"),
+                        )
                         .child(div().font_weight(FontWeight::BOLD).child(format!(
                             "No.{} {}",
                             data::text(o.get("no")),
@@ -297,7 +368,7 @@ impl CalcView {
                 false,
             )));
         }
-        card.child(body).into_any_element()
+        body
     }
 }
 

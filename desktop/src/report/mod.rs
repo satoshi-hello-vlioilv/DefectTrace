@@ -91,7 +91,7 @@ pub struct Cell {
 #[derive(Clone, Debug, Default)]
 pub struct Input {
     pub opts: Opts,
-    /// ロットの名前（右上・下の帯）
+    /// ロット（右上・下の帯）: ロットNo。無ければフォルダの名前
     pub lot: String,
     /// ロットの基本情報（名前・値）
     pub head: Vec<(String, String)>,
@@ -346,7 +346,36 @@ pub fn gather(app: &App, b: &Value) -> Result<Input, Reply> {
         cells.push(cell);
     }
     let made = chrono::Local::now().format("%Y-%m-%d %H:%M").to_string();
-    Ok(Input { opts, lot: s("lot"), head, images, cells, made })
+    // 紙のロットは、人が呼ぶロットNo（条件の XML）。無いロットだけ、フォルダの名前
+    let lot_label = lot_no(&info).unwrap_or_else(|| s("lot"));
+    Ok(Input { opts, lot: lot_label, head, images, cells, made })
+}
+
+/// ロットの情報（/api/info の答え）からロットNo を取る: 条件の XML（cond/COND*.xml）の roll_info の最初のコメント
+/// （既定の表示項目「ロットNo」と同じ所）。無ければ表示項目の「ロットNo」。紙・画面（転写・ピッチ計算の検索）で同じ物を使う。
+pub fn lot_no(info: &Value) -> Option<String> {
+    let text = |v: Option<&Value>| match v {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Null) | None => String::new(),
+        Some(x) => x.to_string(),
+    };
+    let from_xml = info.get("xml").and_then(Value::as_array).and_then(|xs| {
+        xs.iter().filter(|x| text(x.get("name")).to_lowercase().starts_with("cond/cond")).find_map(|x| {
+            x.get("items")?.as_array()?.iter().find_map(|it| {
+                let k = text(it.get(0));
+                (k.ends_with("roll_info/comments/comment[0]@value") || k.ends_with("roll_info/comments/comment@value"))
+                    .then(|| text(it.get(1)).trim().to_string())
+                    .filter(|v| !v.is_empty())
+            })
+        })
+    });
+    from_xml.or_else(|| {
+        info.get("pinned")?.as_array()?.iter().find_map(|p| {
+            (text(p.get("label")).replace(['.', '．', ' '], "") == "ロットNo")
+                .then(|| text(p.get("value")).trim().to_string())
+                .filter(|v| !v.is_empty())
+        })
+    })
 }
 
 /// 値の字（JSON の字・数。null は空）。

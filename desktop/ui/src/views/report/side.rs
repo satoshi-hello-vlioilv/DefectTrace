@@ -1,8 +1,9 @@
-//! 左の欄: 紙の選び（用紙・向き・1 枚の画像の数・画像ごとの情報）→ 題と書き込み → 画像の並び（ページごとのまとまり・↑↓・外す）。
+//! 左の欄: 段の番号で使う順に並べる。① 画像（紙に並ぶ順・ページごとのまとまり・↑↓・外す）→ ② 紙（用紙・向き・1 枚の画像の数・
+//! 画像ごとの情報・題と書き込み）。③ 出す は下の帯（report.rs の footer）。
 
 use super::{sheet, PaperSize, ReportWindow, Shot, PER_PAGE};
 use crate::theme::{fs, mono_font, pal, u};
-use crate::widgets::{btn_link, btn_mini, check_label, seg, seg_btn, tip, Squeeze};
+use crate::widgets::{btn_link, btn_mini, check_label, seg, seg_btn, step_no, tip, Squeeze, Step};
 use gpui::prelude::*;
 use gpui::{div, px, rgb, AnyElement, Context, Div, FontWeight, ObjectFit, SharedString};
 use gpui_component::input::{Input, Textarea};
@@ -21,13 +22,24 @@ fn row(label: &'static str, ctl: impl IntoElement) -> Div {
         .child(ctl)
 }
 
-/// まとまりの見出し（太字・右に控えの字）。
+/// 段の見出し（番号の札・太字・右に控えの字）。
+pub(super) fn step_head(n: u8, title: &'static str, note: impl Into<SharedString>) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(u(8.))
+        .child(step_no(n, Step::Now))
+        .child(div().keep().font_weight(FontWeight::BOLD).child(title))
+        .child(div().squeeze_text().text_size(u(fs::SM)).text_color(rgb(pal::SUB)).child(note.into()))
+}
+
+/// まとまりの小見出し（段の中。太字・右に控えの字）。
 fn sec(title: &'static str, note: impl Into<SharedString>) -> Div {
     div()
         .flex()
         .items_center()
         .gap(u(8.))
-        .child(div().keep().font_weight(FontWeight::BOLD).child(title))
+        .child(div().keep().font_weight(FontWeight::BOLD).text_size(u(fs::SM)).child(title))
         .child(div().squeeze_text().text_size(u(fs::SM)).text_color(rgb(pal::SUB)).child(note.into()))
 }
 
@@ -60,11 +72,11 @@ impl ReportWindow {
             .flex_none()
             .gap(u(8.))
             .px(u(16.))
-            .pt(u(14.))
-            .pb(u(12.))
-            .border_b_1()
+            .pt(u(12.))
+            .pb(u(10.))
+            .border_t_1()
             .border_color(rgb(pal::LINE))
-            .child(sec("紙", ""))
+            .child(step_head(2, "紙", "用紙・並べ方・ページの頭"))
             .child(row(
                 "用紙",
                 seg().child(paper("rpA4", PaperSize::A4, self, cx).border_l_0()).child(paper("rpA3", PaperSize::A3, self, cx)),
@@ -86,9 +98,7 @@ impl ReportWindow {
             .flex_none()
             .gap(u(8.))
             .px(u(16.))
-            .py(u(12.))
-            .border_b_1()
-            .border_color(rgb(pal::LINE))
+            .pb(u(12.))
             .child(sec("ページの頭", "ロットの基本情報の上と下に出す"))
             .child(row("題", div().flex_1().min_w_0().child(Input::new(&self.title))))
             .child(
@@ -108,9 +118,9 @@ impl ReportWindow {
             .border_r_1()
             .border_color(rgb(pal::LINE))
             .bg(rgb(pal::SURFACE_2))
+            .child(self.order(cx))
             .child(paper_box)
             .child(words)
-            .child(self.order(cx))
             .into_any_element()
     }
 
@@ -128,7 +138,7 @@ impl ReportWindow {
             .px(u(16.))
             .pt(u(12.))
             .pb(u(6.))
-            .child(sec("画像の並び", format!("{n} 枚・紙に並ぶ順")))
+            .child(step_head(1, "画像", format!("{n} 枚・紙に並ぶ順")))
             .child(div().flex_1())
             .when(changed, |d| {
                 d.child(
