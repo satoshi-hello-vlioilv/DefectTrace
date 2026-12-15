@@ -7,7 +7,7 @@
 //!   表の上の帯 `toolbar_el`・工程の表 `table_el`（table.rs）・起点の 2D `origins_el`（origins.rs）
 //! - 決まり（列の定義・行の読み・書式・CSV。試験つき）: data.rs
 //!
-//! 既定の置き場は、上の窓の切り替えの 3 つ目「転写・ピッチ計算」（shell の mode_bar。`Mode::Calc`）。左に 検索 → 基本情報 → 条件 → 結果、
+//! 既定の置き場は、上の窓の切り替えの 3 つ目「転写・ピッチ計算」（shell の mode_bar。`Mode::Calc`）。左に 検索 → 基本情報（要約）→ 条件 → 結果、
 //! 右に 表の帯 → 表 → 起点（見る順）。
 
 pub mod data;
@@ -62,6 +62,8 @@ pub struct CalcView {
     /// 取り込みの知らせ（知らせ・どの道で・時刻）と、中身を開いているか
     report: Option<(Value, String, String)>,
     report_open: bool,
+    /// 基本情報の全部の項目を開いているか（既定は要約だけ）
+    basic_open: bool,
     /// 取り込みの道（HTML のファイル・貼り付け）を開いているか
     import_open: bool,
     // ---- ロット
@@ -169,6 +171,7 @@ impl CalcView {
             search: Search::Idle,
             report: None,
             report_open: false,
+            basic_open: false,
             import_open: false,
             lot: None,
             rows: vec![],
@@ -222,6 +225,13 @@ impl CalcView {
     /// 取り込んだロットがあるか。
     pub fn has_lot(&self) -> bool {
         self.lot.is_some()
+    }
+
+    /// 計算しているロット（ロットNo・どこから取り込んだか）。見出しの道筋に出す（開いているロットと混同しない）。
+    pub fn lot_label(&self) -> Option<(String, String)> {
+        let no = self.lot.as_ref().map(|l| data::text(l.get("lot_no"))).filter(|s| !s.is_empty())?;
+        let via = self.report.as_ref().map(|r| r.1.clone()).unwrap_or_default();
+        Some((no, via))
     }
 
     /// 汚れ位置 A・B（m）を入れて計算し直す（転写の見方へ）。
@@ -717,7 +727,7 @@ pub fn open_lot_equipment(cx: &App) -> Option<String> {
 
 impl Render for CalcView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // 左: 見る順に 検索 → 条件 → 結果 → 基本情報（取り込んだ値。読むだけ）
+        // 左: 見る順に 検索 → 何のロットか（基本情報の要約。詳しくは畳む）→ 条件 → 結果
         let (lg, lbar) = crate::widgets::vbar_auto(&self.left_y);
         let left = div()
             .relative()
@@ -740,9 +750,9 @@ impl Render for CalcView {
                     .overflow_y_scroll()
                     .track_scroll(&self.left_y)
                     .child(self.search_el(window, cx))
+                    .child(self.basic_el(cx))
                     .child(self.conditions_el(window, cx))
-                    .child(self.summary_el(cx))
-                    .child(self.basic_el(cx)),
+                    .child(self.summary_el(cx)),
             )
             .children(lbar);
         let (bg, bbar) = crate::widgets::vbar_auto(&self.body_y);
@@ -840,6 +850,20 @@ pub fn scenes() -> Vec<Scene> {
                 let c = crate::views::views(cx).calc;
                 c.update(cx, |c, cx| {
                     c.set_mode(CalcMode::Transfer, cx);
+                    c.set_soil(Some(100.0), Some(112.9), w, cx);
+                });
+            },
+            settle_ms: 1500,
+        },
+        // 基本情報の「詳しく」を開いた（要約の下に全部の項目）
+        Scene {
+            name: "calc-basic-open",
+            run: |w, cx| {
+                open_calc(cx);
+                import_fixture(w, cx);
+                let c = crate::views::views(cx).calc;
+                c.update(cx, |c, cx| {
+                    c.basic_open = true;
                     c.set_soil(Some(100.0), Some(112.9), w, cx);
                 });
             },

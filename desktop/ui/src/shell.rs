@@ -55,6 +55,8 @@ impl MainView {
         })
         .detach();
         cx.observe(&layout, |_, _, cx| cx.notify()).detach();
+        // 見出しの道筋に計算しているロットを出す（取り込んだら描き直す）
+        cx.observe(&views.calc, |_, _, cx| cx.notify()).detach();
         m.update(cx, |m, cx| m.load_pins_first(cx));
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
@@ -64,7 +66,28 @@ impl MainView {
     // ------------------------------------------------------------ 見出し帯
     fn header(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let m = model(cx);
-        let crumb = m.read(cx).lot.clone().map(|l| {
+        // 転写・ピッチ計算のときは、開いているロットでなく、計算しているロット（LotDsp から取り込んだ物）を出す
+        let calc_crumb = (m.read(cx).mode == Mode::Calc).then(|| {
+            let lab = self.views.calc.read(cx).lot_label();
+            div()
+                .flex()
+                .gap(u(8.))
+                .text_color(rgb(pal::HEAD_TXT))
+                .whitespace_nowrap()
+                .overflow_hidden()
+                .child("転写・ピッチ計算")
+                .child("›")
+                .child(match lab {
+                    Some((no, via)) => div()
+                        .flex()
+                        .gap(u(6.))
+                        .child(div().font_family(mono_font()).text_color(rgb(pal::PANE)).font_weight(FontWeight::BOLD).child(no))
+                        .when(!via.is_empty(), |d| d.child(format!("（{via}）")))
+                        .into_any_element(),
+                    None => div().child("ロットを引いていません").into_any_element(),
+                })
+        });
+        let crumb = m.read(cx).lot.clone().filter(|_| calc_crumb.is_none()).map(|l| {
             div()
                 .flex()
                 .gap(u(8.))
@@ -93,6 +116,7 @@ impl MainView {
                 div().font_weight(FontWeight::BOLD).text_size(u(fs::LG)).id("logo").tooltip(tip("検査計画像ビュワー")).child("DefectTrace"),
             )
             .children(crumb)
+            .children(calc_crumb)
             .child(div().flex_1())
             .child(v.version_box.clone())
             .child(btn_ghost("btnSources", "☰ データ項目").tooltip(tip("表示する項目を探して、表示先へ置く")).on_click(move |_, _, cx| {

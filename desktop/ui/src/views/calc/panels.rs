@@ -56,17 +56,17 @@ fn num_field(e: &Entity<InputState>) -> impl IntoElement {
 }
 
 impl CalcView {
-    /// 基本情報（取り込んだロットの項目。ここでは直さない）。
-    pub fn basic_el(&mut self, _cx: &mut Context<Self>) -> AnyElement {
-        let card = super::card("基本情報", None, false);
+    /// 基本情報（取り込んだロットの項目。ここでは直さない）。何のロットを計算しているかを先に見せるため、
+    /// 要約（ロットNo・材質・寸法の 2 行）だけを出し、全部の項目は「詳しく」で開く。
+    pub fn basic_el(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let Some(l) = &self.lot else {
-            return card
+            return super::card("計算するロット", None, false)
                 .child(
                     div()
                         .p(u(10.))
                         .text_size(u(fs::SM))
                         .text_color(rgb(pal::SUB))
-                        .child("ロットを取り込むと、ロットNo・材質・寸法などが出ます"),
+                        .child("上でロットを引くと、ロットNo・材質・寸法がここに出ます"),
                 )
                 .into_any_element();
         };
@@ -76,27 +76,64 @@ impl CalcView {
             Some(r) => (data::fmt_num(data::num(r.get("density")), 3), r["density_source"].as_str() == Some("default")),
             None => (n("density", 3), false),
         };
-        card.child(
-            div()
-                .flex()
-                .flex_wrap()
-                .px(u(10.))
-                .py(u(6.))
-                .text_size(u(fs::SM))
-                .child(kv("ロットNo", t("lot_no"), "", None).font_family(mono_font()))
-                .child(kv("検査No", t("inspection_no"), "", None))
-                .child(kv("鋳造No", t("casting_no"), "", None))
-                .child(kv("指図（オーダーNo）", t("order_no"), "", None))
-                .child(kv("材質", t("material"), "", None))
-                .child(kv("調質", t("temper"), "", None))
-                .child(kv("製品の厚さ", n("product_thickness", 3), "mm", None))
-                .child(kv("製品の幅", n("product_width", 1), "mm", None))
-                .child(kv("製品の長さ", n("product_length", 1), "mm", None))
-                .child(kv("比重", dens, "", dsrc.then_some("既定")))
-                .child(kv("用途コード", t("use_code"), "", None))
-                .child(kv("用途名称", t("use_name"), "", None)),
-        )
-        .into_any_element()
+        let dash = |s: String| if s.is_empty() { "-".to_string() } else { s };
+        let lot_no = dash(t("lot_no"));
+        let mat = [t("material"), t("temper")].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ");
+        let size = format!("{} × {} × {} mm", dash(n("product_thickness", 3)), dash(n("product_width", 1)), dash(n("product_length", 1)));
+        let open = self.basic_open;
+        let me = cx.entity();
+        let toggle = btn_link("calcBasicMore", if open { "たたむ ▴" } else { "詳しく ▾" })
+            .text_size(u(fs::SM))
+            .tooltip(tip("検査No・鋳造No・指図・比重・用途など、取り込んだ項目を全部出す"))
+            .on_click(move |_, _, cx| {
+                me.update(cx, |c, cx| {
+                    c.basic_open = !c.basic_open;
+                    cx.notify();
+                })
+            });
+        let summary = div()
+            .flex()
+            .flex_col()
+            .gap(u(2.))
+            .px(u(10.))
+            .py(u(8.))
+            .child(
+                div()
+                    .flex()
+                    .items_baseline()
+                    .gap(u(8.))
+                    .min_w_0()
+                    .child(div().flex_none().font_family(mono_font()).font_weight(FontWeight::BOLD).text_size(u(fs::LG)).child(lot_no))
+                    .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(dash(mat)))
+                    .child(div().flex_1())
+                    .child(toggle),
+            )
+            .child(div().text_size(u(fs::SM)).text_color(rgb(pal::SUB)).child(format!("厚さ × 幅 × 長さ　{size}")));
+        let mut card = super::card("計算するロット", Some("LotDsp から取り込んだ値".into()), false).child(summary);
+        if open {
+            card = card.child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .px(u(10.))
+                    .py(u(6.))
+                    .border_t_1()
+                    .border_color(rgb(pal::LINE2))
+                    .text_size(u(fs::SM))
+                    .child(kv("検査No", t("inspection_no"), "", None))
+                    .child(kv("鋳造No", t("casting_no"), "", None))
+                    .child(kv("指図（オーダーNo）", t("order_no"), "", None))
+                    .child(kv("材質", t("material"), "", None))
+                    .child(kv("調質", t("temper"), "", None))
+                    .child(kv("製品の厚さ", n("product_thickness", 3), "mm", None))
+                    .child(kv("製品の幅", n("product_width", 1), "mm", None))
+                    .child(kv("製品の長さ", n("product_length", 1), "mm", None))
+                    .child(kv("比重", dens, "", dsrc.then_some("既定")))
+                    .child(kv("用途コード", t("use_code"), "", None))
+                    .child(kv("用途名称", t("use_name"), "", None)),
+            );
+        }
+        card.into_any_element()
     }
 
     /// 発見設備の選ぶ欄（工程から。実績の無い工程は選べない）。
