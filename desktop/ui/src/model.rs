@@ -72,6 +72,8 @@ pub enum Mode {
     Images,
     /// ロット表
     Table,
+    /// 転写・ピッチ計算（LotDsp からロットの工程を取り込んで計算する。views/calc）
+    Calc,
 }
 
 /// 読み込みの段階の状態。

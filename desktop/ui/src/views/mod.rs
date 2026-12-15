@@ -3,6 +3,7 @@
 //! 各部は GPUI の Entity。作るのは shell（`Views::build`）で、どの部からも `views(cx).viewer` のように取れる
 //! （たとえば画像一覧がダブルクリックで拡大の窓を開く）。開いているロットの状態は `crate::model::model(cx)`。
 
+pub mod calc;
 pub mod classify;
 pub mod desktop;
 pub mod filters;
@@ -49,6 +50,7 @@ pub struct Views {
     pub version_box: Entity<desktop::VersionBox>,
     pub desktop_bars: Entity<desktop::DesktopBars>,
     pub layout_menu: Entity<layout::LayoutMenu>,
+    pub calc: Entity<calc::CalcView>,
 }
 
 impl Global for Views {}
@@ -84,6 +86,7 @@ impl Views {
             version_box: cx.new(|cx| desktop::VersionBox::new(window, cx)),
             desktop_bars: cx.new(|cx| desktop::DesktopBars::new(window, cx)),
             layout_menu: cx.new(|cx| layout::LayoutMenu::new(window, cx)),
+            calc: cx.new(|cx| calc::CalcView::new(window, cx)),
         };
         cx.set_global(v.clone());
         v
@@ -116,6 +119,7 @@ pub fn all_scenes() -> Vec<Scene> {
         desktop::scenes(),
         layout::scenes(),
         splash::scenes(),
+        calc::scenes(),
     ]
     .into_iter()
     .flatten()

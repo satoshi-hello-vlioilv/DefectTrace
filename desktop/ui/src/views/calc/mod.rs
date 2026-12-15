@@ -1,0 +1,912 @@
+//! 転写・ピッチ計算（LotScope の「ロット検索」と「入力＋転写計算」「入力＋ピッチ計算」を移した物。3D の「計算の考え方」は移さない）。
+//!
+//! 中身は dt_core（/api/lotdsp/… でロットの工程を LotDsp から取り込み、/api/calc で計算する）。ここは画面だけ:
+//! - 状態と問い合わせ・外から呼ぶ口（このファイル）
+//! - 部品（どれも `CalcView` の pub な関数で、置き場に依らない。`CalcPart` に包めば別の置き場〈欄・小窓 など〉にも置ける）:
+//!   検索の帯 `search_el`（search.rs）・基本情報 `basic_el`・解析条件 `conditions_el`・結果 `summary_el`（panels.rs）・
+//!   表の上の帯 `toolbar_el`・工程の表 `table_el`（table.rs）・起点の 2D `origins_el`（origins.rs）
+//! - 決まり（列の定義・行の読み・書式・CSV。試験つき）: data.rs
+//!
+//! 既定の置き場は、上の窓の切り替えの 3 つ目「転写・ピッチ計算」（shell の mode_bar。`Mode::Calc`）。左に 検索 → 基本情報 → 条件 → 結果、
+//! 右に 表の帯 → 表 → 起点（見る順）。
+
+pub mod data;
+mod origins;
+mod panels;
+mod search;
+mod table;
+
+pub use data::CalcMode;
+pub use search::{guide, Act, Guide};
+
+use crate::api::{api, q, Res};
+use crate::model::{model, Mode, ModelEvent};
+use crate::prefs::{pref, set_pref};
+use crate::theme::{fs, pal, u};
+use crate::views::Scene;
+use data::Row;
+use gpui::prelude::*;
+use gpui::{div, rgb, AnyElement, App, AppContext, Context, Entity, Focusable, ScrollHandle, Task, Window};
+use gpui_component::input::{InputEvent, InputState};
+use serde_json::{json, Map, Value};
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
+
+/// 検索の様子。
+#[derive(Clone, Debug, PartialEq)]
+pub enum Search {
+    /// 何もしていない
+    Idle,
+    /// 引いている（ロット・LotDsp の窓で読むか・始めた時・いまの段・使い回したか・道 api|direct）
+    Busy { lot: String, window: bool, t0: Instant, stage: String, reused: bool, route: String, cancelling: bool },
+    /// 読めなかった（kind は中身の言葉: invalid・busy・cancelled・login …）
+    Failed { lot: String, kind: String, message: String, login_window: bool },
+}
+
+/// 部品（置き場を組み替えるときの単位）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Part {
+    Search,
+    Basic,
+    Conditions,
+    Summary,
+    Toolbar,
+    Table,
+    Origins,
+}
+
+pub struct CalcView {
+    // ---- 検索
+    query: Entity<InputState>,
+    search: Search,
+    /// 取り込みの知らせ（知らせ・どの道で・時刻）と、中身を開いているか
+    report: Option<(Value, String, String)>,
+    report_open: bool,
+    /// 取り込みの道（HTML のファイル・貼り付け）を開いているか
+    import_open: bool,
+    // ---- ロット
+    /// 取り込んだロットの項目（processes を除く）
+    lot: Option<Map<String, Value>>,
+    rows: Vec<Row>,
+    // ---- 条件
+    found: Option<String>,
+    found_manual: bool,
+    found_open: bool,
+    pitch: Entity<InputState>,
+    soil_a: Entity<InputState>,
+    soil_b: Entity<InputState>,
+    tol: Entity<InputState>,
+    /// /api/calc/masters の答え
+    masters: Option<Value>,
+    // ---- 答え
+    result: Option<Value>,
+    calc_err: Option<String>,
+    calc_seq: u64,
+    // ---- 見方
+    mode: CalcMode,
+    cols_ov: HashMap<CalcMode, Map<String, Value>>,
+    col_menu: bool,
+    // ---- その場で直す
+    editor: Entity<InputState>,
+    editing: Option<(usize, &'static str)>,
+    edit_err: Option<String>,
+    menu: Option<(usize, &'static str)>,
+    // ---- 送り（左の欄・右の中身・表の横）
+    left_y: ScrollHandle,
+    body_y: ScrollHandle,
+    tbl_x: ScrollHandle,
+    // ---- 裏の仕事
+    search_task: Option<Task<()>>,
+    poll_task: Option<Task<()>>,
+    calc_task: Option<Task<()>>,
+    other_task: Option<Task<()>>,
+}
+
+fn cols_key(m: CalcMode) -> String {
+    format!("calcCols.{}", m.key())
+}
+
+impl CalcView {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let input = |v: &str, ph: &str, window: &mut Window, cx: &mut Context<Self>| {
+            let (v, ph) = (v.to_string(), ph.to_string());
+            cx.new(|cx| InputState::new(window, cx).default_value(v).placeholder(ph))
+        };
+        let query = input("", "ロット番号（例: L7150C0）", window, cx);
+        let pitch = input("610", "", window, cx);
+        let soil_a = input("", "未入力", window, cx);
+        let soil_b = input("", "未入力", window, cx);
+        let tol = input("5", "", window, cx);
+        let editor = input("", "", window, cx);
+        cx.subscribe_in(&query, window, |me, _, ev: &InputEvent, _, cx| {
+            if let InputEvent::PressEnter { .. } = ev {
+                me.search(false, cx);
+            }
+        })
+        .detach();
+        for e in [&pitch, &soil_a, &soil_b, &tol] {
+            cx.subscribe_in(e, window, |me, _, ev: &InputEvent, _, cx| {
+                if let InputEvent::Change = ev {
+                    me.schedule_recalc(cx);
+                }
+            })
+            .detach();
+        }
+        cx.subscribe_in(&editor, window, |me, e, ev: &InputEvent, window, cx| match ev {
+            InputEvent::Change => {
+                let t = e.read(cx).value().to_string();
+                me.edit_changed(&t, cx);
+            }
+            InputEvent::PressEnter { .. } => me.edit_next(window, cx),
+            InputEvent::Blur => {
+                // 同じ欄を別の行へ移したときは閉じない（移した先で開いている）
+                if !e.read(cx).focus_handle(cx).is_focused(window) {
+                    me.finish_edit(cx);
+                }
+            }
+            _ => {}
+        })
+        .detach();
+        // 窓を開いたとき、検索欄が空で、開いているロットがあれば、そのロット番号を入れておく（思い出させない）
+        cx.subscribe_in(&model(cx), window, |me, _, e: &ModelEvent, window, cx| {
+            if matches!(e, ModelEvent::ViewChanged | ModelEvent::LotInfo) {
+                if model(cx).read(cx).mode == Mode::Calc && me.query.read(cx).value().trim().is_empty() && me.lot.is_none() {
+                    if let Some(no) = open_lot_no(cx) {
+                        me.query.update(cx, |s, cx| s.set_value(no, window, cx));
+                    }
+                }
+                cx.notify();
+            }
+        })
+        .detach();
+        let mut cols_ov = HashMap::new();
+        for m in CalcMode::ALL {
+            cols_ov.insert(m, pref::<Map<String, Value>>(cx, &cols_key(m)).unwrap_or_default());
+        }
+        let mode = CalcMode::from_key(&pref::<String>(cx, "calcView").unwrap_or_default());
+        let mut me = CalcView {
+            query,
+            search: Search::Idle,
+            report: None,
+            report_open: false,
+            import_open: false,
+            lot: None,
+            rows: vec![],
+            found: None,
+            found_manual: false,
+            found_open: false,
+            pitch,
+            soil_a,
+            soil_b,
+            tol,
+            masters: None,
+            result: None,
+            calc_err: None,
+            calc_seq: 0,
+            mode,
+            cols_ov,
+            col_menu: false,
+            editor,
+            editing: None,
+            edit_err: None,
+            menu: None,
+            left_y: ScrollHandle::new(),
+            body_y: ScrollHandle::new(),
+            tbl_x: ScrollHandle::new(),
+            search_task: None,
+            poll_task: None,
+            calc_task: None,
+            other_task: None,
+        };
+        me.load_masters(false, window, cx);
+        me
+    }
+
+    // ================================================================ 外から呼ぶ口（置き場・つなぎ方を変えるときに使う）
+
+    /// いまの見方（転写・ピッチ）。
+    pub fn mode(&self) -> CalcMode {
+        self.mode
+    }
+
+    /// 見方を切り替える（転写・ピッチ）。
+    pub fn set_mode(&mut self, m: CalcMode, cx: &mut Context<Self>) {
+        if self.mode != m {
+            self.mode = m;
+            self.col_menu = false;
+            set_pref(cx, "calcView", m.key());
+            cx.notify();
+        }
+    }
+
+    /// 取り込んだロットがあるか。
+    pub fn has_lot(&self) -> bool {
+        self.lot.is_some()
+    }
+
+    /// 汚れ位置 A・B（m）を入れて計算し直す（転写の見方へ）。
+    pub fn set_soil(&mut self, a: Option<f64>, b: Option<f64>, window: &mut Window, cx: &mut Context<Self>) {
+        let t = |v: Option<f64>| v.map(data::num_text).unwrap_or_default();
+        self.soil_a.update(cx, |s, cx| s.set_value(t(a), window, cx));
+        self.soil_b.update(cx, |s, cx| s.set_value(t(b), window, cx));
+        self.set_mode(CalcMode::Transfer, cx);
+        self.schedule_recalc(cx);
+    }
+
+    /// 発見ピッチ（mm）を入れて計算し直す（ピッチの見方へ。ピッチ候補〈views/pitch.rs〉から）。
+    pub fn set_found_pitch(&mut self, mm: f64, window: &mut Window, cx: &mut Context<Self>) {
+        let t = data::num_text((mm * 1000.0).round() / 1000.0);
+        self.pitch.update(cx, |s, cx| s.set_value(t, window, cx));
+        self.set_mode(CalcMode::Pitch, cx);
+        self.schedule_recalc(cx);
+    }
+
+    /// 発見設備を設備名で選ぶ（DefectTrace の検査の設備名から。実績のある工程のうち、その名前の最後の工程）。選べたら true。
+    pub fn set_found_equipment(&mut self, name: &str, cx: &mut Context<Self>) -> bool {
+        match self.row_of_equipment(name) {
+            Some(i) => {
+                self.found = Some(data::found_value(&self.rows[i]));
+                self.found_manual = true;
+                self.schedule_recalc(cx);
+                cx.notify();
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// 実績のある工程のうち、設備名 name の最後の行。
+    fn row_of_equipment(&self, name: &str) -> Option<usize> {
+        let want = data::norm(name);
+        if want.is_empty() {
+            return None;
+        }
+        self.rows.iter().rposition(|r| data::has_result(r) && data::norm(&data::text(r.get("equipment"))) == want)
+    }
+
+    /// 検索欄にロット番号を入れる（引くのは `search`）。
+    pub fn set_lot_no(&mut self, lot_no: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let v = lot_no.trim().to_string();
+        self.query.update(cx, |s, cx| s.set_value(v, window, cx));
+        cx.notify();
+    }
+
+    /// 開いているロット（DefectTrace）のロット番号で引く。
+    pub fn search_open_lot(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(no) = open_lot_no(cx) {
+            self.set_lot_no(&no, window, cx);
+            self.search(false, cx);
+        }
+    }
+
+    /// 部品 1 つを描く（`CalcPart` が使う。置き場を組み替えるときの単位）。
+    pub fn part(&mut self, p: Part, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        match p {
+            Part::Search => self.search_el(window, cx),
+            Part::Basic => self.basic_el(cx),
+            Part::Conditions => self.conditions_el(window, cx),
+            Part::Summary => self.summary_el(cx),
+            Part::Toolbar => self.toolbar_el(window, cx),
+            Part::Table => self.table_el(window, cx),
+            Part::Origins => self.origins_el(cx),
+        }
+    }
+
+    // ================================================================ 検索
+
+    fn query_text(&self, cx: &App) -> String {
+        self.query.read(cx).value().trim().to_uppercase()
+    }
+
+    pub fn busy(&self) -> bool {
+        matches!(self.search, Search::Busy { .. })
+    }
+
+    /// 検索欄のロット番号で LotDsp から引く。login_window: LotDsp の窓で読む（ログインが要るとき。利用者がその窓でログインする）。
+    pub fn search(&mut self, login_window: bool, cx: &mut Context<Self>) {
+        if self.busy() {
+            return;
+        }
+        let lot = self.query_text(cx);
+        if lot.is_empty() {
+            self.search =
+                Search::Failed { lot, kind: "invalid".into(), message: "ロット番号が空です".into(), login_window: false };
+            cx.notify();
+            return;
+        }
+        self.import_open = false;
+        self.search = Search::Busy {
+            lot: lot.clone(),
+            window: login_window,
+            t0: Instant::now(),
+            stage: String::new(),
+            reused: false,
+            route: String::new(),
+            cancelling: false,
+        };
+        let t = api(cx).send(cx, "POST", "/api/lotdsp/search", json!({"lot_no": lot, "login_window": login_window}));
+        let via = if login_window { "LotDsp の窓" } else { "LotDsp" };
+        self.search_task = Some(cx.spawn(async move |this, cx| {
+            let r = t.await;
+            let _ = this.update(cx, |me, cx| me.on_found(r, &lot, via, cx));
+        }));
+        // 段と経過秒（0.5 秒ごと）
+        self.poll_task = Some(cx.spawn(async move |this, cx| loop {
+            cx.background_executor().timer(Duration::from_millis(500)).await;
+            let Ok(Some(t)) = this.update(cx, |me, cx| me.busy().then(|| api(cx).get(cx, "/api/lotdsp/status", String::new()))) else {
+                break;
+            };
+            let st = t.await;
+            let alive = this.update(cx, |me, cx| {
+                if let (Search::Busy { stage, reused, route, .. }, Ok(v)) = (&mut me.search, &st) {
+                    if v["busy"] == true {
+                        *stage = data::text(v.get("stage"));
+                        *reused = v["reused"] == true;
+                        *route = data::text(v.get("route"));
+                    }
+                }
+                cx.notify();
+            });
+            if alive.is_err() {
+                break;
+            }
+        }));
+        cx.notify();
+    }
+
+    /// 引くのを止める（中身に頼む。答えは kind cancelled で戻る）。
+    pub fn cancel(&mut self, cx: &mut Context<Self>) {
+        if let Search::Busy { cancelling, .. } = &mut self.search {
+            *cancelling = true;
+            api(cx).send(cx, "POST", "/api/lotdsp/cancel", json!({})).detach();
+            cx.notify();
+        }
+    }
+
+    /// 保存した進度情報の画面（HTML）から取り込む（撮影の場面もこれで作る）。
+    pub fn import_html(&mut self, html: String, lot_no: &str, cx: &mut Context<Self>) {
+        let lot = lot_no.trim().to_uppercase();
+        let t = api(cx).send(cx, "POST", "/api/lotdsp/import", json!({"html": html, "lot_no": lot}));
+        self.search_task = Some(cx.spawn(async move |this, cx| {
+            let r = t.await;
+            let _ = this.update(cx, |me, cx| me.on_found(r, &lot, "保存した画面", cx));
+        }));
+    }
+
+    fn on_found(&mut self, r: Res<Value>, lot: &str, via: &str, cx: &mut Context<Self>) {
+        self.poll_task = None;
+        match r {
+            Ok(v) if v["ok"] == true => {
+                self.search = Search::Idle;
+                self.import_open = false;
+                let via = match data::text(v.get("route")).as_str() {
+                    "api" => "LotDsp の API".to_string(),
+                    "direct" if v["window"] == true => "LotDsp の窓".to_string(),
+                    "direct" => "LotDsp（直接）".to_string(),
+                    _ => via.to_string(),
+                };
+                self.apply_lot(&v["lot"], v["report"].clone(), via, cx);
+            }
+            Ok(v) => {
+                self.search = Search::Failed {
+                    lot: lot.to_string(),
+                    kind: data::text(v.get("kind")),
+                    message: data::text(v.get("message")),
+                    login_window: v["login_window"] == true,
+                };
+            }
+            Err(e) => {
+                self.search = Search::Failed { lot: lot.to_string(), kind: "network".into(), message: e, login_window: false };
+            }
+        }
+        cx.notify();
+    }
+
+    /// 読めたロットを表と計算へ（どの道で読んでも同じ）。
+    fn apply_lot(&mut self, lot: &Value, report: Value, via: String, cx: &mut Context<Self>) {
+        let procs = lot["processes"].as_array().cloned().unwrap_or_default();
+        let mut info = lot.as_object().cloned().unwrap_or_default();
+        info.remove("processes");
+        self.rows = data::rows_of(&procs);
+        self.lot = Some(info);
+        self.result = None;
+        self.calc_err = None;
+        self.found = None;
+        self.found_manual = false;
+        self.editing = None;
+        self.menu = None;
+        self.report = Some((report, via, chrono::Local::now().format("%H:%M").to_string()));
+        self.report_open = false;
+        self.default_found(cx);
+    }
+
+    /// 既定の発見設備（/api/calc/found: 実績の設備のうち検査計のある最後の設備）を選び、計算する。手で選んでいれば変えない。
+    fn default_found(&mut self, cx: &mut Context<Self>) {
+        let procs = data::active_processes(&self.rows);
+        if procs.is_empty() || self.found_manual {
+            self.schedule_recalc(cx);
+            return;
+        }
+        let t = api(cx).send(cx, "POST", "/api/calc/found", json!({"processes": procs}));
+        self.other_task = Some(cx.spawn(async move |this, cx| {
+            let r = t.await;
+            let _ = this.update(cx, |me, cx| {
+                if !me.found_manual {
+                    me.found = r.ok().and_then(|v| v["found_equipment"].as_str().map(str::to_string));
+                }
+                me.recalc(cx);
+            });
+        }));
+    }
+
+    /// LotDsp を既定のブラウザで開く（検索欄のロット番号・取り込んだロットの鋳造No で。進度情報のタブ）。
+    pub fn open_lotdsp(&mut self, cx: &mut Context<Self>) {
+        let lot = self.query_text(cx);
+        let casting = self.lot.as_ref().map(|l| data::text(l.get("casting_no"))).unwrap_or_default();
+        let t = api(cx).get(cx, "/api/lotdsp/open-url", q(&[("lot", &lot), ("casting", &casting), ("tab", "1")]));
+        self.other_task = Some(cx.spawn(async move |_, cx| {
+            let r = t.await;
+            cx.update(|cx| match r {
+                Ok(v) if v["url"].is_string() => cx.open_url(v["url"].as_str().unwrap_or("")),
+                Ok(_) => {}
+                Err(e) => model(cx).update(cx, |m, cx| m.set_status(format!("LotDsp を開けません: {e}"), true, cx)),
+            });
+        }));
+    }
+
+    /// 保存した HTML のファイルを選んで取り込む。
+    pub fn pick_html_file(&mut self, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("取り込む".into()),
+        });
+        let lot = self.query_text(cx);
+        self.other_task = Some(cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(ps))) = rx.await else { return };
+            let Some(p) = ps.into_iter().next() else { return };
+            let r = std::fs::read(&p).map(|b| String::from_utf8_lossy(&b).into_owned());
+            let _ = this.update(cx, |me, cx| match r {
+                Ok(html) => me.import_html(html, &lot, cx),
+                Err(e) => {
+                    me.search = Search::Failed {
+                        lot: lot.clone(),
+                        kind: "parse".into(),
+                        message: format!("ファイルを読めません（{}）: {e}", p.display()),
+                        login_window: false,
+                    };
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
+    /// クリップボードの進度情報（LotDsp の画面で Ctrl+A → Ctrl+C した物）を取り込む。
+    pub fn paste_clipboard(&mut self, cx: &mut Context<Self>) {
+        let text = cx.read_from_clipboard().and_then(|c| c.text()).unwrap_or_default();
+        let lot = self.query_text(cx);
+        if text.trim().is_empty() {
+            self.search =
+                Search::Failed { lot, kind: "parse".into(), message: "クリップボードが空です".into(), login_window: false };
+            cx.notify();
+            return;
+        }
+        self.import_html(data::paste_to_html(&text), &lot, cx);
+    }
+
+    // ================================================================ マスタ・計算
+
+    fn load_masters(&mut self, reload: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let t = api(cx).get(cx, "/api/calc/masters", if reload { "reload=1".into() } else { String::new() });
+        let w = window.window_handle();
+        self.other_task = Some(cx.spawn(async move |this, cx| {
+            let r = t.await;
+            let _ = w.update(cx, |_, window, cx| {
+                let _ = this.update(cx, |me, cx| {
+                    if let Ok(v) = r {
+                        // 条件の既定（設定 calculation の発見ピッチ・誤差）。利用者が変えていなければ入れる
+                        let s = &v["settings"];
+                        for (e, k, d) in [(&me.pitch, "found_pitch_mm", "610"), (&me.tol, "tolerance_percent", "5")] {
+                            if let Some(x) = data::num(s.get(k)) {
+                                if e.read(cx).value().trim() == d {
+                                    e.update(cx, |st, cx| st.set_value(data::num_text(x), window, cx));
+                                }
+                            }
+                        }
+                        me.masters = Some(v);
+                        cx.notify();
+                    }
+                });
+            });
+        }));
+    }
+
+    /// 設備マスタで検査計のある設備か（masters の inspection。全角半角・大小は区別しない）。
+    fn has_meter(&self, eq: &str) -> bool {
+        let n = data::norm(eq);
+        self.masters
+            .as_ref()
+            .and_then(|m| m["inspection"].as_array())
+            .is_some_and(|a| a.iter().any(|x| data::norm(&data::text(Some(x))) == n))
+    }
+
+    /// 入力が止まってから少し待って計算し直す。
+    pub fn schedule_recalc(&mut self, cx: &mut Context<Self>) {
+        self.calc_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(250)).await;
+            let _ = this.update(cx, |me, cx| me.recalc(cx));
+        }));
+    }
+
+    fn input_num(&self, e: &Entity<InputState>, cx: &App) -> Option<f64> {
+        data::parse_input(data::Kind::Num, &e.read(cx).value()).ok().and_then(|v| v.as_f64())
+    }
+
+    /// いまの入力で計算する（応答は頼んだ順の最新だけを使う）。
+    pub fn recalc(&mut self, cx: &mut Context<Self>) {
+        let procs = data::active_processes(&self.rows);
+        self.calc_seq += 1;
+        let seq = self.calc_seq;
+        if procs.is_empty() {
+            self.result = None;
+            self.calc_err = None;
+            cx.notify();
+            return;
+        }
+        // 発見設備が工程から外れていたら、既定に戻す
+        let valid = self
+            .found
+            .as_ref()
+            .is_some_and(|f| procs.iter().any(|p| format!("{}:{}", data::text(p.get("no")), data::text(p.get("equipment"))) == *f));
+        if !valid {
+            self.found_manual = false;
+            self.found = procs.last().map(|p| format!("{}:{}", data::text(p.get("no")), data::text(p.get("equipment"))));
+        }
+        let mut lot = self.lot.clone().unwrap_or_default();
+        lot.insert("processes".into(), Value::Array(procs));
+        let opt = |v: Option<f64>| v.map(|x| json!(x)).unwrap_or(Value::Null);
+        let inputs = json!({
+            "found_equipment": self.found.clone().unwrap_or_default(),
+            "found_pitch_mm": self.input_num(&self.pitch, cx).unwrap_or(0.0),
+            "soil_a_m": opt(self.input_num(&self.soil_a, cx)),
+            "soil_b_m": opt(self.input_num(&self.soil_b, cx)),
+            "tolerance_percent": self.input_num(&self.tol, cx).unwrap_or(5.0),
+        });
+        let t = api(cx).send(cx, "POST", "/api/calc", json!({"lot": lot, "inputs": inputs}));
+        self.calc_task = Some(cx.spawn(async move |this, cx| {
+            let r = t.await;
+            let _ = this.update(cx, |me, cx| {
+                if me.calc_seq != seq {
+                    return;
+                }
+                match r {
+                    Ok(v) => {
+                        me.result = Some(v);
+                        me.calc_err = None;
+                    }
+                    Err(e) => me.calc_err = Some(e),
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    /// 答えの工程（行の番号で）。
+    fn result_of(&self, row: &Row) -> Option<Value> {
+        self.result.as_ref().and_then(|r| data::result_by_no(r, row.get("no").unwrap_or(&Value::Null)))
+    }
+
+    // ================================================================ その場で直す
+
+    /// 行 ri の列 key を直し始める。
+    fn start_edit(&mut self, ri: usize, key: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(row) = self.rows.get(ri) else { return };
+        let v = data::text(row.get(key));
+        self.editing = Some((ri, key));
+        self.edit_err = None;
+        self.menu = None;
+        self.editor.update(cx, |s, cx| {
+            s.set_value(v, window, cx);
+            s.focus(window, cx);
+            s.select_all(window, cx);
+        });
+        cx.notify();
+    }
+
+    fn edit_changed(&mut self, t: &str, cx: &mut Context<Self>) {
+        let Some((ri, key)) = self.editing else { return };
+        let kind = data::col(key).map(|c| c.kind).unwrap_or(data::Kind::Text);
+        match data::parse_input(kind, t) {
+            Ok(v) => {
+                self.edit_err = None;
+                if let Some(r) = self.rows.get_mut(ri) {
+                    let v = if key == "equipment" && v.is_null() { json!("") } else { v };
+                    r.insert(key.into(), v);
+                }
+                if matches!(key, "equipment" | "thickness") && !self.found_manual {
+                    self.default_found(cx);
+                } else {
+                    self.schedule_recalc(cx);
+                }
+            }
+            Err(e) => self.edit_err = Some(e),
+        }
+        cx.notify();
+    }
+
+    /// Enter: 次の行の同じ列へ（最後の行なら閉じる）。
+    fn edit_next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((ri, key)) = self.editing else { return };
+        if self.edit_err.is_some() {
+            return;
+        }
+        if ri + 1 < self.rows.len() {
+            self.start_edit(ri + 1, key, window, cx);
+        } else {
+            self.finish_edit(cx);
+            window.blur(cx);
+        }
+    }
+
+    fn finish_edit(&mut self, cx: &mut Context<Self>) {
+        if self.editing.take().is_some() {
+            self.edit_err = None;
+            cx.notify();
+        }
+    }
+
+    /// 選ぶ列（巻出・巻取）の値を決める。
+    fn pick_value(&mut self, ri: usize, key: &'static str, v: &str, cx: &mut Context<Self>) {
+        if let Some(r) = self.rows.get_mut(ri) {
+            r.insert(key.into(), json!(v));
+        }
+        self.menu = None;
+        self.schedule_recalc(cx);
+        cx.notify();
+    }
+
+    /// 行を足す（手で工程を入れる）。
+    fn add_row(&mut self, cx: &mut Context<Self>) {
+        let n = self.rows.len() + 1;
+        self.rows.push(data::empty_row(n));
+        if self.lot.is_none() {
+            self.lot = Some(Map::new());
+        }
+        cx.notify();
+    }
+
+    fn overrides(&self) -> Map<String, Value> {
+        self.cols_ov.get(&self.mode).cloned().unwrap_or_default()
+    }
+
+    fn toggle_col(&mut self, key: &str, cx: &mut Context<Self>) {
+        let m = self.mode;
+        let on = data::visible(m, key, &self.overrides());
+        let ov = self.cols_ov.entry(m).or_default();
+        ov.insert(key.into(), json!(!on));
+        let v = ov.clone();
+        set_pref(cx, &cols_key(m), v);
+        cx.notify();
+    }
+
+    fn reset_cols(&mut self, cx: &mut Context<Self>) {
+        self.cols_ov.insert(self.mode, Map::new());
+        set_pref(cx, &cols_key(self.mode), Map::<String, Value>::new());
+        cx.notify();
+    }
+
+    /// 見せている列の CSV を書き出す。
+    pub fn save_csv(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let cols = data::visible_cols(self.mode, &self.overrides());
+        let rows = data::csv_rows(&cols, &self.rows, self.result.as_ref());
+        let lot = self.lot.as_ref().map(|l| data::text(l.get("lot_no"))).filter(|s| !s.is_empty()).unwrap_or_else(|| "result".into());
+        crate::save::save_file(&format!("転写ピッチ解析_{lot}_{}.csv", self.mode.key()), data::csv_bytes(&rows), window, cx);
+    }
+}
+
+/// 開いているロット（DefectTrace）のロット番号（/api/info の条件の XML から）。
+pub fn open_lot_no(cx: &App) -> Option<String> {
+    model(cx).read(cx).lot_info.as_ref().and_then(data::lot_no_of_info)
+}
+
+/// 開いているロットの設備名（検査の設備。発見設備の候補）。
+pub fn open_lot_equipment(cx: &App) -> Option<String> {
+    model(cx).read(cx).lot.as_ref().map(|l| l.eq.clone()).filter(|s| !s.is_empty())
+}
+
+impl Render for CalcView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // 左: 見る順に 検索 → 条件 → 結果 → 基本情報（取り込んだ値。読むだけ）
+        let (lg, lbar) = crate::widgets::vbar_auto(&self.left_y);
+        let left = div()
+            .relative()
+            .flex_none()
+            .w(u(300.))
+            .h_full()
+            .min_h_0()
+            .bg(rgb(pal::BG))
+            .border_r_1()
+            .border_color(rgb(pal::LINE))
+            .child(
+                div()
+                    .id("calcLeft")
+                    .flex()
+                    .flex_col()
+                    .size_full()
+                    .gap(u(10.))
+                    .p(u(10.))
+                    .pr(u(10.) + lg)
+                    .overflow_y_scroll()
+                    .track_scroll(&self.left_y)
+                    .child(self.search_el(window, cx))
+                    .child(self.conditions_el(window, cx))
+                    .child(self.summary_el(cx))
+                    .child(self.basic_el(cx)),
+            )
+            .children(lbar);
+        let (bg, bbar) = crate::widgets::vbar_auto(&self.body_y);
+        let right = div().flex().flex_col().flex_1().min_w_0().min_h_0().bg(rgb(pal::PANE)).child(self.toolbar_el(window, cx)).child(
+            div()
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .child(
+                    div()
+                        .id("calcBody")
+                        .flex()
+                        .flex_col()
+                        .size_full()
+                        .pr(bg)
+                        .overflow_y_scroll()
+                        .track_scroll(&self.body_y)
+                        .child(self.table_el(window, cx))
+                        .child(self.origins_el(cx)),
+                )
+                .children(bbar),
+        );
+        div().id("calcView").flex().size_full().min_h_0().text_size(u(fs::MD)).child(left).child(right)
+    }
+}
+
+/// 部品 1 つを別の置き場に置くための入れ物（`CalcView` の状態を読む。変われば描き直す）。
+pub struct CalcPart {
+    pub calc: Entity<CalcView>,
+    pub part: Part,
+}
+
+impl CalcPart {
+    pub fn new(calc: Entity<CalcView>, part: Part, cx: &mut Context<Self>) -> Self {
+        cx.observe(&calc, |_, _, cx| cx.notify()).detach();
+        CalcPart { calc, part }
+    }
+}
+
+impl Render for CalcPart {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = self.part;
+        div().size_full().min_h_0().child(self.calc.update(cx, |c, cx| c.part(p, window, cx)))
+    }
+}
+
+/// 札の小さい字の地（左の欄の札）。
+pub(crate) fn card(title: &'static str, sub: Option<String>, accent: bool) -> gpui::Div {
+    div().flex().flex_col().flex_none().bg(rgb(pal::PANE)).border_1().border_color(rgb(pal::LINE)).rounded(u(6.)).overflow_hidden().child(
+        div()
+            .flex()
+            .items_baseline()
+            .gap(u(8.))
+            .px(u(10.))
+            .py(u(6.))
+            .border_b_1()
+            .border_color(rgb(pal::LINE2))
+            .when(accent, |d| d.border_t_2().border_color(rgb(pal::ACC)))
+            .child(div().font_weight(gpui::FontWeight::BOLD).text_color(rgb(if accent { pal::ACC } else { pal::TXT })).child(title))
+            .children(sub.map(|s| div().text_size(u(fs::XS)).text_color(rgb(pal::SUB)).child(s))),
+    )
+}
+
+/// 撮影の場面: 見本の LotDsp の画面（tests/fixtures/lotdsp/progress_L7150C0.html）を取り込む。
+fn import_fixture(window: &mut Window, cx: &mut App) {
+    let html = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("tests")
+            .join("fixtures")
+            .join("lotdsp")
+            .join("progress_L7150C0.html"),
+    )
+    .unwrap_or_default();
+    let c = crate::views::views(cx).calc;
+    c.update(cx, |c, cx| {
+        c.set_lot_no("L7150C0", window, cx);
+        c.import_html(html, "L7150C0", cx);
+    });
+}
+
+fn open_calc(cx: &mut App) {
+    model(cx).update(cx, |m, cx| m.set_mode(Mode::Calc, cx));
+}
+
+/// 撮影の場面（examples/shoot.rs が撮る）。
+pub fn scenes() -> Vec<Scene> {
+    vec![
+        Scene { name: "calc-empty", run: |_, cx| open_calc(cx), settle_ms: 600 },
+        Scene {
+            name: "calc-transfer",
+            run: |w, cx| {
+                open_calc(cx);
+                import_fixture(w, cx);
+                let c = crate::views::views(cx).calc;
+                c.update(cx, |c, cx| {
+                    c.set_mode(CalcMode::Transfer, cx);
+                    c.set_soil(Some(100.0), Some(112.9), w, cx);
+                });
+            },
+            settle_ms: 1500,
+        },
+        Scene {
+            name: "calc-pitch",
+            run: |w, cx| {
+                open_calc(cx);
+                import_fixture(w, cx);
+                let c = crate::views::views(cx).calc;
+                c.update(cx, |c, cx| c.set_found_pitch(628.3, w, cx));
+            },
+            settle_ms: 1500,
+        },
+        Scene {
+            name: "calc-searching",
+            run: |w, cx| {
+                open_calc(cx);
+                let c = crate::views::views(cx).calc;
+                c.update(cx, |c, cx| {
+                    c.set_lot_no("L7150C0", w, cx);
+                    c.search = Search::Busy {
+                        lot: "L7150C0".into(),
+                        window: false,
+                        t0: Instant::now() - Duration::from_secs(7),
+                        stage: "search".into(),
+                        reused: false,
+                        route: "direct".into(),
+                        cancelling: false,
+                    };
+                    cx.notify();
+                });
+            },
+            settle_ms: 600,
+        },
+        Scene {
+            name: "calc-login",
+            run: |w, cx| {
+                open_calc(cx);
+                let c = crate::views::views(cx).calc;
+                c.update(cx, |c, cx| {
+                    c.set_lot_no("L7150C0", w, cx);
+                    c.search = Search::Failed {
+                        lot: "L7150C0".into(),
+                        kind: "login".into(),
+                        message: "LotDsp にログインが要ります（ログインの画面が出ました）".into(),
+                        login_window: true,
+                    };
+                    cx.notify();
+                });
+            },
+            settle_ms: 600,
+        },
+        Scene {
+            name: "calc-columns",
+            run: |w, cx| {
+                open_calc(cx);
+                import_fixture(w, cx);
+                let c = crate::views::views(cx).calc;
+                c.update(cx, |c, cx| {
+                    c.set_mode(CalcMode::Transfer, cx);
+                    c.col_menu = true;
+                    cx.notify();
+                });
+            },
+            settle_ms: 1500,
+        },
+    ]
+}

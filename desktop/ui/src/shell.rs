@@ -175,23 +175,38 @@ impl MainView {
                 Mode::Table,
                 "左の木で選んだ設備・年・月・日の下のロットを表にし、ロット単位の値を全件書き出す",
             ))
+            .child(tab(
+                "mode-calc",
+                "⇔",
+                "転写・ピッチ計算",
+                mode == Mode::Calc,
+                None,
+                Mode::Calc,
+                "LotDsp からロットの工程を取り込み、転写距離とロールのピッチを計算する",
+            ))
             .child(div().flex_1())
-            .child(
-                crate::widgets::btn("layBtn", "▥ 画面の配置 ▾")
-                    .text_color(rgb(pal::ACC))
-                    .tooltip(tip("欄の数・よく使う形を選ぶ（ブロックは見出しの ⠿ をつかんで移す）"))
-                    .on_click(move |_, _, cx| {
-                        lm.update(cx, |d, cx| {
-                            d.open = !d.open;
-                            cx.notify();
-                        })
-                    }),
-            )
+            .when(mode != Mode::Calc, |d| {
+                d.child(
+                    crate::widgets::btn("layBtn", "▥ 画面の配置 ▾")
+                        .text_color(rgb(pal::ACC))
+                        .tooltip(tip("欄の数・よく使う形を選ぶ（ブロックは見出しの ⠿ をつかんで移す）"))
+                        .on_click(move |_, _, cx| {
+                            lm.update(cx, |d, cx| {
+                                d.open = !d.open;
+                                cx.notify();
+                            })
+                        }),
+                )
+            })
     }
 
     // ------------------------------------------------------------ 欄（ブロックを上から並べる）
     /// 欄に出すブロック。ロット表のときは画像の見方のブロック（画像情報・MAP・ロット情報）を出さない（版 4.14 の layout-view.js の render）。
     fn live_ids(&self, col: &str, cx: &App) -> Vec<String> {
+        // 転写・ピッチ計算は、窓いっぱいに自分の欄（検索・条件・結果）と表を並べる
+        if model(cx).read(cx).mode == Mode::Calc {
+            return vec![];
+        }
         let table = model(cx).read(cx).mode == Mode::Table;
         let ids = self.layout.read(cx).layout.place.get(col).cloned().unwrap_or_default();
         ids.into_iter().filter(|id| !(table && matches!(id.as_str(), "img" | "map" | "lot"))).collect()
@@ -374,6 +389,9 @@ impl MainView {
         if mode == Mode::Table {
             return div().flex().flex_col().flex_1().min_w_0().min_h_0().child(v.lot_table.clone());
         }
+        if mode == Mode::Calc {
+            return div().flex().flex_col().flex_1().min_w_0().min_h_0().child(v.calc.clone());
+        }
         let body: AnyElement = match view {
             View::Grid => v.grid.clone().into_any_element(),
             View::Map => v.big_map.clone().into_any_element(),
@@ -423,9 +441,11 @@ impl MainView {
             .text_size(u(fs::SM))
             .child(div().text_color(if m.status_err { rgb(pal::NG) } else { rgb(pal::TXT) }).child(m.status.clone()))
             .child(div().flex_1())
-            .child(div().text_color(rgb(pal::SUB)).whitespace_nowrap().overflow_hidden().child(
-                "クリック 選択 / ダブルクリック・Enter 拡大・比較 / ← → 送り（ピッチ：↑↓ 候補切替）/ Esc 閉じる / 表示する項目は右上の「データ項目」から",
-            ))
+            .child(div().text_color(rgb(pal::SUB)).whitespace_nowrap().overflow_hidden().child(if m.mode == Mode::Calc {
+                "表の黄色の欄は押すと直せます（Enter で下の行へ）/ 直すと少し待って計算し直します / 列は「列表示」・書き出しは「CSV 出力」"
+            } else {
+                "クリック 選択 / ダブルクリック・Enter 拡大・比較 / ← → 送り（ピッチ：↑↓ 候補切替）/ Esc 閉じる / 表示する項目は右上の「データ項目」から"
+            }))
     }
 }
 
