@@ -677,6 +677,16 @@ impl PitchView {
             let item = || div().flex().items_baseline().gap(u(3.)).whitespace_nowrap();
             let skipped = c.gaps.iter().any(|g| *g > 1);
             let me3 = me.clone();
+            let pitch_m = c.pitch;
+            // 転写・ピッチ計算へ（このピッチを発見ピッチ〈mm〉に入れ、どの工程のどのロールかを計算する）
+            let to_calc = crate::widgets::btn_mini(SharedString::from(format!("ptCalc-{ci}")), "ロールを探す ▸ ピッチ計算")
+                .tooltip(tip("このピッチを発見ピッチ（mm）として「転写・ピッチ計算」に入れ、工程ごとの候補ロールを出します"))
+                .on_click(move |_, w, cx| {
+                    cx.stop_propagation();
+                    let calc = views(cx).calc;
+                    calc.update(cx, |c, cx| c.set_found_pitch(pitch_m * 1000.0, w, cx));
+                    model(cx).update(cx, |m, cx| m.set_mode(crate::model::Mode::Calc, cx));
+                });
             let head = div()
                 .flex()
                 .flex_wrap()
@@ -707,7 +717,8 @@ impl PitchView {
                         .id(SharedString::from(format!("dia-{ci}")))
                         .tooltip(tip("ピッチ ÷ π（ロール外周がピッチの場合の直径）"))
                         .child(format!("推定ロール径 φ{:.1} mm", c.dia)),
-                );
+                )
+                .child(to_calc);
             out.push(
                 div()
                     .id(SharedString::from(format!("ptg-{ci}")))
