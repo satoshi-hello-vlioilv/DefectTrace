@@ -686,6 +686,11 @@ impl PairsView {
         let fit = Fit::of(self.list_w.get());
         let bname = if self.front { parts::side_name(&d.front, cx) } else { parts::side_name(&d.back, cx) };
         let show = self.pshow.min(self.plist.len());
+        // 計算に使った組（開いているロットを計算していて、汚れ位置 A・B がこの組の基準・候補の位置と同じ）に札を付ける
+        let (used, likely) = {
+            let c = views(cx).calc.read(cx);
+            (c.used_soil(cx), c.likely_text())
+        };
         let mut rows: Vec<AnyElement> = Vec::with_capacity(show + 1);
         for (gi, g) in self.plist[..show].iter().enumerate() {
             let base = &d.defects[&g.base];
@@ -739,7 +744,10 @@ impl PairsView {
                             .child("m"),
                     )
                     .child(div().text_color(rgb(pal::SUB)).child(format!("{} → {}", fmt2(Some(base.y)), fmt2(Some(e.y)))))
-                    .child(calc_btn(SharedString::from(format!("pcCalc-{gi}-{ci}")), base.y, e.y).mt(u(3.)));
+                    .child(match used.filter(|&u| crate::views::calc::same_pair(u, base.y, e.y)) {
+                        Some(_) => used_tag(SharedString::from(format!("pcUsed-{gi}-{ci}")), likely.clone()).mt(u(3.)).into_any_element(),
+                        None => calc_btn(SharedString::from(format!("pcCalc-{gi}-{ci}")), base.y, e.y).mt(u(3.)).into_any_element(),
+                    });
                 let dl2 = dl(140.)
                     .child(
                         div()
@@ -1189,6 +1197,32 @@ pub fn scenes() -> Vec<Scene> {
             },
             settle_ms: 1800,
         },
+        // 開いているロットで組から転写計算した後、転写候補の一覧に戻った（計算に使った組に「✓ 計算に使った組・起点 No.n ▸」の札）。
+        // 撮影では LotDsp に繋がないので、見本の画面を取り込んでロットNo を開いているロットの番号に替える
+        Scene {
+            name: "pairs-calc-used",
+            run: |w, cx| {
+                model(cx).update(cx, |m, cx| m.set_view(View::Pairs, cx));
+                views(cx).pairs.update(cx, |p, cx| {
+                    p.img_only = false;
+                    p.rebuild(cx);
+                });
+                let ab = first_pair_ab(cx).unwrap_or((100.0, 112.9));
+                crate::views::calc::import_fixture(w, cx);
+                let h = w.window_handle();
+                cx.spawn(async move |cx| {
+                    cx.background_executor().timer(std::time::Duration::from_millis(700)).await;
+                    let _ = h.update(cx, |_, w, cx| {
+                        let open = crate::views::calc::open_lot_no(cx).unwrap_or_else(|| "L2610-0042".into());
+                        crate::views::calc::shoot_rename_lot(&open, cx);
+                        fill_calc(ab.0, ab.1, false, w, cx);
+                        model(cx).update(cx, |m, cx| m.set_mode(crate::model::Mode::Images, cx));
+                    });
+                })
+                .detach();
+            },
+            settle_ms: 2000,
+        },
         Scene { name: "view-pairs", run: |_, cx| model(cx).update(cx, |m, cx| m.set_view(View::Pairs, cx)), settle_ms: 800 },
         // 画像ありのみを外して候補を出し、最初の組を選ぶ
         Scene {
@@ -1237,6 +1271,24 @@ fn calc_btn(id: SharedString, a: f64, b: f64) -> gpui::Stateful<Div> {
         })
 }
 
+/// 「計算に使った組」の札（2 行: 札と、最有力の起点。押すと計算の画面へ）。一覧の欄の幅に入るように 2 行にする。
+fn used_tag(id: SharedString, likely: Option<String>) -> gpui::Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .flex_col()
+        .items_end()
+        .gap(u(2.))
+        .cursor_pointer()
+        .tooltip(tip("この組の位置（汚れ位置 A・B）で転写計算しています。押すと計算の画面へ"))
+        .on_click(|_, _, cx| {
+            cx.stop_propagation();
+            model(cx).update(cx, |m, cx| m.set_mode(crate::model::Mode::Calc, cx));
+        })
+        .child(crate::widgets::flag("✓ 計算に使った組", crate::widgets::Tone::Info))
+        .children(likely.map(|l| div().text_size(u(fs::SM)).text_color(rgb(pal::ACC)).child(format!("起点 {l} ▸"))))
+}
+
 /// 組の位置（m）を汚れ位置 A・B に入れて計算の画面へ。計算しているロットが開いているロットでなければ（まだ引いていなければ）、
 /// 開いているロットのロットNo で引く。
 pub fn to_calc(a: f64, b: f64, w: &mut Window, cx: &mut App) {
@@ -1248,7 +1300,7 @@ fn fill_calc(a: f64, b: f64, search: bool, w: &mut Window, cx: &mut App) {
     let r = |v: f64| (v * 1000.0).round() / 1000.0;
     let calc = views(cx).calc;
     calc.update(cx, |c, cx| {
-        c.set_soil(Some(r(a)), Some(r(b)), w, cx);
+        c.set_soil_from(Some(r(a)), Some(r(b)), Some(format!("転写候補の組 {a:.2} → {b:.2} m")), w, cx);
         // 計算しているロットが、組のロット（開いているロット）と違えば引き直す（別のロットに位置を入れない）
         let open = crate::views::calc::open_lot_no(cx);
         if search && !c.busy() && open.is_some() && c.lot_label().map(|x| x.0) != open {

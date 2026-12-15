@@ -219,10 +219,12 @@ impl CalcView {
                     })
             })
         });
+        // 汚れ位置 A/B の出どころ（転写候補の組から入れた等）。出すときは行の間を詰め、1280 の高さでも ④ 結果を押し出さない
+        let src = (self.mode != CalcMode::Pitch).then(|| self.soil_source(cx)).flatten();
         let mut body = div()
             .flex()
             .flex_col()
-            .gap(u(6.))
+            .gap(u(if src.is_some() { 4. } else { 6. }))
             .p(u(10.))
             .child(cond_row("発見設備", self.found_field(window, cx), ""))
             .children(shortcut.map(|s| div().pl(u(84.)).child(s)))
@@ -235,6 +237,19 @@ impl CalcView {
                 num_field(&self.soil_b),
                 "m",
             ));
+            // 入れた出どころ（A・B の下に小さく 1 行。手で直すと消える）
+            body = body.children(src.map(|s| {
+                div()
+                    .id("calcSoilSrc")
+                    .mt(u(-2.))
+                    .text_size(u(fs::XS))
+                    .text_color(rgb(pal::SUB))
+                    .whitespace_nowrap()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .tooltip(tip("汚れ位置 A・B を入れた所。欄を手で直すと消えます"))
+                    .child(format!("← {s}"))
+            }));
         }
         body = body.child(cond_row("誤差", num_field(&self.tol), "%"));
         // ③ 解析条件は畳まない（汚れ位置 A/B を直すのに段を開く手を増やさない）
@@ -259,9 +274,11 @@ impl CalcView {
     pub(super) fn result_body(&mut self, _cx: &mut Context<Self>) -> Div {
         let body = self.result_inner();
         match self.stale_lot() {
-            Some(no) => {
-                div().flex().flex_col().child(div().px(u(10.)).pt(u(8.)).child(super::stale_note(&no, false))).child(body.opacity(0.4))
-            }
+            Some(no) => div()
+                .flex()
+                .flex_col()
+                .child(div().px(u(10.)).pt(u(8.)).child(super::stale_note(&no, false)))
+                .child(body.opacity(super::STALE_OPACITY)),
             None => body,
         }
     }

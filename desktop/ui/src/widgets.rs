@@ -522,7 +522,8 @@ pub enum Step {
     Later,
 }
 
-/// 段の番号の札（①②③…。済んだ段は ✓ に替える。形と字で分け、色だけに頼らない）。
+/// 段の番号の札（①②③…）。済んだ段も番号は残し、右上に小さな ✓ の札を添える（順序を見せたまま、済んだことを形と字で示す。
+/// 色だけに頼らない）。
 pub fn step_no(n: u8, st: Step) -> Div {
     let (bg, ink, line) = match st {
         Step::Done => (pal::OK_SOFT, pal::OK_INK, pal::OK),
@@ -530,6 +531,7 @@ pub fn step_no(n: u8, st: Step) -> Div {
         Step::Later => (pal::PANE, pal::SUB, pal::LINE),
     };
     div()
+        .relative()
         .flex()
         .flex_none()
         .items_center()
@@ -542,5 +544,25 @@ pub fn step_no(n: u8, st: Step) -> Div {
         .text_color(rgb(ink))
         .text_size(u(fs::SM))
         .font_weight(FontWeight::BOLD)
-        .child(if st == Step::Done { "✓".to_string() } else { n.to_string() })
+        .child(n.to_string())
+        .when(st == Step::Done, |d| {
+            d.child(
+                div()
+                    .absolute()
+                    .top(u(-6.))
+                    .right(u(-4.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(u(13.))
+                    .rounded(u(7.))
+                    .bg(rgb(pal::OK))
+                    .border_1()
+                    .border_color(rgb(pal::PANE))
+                    .text_color(rgb(pal::PANE))
+                    .text_size(u(fs::CARD))
+                    .line_height(u(11.))
+                    .child("✓"),
+            )
+        })
 }

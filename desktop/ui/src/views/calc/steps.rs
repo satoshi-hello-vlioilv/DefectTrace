@@ -1,6 +1,6 @@
 //! 左の欄の段（① ロットを引く → ② 何のロットか → ③ 解析条件 → ④ 結果）。番号の札で使う順を示し、済んだ段は番号を ✓ に替える。
 //! - ① と ② は、済むと要約（2 行まで。切らない）に畳む（押せば開く）。① の要約の下には、開いているロットを常に出す
-//!   （計算しているロットと別なら「開いているロットで計算する」のボタン）。
+//!   （計算しているロットと別のときだけ「開いているロットで計算する」のボタン。まだ何も引いていなければ番号だけ）。
 //! - ③ 解析条件は畳まない（汚れ位置 A/B を直すのに段を開く手を増やさない）。④ 結果はロットがあれば開いている。
 //! - いま手を動かす段だけ、枠を青にする（最初に見る所を 1 つに）。
 
@@ -9,6 +9,26 @@ use crate::theme::{fs, mono_font, pal, u};
 use crate::widgets::{btn, step_no, tip, Step};
 use gpui::prelude::*;
 use gpui::{div, rgb, AnyElement, App, Context, Div, FontWeight, SharedString};
+
+/// 開いているロットの行の出し方。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OpenLotLine {
+    /// 計算しているロットと同じ（「と同じ ✓」）
+    Same,
+    /// まだ何も計算していない（番号だけ。ボタンは出さない）
+    Plain,
+    /// 計算しているロットが別（琥珀の「開いているロット … で計算する」）
+    Button,
+}
+
+/// 計算しているロット cur と開いているロット open から、行の出し方を決める（ボタンは別のロットのときだけ）。
+pub fn show_open_lot_button(cur: Option<&str>, open: &str) -> OpenLotLine {
+    match cur {
+        None => OpenLotLine::Plain,
+        Some(c) if c == open => OpenLotLine::Same,
+        Some(_) => OpenLotLine::Button,
+    }
+}
 
 pub const TITLES: [&str; 4] = ["ロットを引く", "何のロットか", "解析条件", "結果"];
 
@@ -118,8 +138,11 @@ impl CalcView {
             // 引いている間は番号だけ（引いているロットは下の札に出ている）
             return Some(text(String::new()));
         }
-        if cur.as_deref() == Some(open.as_str()) {
-            return Some(text("と同じ ✓".into()));
+        match show_open_lot_button(cur.as_deref(), &open) {
+            OpenLotLine::Same => return Some(text("と同じ ✓".into())),
+            // まだ何も引いていない: 番号だけ（「検索」と同じ働きのボタンを並べない。琥珀は「別のロット」のときだけ）
+            OpenLotLine::Plain => return Some(text(String::new())),
+            OpenLotLine::Button => {}
         }
         let me = cx.entity();
         Some(
@@ -131,11 +154,9 @@ impl CalcView {
                 .bg(rgb(pal::AMBER_SOFT))
                 .border_color(rgb(pal::AMBER))
                 .text_color(rgb(pal::AMBER_INK))
-                .tooltip(tip(if cur.is_some() {
-                    "いま計算しているロットは、開いているロットと別です。DefectTrace で開いているロットの「ロットNo」（条件の XML）で LotDsp から引き直し、計算します"
-                } else {
-                    "DefectTrace で開いているロットの「ロットNo」（条件の XML）で LotDsp から引き、計算します"
-                }))
+                .tooltip(tip(
+                    "いま計算しているロットは、開いているロットと別です。DefectTrace で開いているロットの「ロットNo」（条件の XML）で LotDsp から引き直し、計算します",
+                ))
                 .on_click(move |_, w, cx| me.update(cx, |c, cx| c.search_open_lot(w, cx)))
                 .into_any_element(),
         )
@@ -225,5 +246,71 @@ impl CalcView {
             .child(head)
             .children(extra.map(|e| div().px(u(10.)).pb(u(8.)).child(e)))
             .when(open && fold.is_some(), |d| d.child(div().border_t_1().border_color(rgb(pal::LINE2))))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn open_lot_button_only_for_other_lot() {
+        // 何も引いていない（calc-empty・calc-login）: ボタンを出さない
+        assert_eq!(show_open_lot_button(None, "L2610-0042"), OpenLotLine::Plain);
+        // 同じロット
+        assert_eq!(show_open_lot_button(Some("L2610-0042"), "L2610-0042"), OpenLotLine::Same);
+        // 別のロット
+        assert_eq!(show_open_lot_button(Some("L7150C0"), "L2610-0042"), OpenLotLine::Button);
+    }
+
+    /// 色 c を白地に濃さ a で重ねたときの、白地とのコントラスト比。
+    fn contrast_on_white(c: u32, a: f32) -> f32 {
+        let ch = |sh: u32| {
+            let v = ((c >> sh) & 0xff) as f32 / 255.0;
+            let v = a * v + (1.0 - a);
+            if v <= 0.03928 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        let l = 0.2126 * ch(16) + 0.7152 * ch(8) + 0.0722 * ch(0);
+        1.05 / (l + 0.05)
+    }
+
+    #[test]
+    fn stale_text_is_readable() {
+        // 引いている間の薄い表・結果でも、本文の字は白地にコントラスト 4.5 以上
+        let c = contrast_on_white(crate::theme::pal::TXT, super::super::STALE_OPACITY);
+        assert!(c >= 4.5, "コントラスト {c}");
+        // 前（0.4）は淡すぎた
+        assert!(contrast_on_white(crate::theme::pal::TXT, 0.4) < 4.5);
+    }
+
+    #[test]
+    fn used_pair_only_for_open_lot() {
+        use super::super::{same_pair, used_soil_of};
+        let ab = Some((500.0, 502.495));
+        // 開いているロットと計算しているロットが同じ: 付ける
+        assert_eq!(used_soil_of(Some("L2610-0042"), Some("L2610-0042"), false, ab), ab);
+        // 別のロットを計算している（値が同じでも付けない）
+        assert_eq!(used_soil_of(Some("L2610-0042"), Some("L7150C0"), false, ab), None);
+        // 引いている間・開いているロットが分からない・計算していない
+        assert_eq!(used_soil_of(Some("L2610-0042"), Some("L2610-0042"), true, ab), None);
+        assert_eq!(used_soil_of(None, Some("L2610-0042"), false, ab), None);
+        assert_eq!(used_soil_of(Some("L2610-0042"), Some("L2610-0042"), false, None), None);
+        // 組の位置は 1 mm に丸めて比べる
+        assert!(same_pair((500.0, 502.495), 500.0001, 502.4952));
+        assert!(!same_pair((500.0, 502.495), 500.0, 502.6));
+    }
+
+    #[test]
+    fn soil_source_hides_after_manual_edit() {
+        use super::super::soil_source_shown;
+        assert!(soil_source_shown("500", "502.495", "500", "502.495"));
+        assert!(soil_source_shown("500", "502.495", " 500 ", "502.495"));
+        // 手で直したら消す（A・B のどちらでも）
+        assert!(!soil_source_shown("500", "502.495", "501", "502.495"));
+        assert!(!soil_source_shown("500", "502.495", "500", ""));
     }
 }

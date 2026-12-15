@@ -81,6 +81,9 @@ pub struct CalcView {
     soil_a: Entity<InputState>,
     soil_b: Entity<InputState>,
     tol: Entity<InputState>,
+    /// 汚れ位置 A・B をどこから入れたか（出どころの字・入れた A の字・入れた B の字）。欄の字が入れたときのままの間だけ、
+    /// A/B の欄の下に出す（手で直したら出さない）
+    soil_src: Option<(String, String, String)>,
     /// /api/calc/masters の答え
     masters: Option<Value>,
     // ---- 答え
@@ -186,6 +189,7 @@ impl CalcView {
             pitch,
             soil_a,
             soil_b,
+            soil_src: None,
             tol,
             masters: None,
             result: None,
@@ -248,13 +252,25 @@ impl CalcView {
         Some((no, via))
     }
 
-    /// 汚れ位置 A・B（m）を入れて計算し直す（転写の見方へ）。
+    /// 汚れ位置 A・B（m）を入れて計算し直す（転写の見方へ）。出どころは消す（`set_soil_from` で付ける）。
     pub fn set_soil(&mut self, a: Option<f64>, b: Option<f64>, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_soil_from(a, b, None, window, cx);
+    }
+
+    /// 汚れ位置 A・B（m）を、出どころ src（例「転写候補の組 500.00 → 502.50 m」）を付けて入れ、計算し直す（転写の見方へ）。
+    pub fn set_soil_from(&mut self, a: Option<f64>, b: Option<f64>, src: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         let t = |v: Option<f64>| v.map(data::num_text).unwrap_or_default();
+        self.soil_src = src.map(|s| (s, t(a), t(b)));
         self.soil_a.update(cx, |s, cx| s.set_value(t(a), window, cx));
         self.soil_b.update(cx, |s, cx| s.set_value(t(b), window, cx));
         self.set_mode(CalcMode::Transfer, cx);
         self.schedule_recalc(cx);
+    }
+
+    /// 汚れ位置 A・B の出どころ（欄の字が入れたときのままなら。手で直したら None）。
+    pub fn soil_source(&self, cx: &App) -> Option<String> {
+        let (src, ta, tb) = self.soil_src.as_ref()?;
+        soil_source_shown(ta, tb, &self.soil_a.read(cx).value(), &self.soil_b.read(cx).value()).then(|| src.clone())
     }
 
     /// 発見ピッチ（mm）を入れて計算し直す（ピッチの見方へ。ピッチ候補〈views/pitch.rs〉から）。
@@ -765,6 +781,41 @@ impl CalcView {
     }
 }
 
+impl CalcView {
+    /// 計算に使った汚れ位置 A・B（m）。転写候補の一覧で「計算に使った組」を見分ける。開いているロットと計算しているロットが
+    /// 同じで、引いている間でなく、A・B の両方で答えが出ているときだけ（別のロットの計算を、開いているロットの組に結び付けない）。
+    pub fn used_soil(&self, cx: &App) -> Option<(f64, f64)> {
+        let ab = self
+            .result
+            .as_ref()
+            .filter(|r| r["soil_positions_ready"] == true)
+            .and_then(|_| Some((self.input_num(&self.soil_a, cx)?, self.input_num(&self.soil_b, cx)?)));
+        used_soil_of(open_lot_no(cx).as_deref(), self.lot_label().map(|l| l.0).as_deref(), self.busy(), ab)
+    }
+
+    /// 最有力の起点の字（「No.4 L-1」）。
+    pub fn likely_text(&self) -> Option<String> {
+        let o = panels::likely_origin(self.result.as_ref()?)?;
+        Some(format!("No.{} {}", data::text(o.get("no")), data::text(o.get("equipment"))))
+    }
+}
+
+/// `used_soil` の決まり（開いているロット open・計算しているロット cur・引いている間か busy・計算に使った A/B）。
+pub fn used_soil_of(open: Option<&str>, cur: Option<&str>, busy: bool, ab: Option<(f64, f64)>) -> Option<(f64, f64)> {
+    (!busy && open.is_some() && open == cur).then_some(ab).flatten()
+}
+
+/// 出どころを出すか（入れたときの A・B の字 set_a・set_b と、いまの欄の字 cur_a・cur_b が同じ間だけ。手で直したら出さない）。
+pub fn soil_source_shown(set_a: &str, set_b: &str, cur_a: &str, cur_b: &str) -> bool {
+    set_a == cur_a.trim() && set_b == cur_b.trim()
+}
+
+/// 組の位置（基準 a・候補 b。m）が、計算に使った A・B と同じか（計算は 1 mm に丸めて入れるので、丸めて比べる）。
+pub fn same_pair(used: (f64, f64), a: f64, b: f64) -> bool {
+    let r3 = |v: f64| (v * 1000.0).round() / 1000.0;
+    (used.0 - r3(a)).abs() < 5e-4 && (used.1 - r3(b)).abs() < 5e-4
+}
+
 /// 開いているロットの設備名（検査の設備。発見設備の候補）。
 pub fn open_lot_equipment(cx: &App) -> Option<String> {
     model(cx).read(cx).lot.as_ref().map(|l| l.eq.clone()).filter(|s| !s.is_empty())
@@ -821,7 +872,7 @@ impl Render for CalcView {
                             div()
                                 .flex()
                                 .flex_col()
-                                .when(stale.is_some(), |d| d.opacity(0.4))
+                                .when(stale.is_some(), |d| d.opacity(STALE_OPACITY))
                                 .child(self.table_el(window, cx))
                                 .child(self.origins_el(cx)),
                         ),
@@ -851,6 +902,10 @@ impl Render for CalcPart {
         div().size_full().min_h_0().child(self.calc.update(cx, |c, cx| c.part(p, window, cx)))
     }
 }
+
+/// 引いている間、前のロットの表・起点・結果を描く濃さ。札（`stale_note`）で「前のロットの値」と言うので、値そのものは本文として
+/// 読める濃さに留める（本文の字〈pal::TXT〉を白地に重ねてコントラスト 4.5 以上。tests の `stale_text_is_readable`）。
+pub(crate) const STALE_OPACITY: f32 = 0.7;
 
 /// 引いている間の札: 表・結果の値は前のロット no の物で、引き終えると替わる（薄くした値の上に字で出す。色だけで区別しない）。
 /// wide: 表の上の帯（横いっぱい）。
@@ -898,6 +953,16 @@ pub(crate) fn shoot_busy(lot: &str, secs: u64, window: &mut Window, cx: &mut App
             route: "direct".into(),
             cancelling: false,
         };
+        cx.notify();
+    });
+}
+
+/// 撮影の場面: 取り込んだロットのロットNo を no に替える（計算しているロットを開いているロットと同じにする）。
+pub(crate) fn shoot_rename_lot(no: &str, cx: &mut App) {
+    crate::views::views(cx).calc.update(cx, |c, cx| {
+        if let Some(l) = c.lot.as_mut() {
+            l.insert("lot_no".into(), serde_json::json!(no));
+        }
         cx.notify();
     });
 }
