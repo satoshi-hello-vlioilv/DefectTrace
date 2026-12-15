@@ -149,7 +149,11 @@ fn the_paper_is_laid_out_without_overflow_or_overlap() {
     let ks = keys(&app, &lot);
     assert!(ks.len() >= 10, "{ks:?}");
     let pick: Vec<&String> = ks.iter().take(10).collect();
-    let lotname = Path::new(&lot).file_name().unwrap().to_string_lossy().into_owned();
+    // 紙のロットは、フォルダの名前でなくロットNo（条件の XML。画面のロット情報の「ロットNo」と同じ）
+    let info: Value = serde_json::from_slice(&app.handle("GET", "/api/info", &format!("lot={}", enc(&lot)), &[]).unwrap().body).unwrap();
+    let lotno = report::lot_no(&info).expect("試験のロットにロットNo がある");
+    let folder = Path::new(&lot).file_name().unwrap().to_string_lossy().into_owned();
+    assert_ne!(lotno, folder);
     // 用紙・向き・1 枚の数・情報の行のあり／なしの組を全部
     for (paper, landscape, per, info) in [
         ("A4", false, 1, true),
@@ -179,7 +183,9 @@ fn the_paper_is_laid_out_without_overflow_or_overlap() {
         for pi in 0..doc.pages.len() {
             let t = page_texts(&doc, pi);
             assert!(t.contains(&"外観検査 欠陥画像の記録"), "{what}: 題 {t:?}");
-            assert!(t.iter().any(|s| s.contains(&lotname)), "{what}: ロット");
+            assert!(t.contains(&format!("ロット {lotno}").as_str()), "{what}: 右上のロット（ロットNo） {t:?}");
+            assert!(t.iter().any(|s| s.ends_with(&format!("ロット {lotno}"))), "{what}: 下の帯のロット（ロットNo）");
+            assert!(!t.iter().any(|s| s.contains(&folder)), "{what}: フォルダの名前は出さない");
             for label in ["設備", "作業日時", "ロットNo", "材質", "検査長(m)", "欠陥数", "検査開始日時"] {
                 assert!(t.contains(&label), "{what}: 基本情報の {label} {t:?}");
             }

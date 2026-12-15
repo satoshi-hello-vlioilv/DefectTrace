@@ -193,12 +193,12 @@ impl ReportWindow {
             self.pics.clear();
         }
         self.lot = lot.to_string();
-        self.lot_name = model(cx)
-            .read(cx)
-            .lot
-            .as_ref()
-            .filter(|l| l.path == lot)
-            .map(|l| l.name.clone())
+        // 見出し・PDF の名前のロットは、紙と同じロットNo（無ければフォルダの名前）
+        let opened = model(cx).read(cx).lot.as_ref().is_some_and(|l| l.path == lot);
+        self.lot_name = opened
+            .then(|| crate::views::calc::open_lot_no(cx))
+            .flatten()
+            .or_else(|| model(cx).read(cx).lot.as_ref().filter(|l| l.path == lot).map(|l| l.name.clone()))
             .unwrap_or_else(|| lot.rsplit(['/', '\\']).find(|s| !s.is_empty()).unwrap_or(lot).to_string());
         self.from = from;
         self.first = images.clone();

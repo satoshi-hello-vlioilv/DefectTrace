@@ -557,26 +557,9 @@ pub fn csv_bytes(rows: &[Vec<String>]) -> Vec<u8> {
     format!("\u{feff}{body}").into_bytes()
 }
 
-/// 開いているロットの情報（/api/info）からロット番号を取る: 条件の XML（cond/COND*.xml）の roll_info の最初のコメント
-/// （既定の表示項目「ロットNo」と同じ所）。無ければ表示項目の「ロットNo」。
+/// 開いているロットの情報（/api/info）からロット番号を取る（紙の見出しと同じ物。dt_core::report::lot_no）。
 pub fn lot_no_of_info(info: &Value) -> Option<String> {
-    let from_xml = info.get("xml").and_then(Value::as_array).and_then(|xs| {
-        xs.iter().filter(|x| text(x.get("name")).to_lowercase().starts_with("cond/cond")).find_map(|x| {
-            x.get("items")?.as_array()?.iter().find_map(|it| {
-                let k = text(it.get(0));
-                (k.ends_with("roll_info/comments/comment[0]@value") || k.ends_with("roll_info/comments/comment@value"))
-                    .then(|| text(it.get(1)).trim().to_string())
-                    .filter(|v| !v.is_empty())
-            })
-        })
-    });
-    from_xml.or_else(|| {
-        info.get("pinned")?.as_array()?.iter().find_map(|p| {
-            (text(p.get("label")).replace(['.', '．', ' '], "") == "ロットNo")
-                .then(|| text(p.get("value")).trim().to_string())
-                .filter(|v| !v.is_empty())
-        })
-    })
+    dt_core::report::lot_no(info)
 }
 
 /// 取り込みの知らせの要点: (工程の数, 注意の数〈取り込まなかった行・注意〉, 未実績の数, 読み替えの数)。
