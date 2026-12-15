@@ -36,6 +36,8 @@ pub fn defaults() -> Value {
         "memory_mb": 160,
         // BMP の行を、ファイルに並んだ順（上から）として描く（検査計と元のアプリの向き。false で BMP の決まりどおり: thumb::rows_as_stored）
         "bmp_rows_as_stored": true,
+        // ロット検索（LotDsp からロットの工程を取り込む。src/lotdsp）
+        "lotdsp": crate::lotdsp::default_settings(),
     })
 }
 

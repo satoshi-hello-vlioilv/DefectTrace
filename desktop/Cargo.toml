@@ -30,6 +30,10 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 # 設備名を比べる（全角半角をそろえる NFKC。LotScope と同じ比べ方: src/masters.rs）
 unicode-normalization = "0.1"
 
+# ロット検索: 直に読むブラウザを、アプリが終わると一緒に終わる仕事（job object）に入れる（src/lotdsp/edge.rs）
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_Security"] }
+
 [dev-dependencies]
 # 試験で本物の MSZIP の CAB（塊をまたいで前の塊を辞書に使う）を作る
 cab = "0.6"
