@@ -3,7 +3,7 @@
 
 use super::{data, CalcView, Search};
 use crate::theme::{fs, mono_font, pal, u};
-use crate::widgets::{btn, btn_link, btn_primary, flag, tip, Tone};
+use crate::widgets::{btn, btn_primary, flag, tip, Tone};
 use gpui::prelude::*;
 use gpui::{div, rgb, AnyElement, Context, Div, FontWeight, SharedString, Window};
 
@@ -143,7 +143,7 @@ impl CalcView {
     pub fn search_el(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let me = cx.entity();
         let busy = self.busy();
-        let (m1, m2, m3, m4) = (me.clone(), me.clone(), me.clone(), me.clone());
+        let (m1, m3, m4) = (me.clone(), me.clone(), me.clone());
         let input = div().flex_1().min_w_0().child(gpui_component::input::Input::new(&self.query));
         let go = if busy {
             btn("calcSearch", "検索中…").text_color(rgb(pal::SUB)).cursor_default()
@@ -151,36 +151,6 @@ impl CalcView {
             btn_primary("calcSearch", "検索")
                 .tooltip(tip("LotDsp（ロット問い合わせ）の進度情報を読み、工程を取り込みます（Enter でも検索）"))
                 .on_click(move |_, _, cx| m1.update(cx, |c, cx| c.search(false, cx)))
-        };
-        // 計算しているロットが開いているロットと別なら、欄のすぐ下に「開いているロットで計算する」（「⚠ 別のロット」の札は見出しとロット名の横）。
-        // まだ何も取り込んでいなければ、開いているロットで引く小さな字のリンク
-        let other = (!busy).then(|| self.other_lot(cx)).flatten();
-        let open_no = super::open_lot_no(cx).filter(|n| *n != self.query_text(cx) || self.lot.is_none());
-        let from_open = if let Some(no) = other {
-            // 縦を取らない 1 行のボタン（札〈⚠ 別のロット〉と同じ琥珀。1280 幅の左の欄でも 1 段に入る字の大きさ・余白）
-            Some(
-                btn("calcFromOpen", format!("⟳ 開いているロット {no} で計算する"))
-                    .justify_center()
-                    .px(u(6.))
-                    .text_size(u(fs::SM))
-                    .whitespace_nowrap()
-                    .bg(rgb(pal::AMBER_SOFT))
-                    .border_color(rgb(pal::AMBER))
-                    .text_color(rgb(pal::AMBER_INK))
-                    .tooltip(tip(
-                        "いま計算しているロットは、開いているロットと別です。DefectTrace で開いているロットの「ロットNo」（条件の XML）で LotDsp から引き直し、計算します",
-                    ))
-                    .on_click(move |_, w, cx| m2.update(cx, |c, cx| c.search_open_lot(w, cx)))
-                    .into_any_element(),
-            )
-        } else {
-            open_no.filter(|_| !busy).map(|no| {
-                btn_link("calcFromOpen", format!("開いているロット {no} で検索"))
-                    .text_size(u(fs::SM))
-                    .tooltip(tip("DefectTrace で開いているロットの「ロットNo」（条件の XML）を入れて引きます"))
-                    .on_click(move |_, w, cx| m2.update(cx, |c, cx| c.search_open_lot(w, cx)))
-                    .into_any_element()
-            })
         };
         let tools = div()
             .flex()
@@ -202,14 +172,8 @@ impl CalcView {
                     .tooltip(tip("このロットの進度情報を、既定のブラウザで LotDsp に開きます"))
                     .on_click(move |_, _, cx| m4.update(cx, |c, cx| c.open_lotdsp(cx))),
             );
-        let mut body = div()
-            .flex()
-            .flex_col()
-            .gap(u(8.))
-            .p(u(10.))
-            .child(div().flex().items_center().gap(u(6.)).child(input).child(go))
-            .children(from_open)
-            .child(tools);
+        let mut body =
+            div().flex().flex_col().gap(u(8.)).p(u(10.)).child(div().flex().items_center().gap(u(6.)).child(input).child(go)).child(tools);
         if self.import_open {
             body = body.child(self.import_panel(cx));
         }
@@ -222,12 +186,17 @@ impl CalcView {
         if let (Some(rep), false, None) = (&self.report, busy, &self.lot) {
             body = body.child(self.report_panel(rep.clone(), false, cx));
         }
-        // 取り込めたら、同じ札の下に「何のロットか」（要約）を続ける（検索 → 何のロットか を 1 つのまとまりに）
-        // 引いている間は、前に計算したロットの要約を出さない（引いているロットと混同しない。下の条件〈汚れ位置 A/B〉を上に残す）
-        if let Some(sum) = self.basic_summary(cx).filter(|_| !busy) {
-            body = body.child(div().pt(u(8.)).border_t_1().border_color(rgb(pal::LINE2)).child(sum));
+        // ① ロットを引く: 済めば要約 1 行に畳む。見出しの下に開いているロット（別なら「開いているロットで計算する」）を常に出す
+        let open = self.step1_open();
+        let fold = self.lot_ready().then_some(open);
+        let sum = if open { vec![] } else { self.step1_summary() };
+        let line = self.open_lot_line(cx);
+        let card = self.step_card(1, None, sum, line, fold, cx);
+        if open {
+            card.child(body).into_any_element()
+        } else {
+            card.into_any_element()
         }
-        super::card("計算するロット", Some("ロット番号で LotDsp から引く".into()), false).child(body).into_any_element()
     }
 
     fn import_panel(&mut self, cx: &mut Context<Self>) -> Div {

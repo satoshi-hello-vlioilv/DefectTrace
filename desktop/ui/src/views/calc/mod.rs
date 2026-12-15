@@ -7,17 +7,20 @@
 //!   表の上の帯 `toolbar_el`・工程の表 `table_el`（table.rs）・起点の 2D `origins_el`（origins.rs）
 //! - 決まり（列の定義・行の読み・書式・CSV。試験つき）: data.rs
 //!
-//! 既定の置き場は、上の窓の切り替えの 3 つ目「転写・ピッチ計算」（shell の mode_bar。`Mode::Calc`）。左に 検索 → 基本情報（要約）→ 条件 → 結果、
+//! 既定の置き場は、上の窓の切り替えの 3 つ目「転写・ピッチ計算」（shell の mode_bar。`Mode::Calc`）。左に番号の段
+//! ① ロットを引く → ② 何のロットか → ③ 解析条件 → ④ 結果（steps.rs）、
 //! 右に 表の帯 → 表 → 起点（見る順）。
 
 pub mod data;
 mod origins;
 mod panels;
 mod search;
+mod steps;
 mod table;
 
 pub use data::CalcMode;
 pub use search::{guide, Act, Guide};
+pub use steps::TITLES as STEP_TITLES;
 
 use crate::api::{api, q, Res};
 use crate::model::{model, Mode, ModelEvent};
@@ -93,6 +96,8 @@ pub struct CalcView {
     editing: Option<(usize, &'static str)>,
     edit_err: Option<String>,
     menu: Option<(usize, &'static str)>,
+    // ---- 段（steps.rs）: 押して開いた段（① ② の要約を開く。ロットを取り込み直すと閉じる）
+    steps_open: [bool; 5],
     // ---- 送り（左の欄・右の中身・表の横）
     left_y: ScrollHandle,
     body_y: ScrollHandle,
@@ -193,6 +198,7 @@ impl CalcView {
             editing: None,
             edit_err: None,
             menu: None,
+            steps_open: [false; 5],
             left_y: ScrollHandle::new(),
             body_y: ScrollHandle::new(),
             tbl_x: ScrollHandle::new(),
@@ -320,6 +326,14 @@ impl CalcView {
         matches!(self.search, Search::Busy { .. })
     }
 
+    /// 引いている間、表と結果に残っている前のロットのロットNo（引き終えると替わる。何も取り込んでいなければ None）。
+    pub fn stale_lot(&self) -> Option<String> {
+        if !self.busy() {
+            return None;
+        }
+        self.lot_label().map(|l| l.0).or_else(|| self.lot.as_ref().map(|_| "（手入力）".into()))
+    }
+
     /// 検索欄のロット番号で LotDsp から引く。login_window: LotDsp の窓で読む（ログインが要るとき。利用者がその窓でログインする）。
     pub fn search(&mut self, login_window: bool, cx: &mut Context<Self>) {
         if self.busy() {
@@ -412,9 +426,12 @@ impl CalcView {
                     message: data::text(v.get("message")),
                     login_window: v["login_window"] == true,
                 };
+                // 引いている間に止めていた計算を、前のロットのまま今の条件でやり直す
+                self.schedule_recalc(cx);
             }
             Err(e) => {
                 self.search = Search::Failed { lot: lot.to_string(), kind: "network".into(), message: e, login_window: false };
+                self.schedule_recalc(cx);
             }
         }
         cx.notify();
@@ -435,6 +452,7 @@ impl CalcView {
         self.menu = None;
         self.report = Some((report, via, chrono::Local::now().format("%H:%M").to_string()));
         self.report_open = false;
+        self.steps_open = [false; 5];
         self.default_found(cx);
     }
 
@@ -563,6 +581,10 @@ impl CalcView {
 
     /// いまの入力で計算する（応答は頼んだ順の最新だけを使う）。
     pub fn recalc(&mut self, cx: &mut Context<Self>) {
+        // 引いている間は計算しない（表と結果は前のロットの値のまま「前のロット」と示す。引き終えると新しいロットで計算する）
+        if self.busy() {
+            return;
+        }
         let procs = data::active_processes(&self.rows);
         self.calc_seq += 1;
         let seq = self.calc_seq;
@@ -750,7 +772,7 @@ pub fn open_lot_equipment(cx: &App) -> Option<String> {
 
 impl Render for CalcView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // 左: 見る順に 検索 → 何のロットか（同じ札の下に基本情報の要約。詳しくは畳む）→ 条件 → 結果
+        // 左: 番号の段 ① ロットを引く → ② 何のロットか → ③ 解析条件 → ④ 結果（steps.rs。済んだ ① ② は要約に畳む。③ は畳まない）
         let (lg, lbar) = crate::widgets::vbar_auto(&self.left_y);
         let left = div()
             .relative()
@@ -773,11 +795,13 @@ impl Render for CalcView {
                     .overflow_y_scroll()
                     .track_scroll(&self.left_y)
                     .child(self.search_el(window, cx))
+                    .child(self.basic_el(cx))
                     .child(self.conditions_el(window, cx))
                     .child(self.summary_el(cx)),
             )
             .children(lbar);
         let (bg, bbar) = crate::widgets::vbar_auto(&self.body_y);
+        let stale = self.stale_lot();
         let right = div().flex().flex_col().flex_1().min_w_0().min_h_0().bg(rgb(pal::PANE)).child(self.toolbar_el(window, cx)).child(
             div()
                 .relative()
@@ -792,8 +816,15 @@ impl Render for CalcView {
                         .pr(bg)
                         .overflow_y_scroll()
                         .track_scroll(&self.body_y)
-                        .child(self.table_el(window, cx))
-                        .child(self.origins_el(cx)),
+                        .children(stale.clone().map(|no| stale_note(&no, true)))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .when(stale.is_some(), |d| d.opacity(0.4))
+                                .child(self.table_el(window, cx))
+                                .child(self.origins_el(cx)),
+                        ),
                 )
                 .children(bbar),
         );
@@ -821,21 +852,37 @@ impl Render for CalcPart {
     }
 }
 
-/// 札の小さい字の地（左の欄の札）。
-pub(crate) fn card(title: &'static str, sub: Option<String>, accent: bool) -> gpui::Div {
-    div().flex().flex_col().flex_none().bg(rgb(pal::PANE)).border_1().border_color(rgb(pal::LINE)).rounded(u(6.)).overflow_hidden().child(
-        div()
-            .flex()
-            .items_baseline()
-            .gap(u(8.))
-            .px(u(10.))
-            .py(u(6.))
-            .border_b_1()
-            .border_color(rgb(pal::LINE2))
-            .when(accent, |d| d.border_t_2().border_color(rgb(pal::ACC)))
-            .child(div().font_weight(gpui::FontWeight::BOLD).text_color(rgb(if accent { pal::ACC } else { pal::TXT })).child(title))
-            .children(sub.map(|s| div().text_size(u(fs::XS)).text_color(rgb(pal::SUB)).child(s))),
-    )
+/// 引いている間の札: 表・結果の値は前のロット no の物で、引き終えると替わる（薄くした値の上に字で出す。色だけで区別しない）。
+/// wide: 表の上の帯（横いっぱい）。
+pub(crate) fn stale_note(no: &str, wide: bool) -> gpui::Div {
+    let head = div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(u(6.))
+        .child(div().flex_none().font_weight(gpui::FontWeight::BOLD).child("⟳ 前のロット"))
+        .child(div().flex_none().font_family(crate::theme::mono_font()).font_weight(gpui::FontWeight::BOLD).child(no.to_string()))
+        .child(div().flex_none().font_weight(gpui::FontWeight::BOLD).child("の値"));
+    let tail = if wide {
+        "引き終えると、新しいロットで計算し直して替わります"
+    } else {
+        "引き終えると替わります"
+    };
+    div()
+        .flex()
+        .flex_none()
+        .when(wide, |d| d.items_center().gap(u(10.)).mx(u(10.)).mt(u(8.)))
+        .when(!wide, |d| d.flex_col().gap(u(2.)))
+        .px(u(10.))
+        .py(u(4.))
+        .rounded(u(4.))
+        .bg(rgb(pal::AMBER_SOFT))
+        .border_1()
+        .border_color(rgb(pal::AMBER))
+        .text_size(u(fs::SM))
+        .text_color(rgb(pal::AMBER_INK))
+        .child(head)
+        .child(div().whitespace_nowrap().child(tail))
 }
 
 /// 撮影の場面: ロット lot を LotDsp から引いている間（撮影では LotDsp に繋がないので、引いている状態を作る。経過 secs 秒）。
@@ -905,6 +952,50 @@ pub fn scenes() -> Vec<Scene> {
                     c.basic_open = true;
                     c.set_soil(Some(100.0), Some(112.9), w, cx);
                 });
+            },
+            settle_ms: 1500,
+        },
+        // 畳んだ ① ② を押して開いた（① 検索の欄・② 基本情報の要約）
+        Scene {
+            name: "calc-steps-open",
+            run: |w, cx| {
+                open_calc(cx);
+                import_fixture(w, cx);
+                let h = w.window_handle();
+                cx.spawn(async move |cx| {
+                    cx.background_executor().timer(std::time::Duration::from_millis(700)).await;
+                    let _ = h.update(cx, |_, w, cx| {
+                        crate::views::views(cx).calc.update(cx, |c, cx| {
+                            c.steps_open[1] = true;
+                            c.steps_open[2] = true;
+                            c.set_soil(Some(100.0), Some(112.9), w, cx);
+                        })
+                    });
+                })
+                .detach();
+            },
+            settle_ms: 1500,
+        },
+        // 計算しているロットが開いているロットと同じ（撮影では見本の画面のロットNo を開いているロットの番号に替える）
+        Scene {
+            name: "calc-same",
+            run: |w, cx| {
+                open_calc(cx);
+                import_fixture(w, cx);
+                let h = w.window_handle();
+                cx.spawn(async move |cx| {
+                    cx.background_executor().timer(std::time::Duration::from_millis(700)).await;
+                    let _ = h.update(cx, |_, w, cx| {
+                        let open = open_lot_no(cx).unwrap_or_else(|| "L2610-0042".into());
+                        crate::views::views(cx).calc.update(cx, |c, cx| {
+                            if let Some(l) = c.lot.as_mut() {
+                                l.insert("lot_no".into(), serde_json::json!(open));
+                            }
+                            c.set_soil(Some(100.0), Some(112.9), w, cx);
+                        })
+                    });
+                })
+                .detach();
             },
             settle_ms: 1500,
         },

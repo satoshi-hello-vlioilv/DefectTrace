@@ -59,18 +59,14 @@ impl CalcView {
     /// 基本情報（取り込んだロットの項目。ここでは直さない）。札 1 枚（置き場を組み替えるときの部品 `Part::Basic`）。
     /// 既定の置き場では、検索の札の下に要約だけを入れる（`basic_summary`）。
     pub fn basic_el(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let card = super::card("計算するロット", Some("LotDsp から取り込んだ値".into()), false);
-        match self.basic_summary(cx) {
+        // ② 何のロットか: 済めば要約（材質・寸法・用途。2 行まで）に畳む。開くとロットNo・取り込みの知らせ・「詳しく」
+        let ready = self.lot_ready();
+        let open = ready && self.steps_open[2];
+        let sum = if open { vec![] } else { self.step2_summary() };
+        let card = self.step_card(2, None, sum, None, ready.then_some(open), cx);
+        match self.basic_summary(cx).filter(|_| open) {
             Some(b) => card.child(div().px(u(10.)).py(u(8.)).child(b)).into_any_element(),
-            None => card
-                .child(
-                    div()
-                        .p(u(10.))
-                        .text_size(u(fs::SM))
-                        .text_color(rgb(pal::SUB))
-                        .child("ロットを引くと、ロットNo・材質・寸法がここに出ます"),
-                )
-                .into_any_element(),
+            None => card.into_any_element(),
         }
     }
 
@@ -152,7 +148,7 @@ impl CalcView {
             format!("{}{}", v.replacen(':', ": ", 1), if me.has_meter(eq) { "　◉ 検査計" } else { "" })
         };
         let cur = self.found.clone().unwrap_or_default();
-        let shown = if cur.is_empty() { "工程を取り込むと選べます".to_string() } else { label(self, &cur) };
+        let shown = if cur.is_empty() { "引くと選べます".to_string() } else { label(self, &cur) };
         let me = cx.entity();
         let (m1, m2) = (me.clone(), me.clone());
         let trigger = select_box("calcFound", shown, 158., self.found_open)
@@ -241,12 +237,36 @@ impl CalcView {
             ));
         }
         body = body.child(cond_row("誤差", num_field(&self.tol), "%"));
-        super::card("解析条件", Some(sub), true).child(body).into_any_element()
+        // ③ 解析条件は畳まない（汚れ位置 A/B を直すのに段を開く手を増やさない）
+        self.step_card(3, Some(sub), vec![], None, None, cx)
+            .child(div().border_t_1().border_color(rgb(pal::LINE2)).child(body))
+            .into_any_element()
     }
 
     /// 結果（見方ごとの要点）。
     pub fn summary_el(&mut self, _cx: &mut Context<Self>) -> AnyElement {
-        let card = super::card("結果", None, false);
+        // ④ 結果: ロットがあれば開く（無ければ見出しと「出ます」の字だけ）
+        if self.lot.is_none() {
+            return self.step_card(4, None, vec!["ロットを引いて条件を入れると出ます".into()], None, None, _cx).into_any_element();
+        }
+        let body = self.result_body(_cx);
+        self.step_card(4, None, vec![], None, None, _cx)
+            .child(div().border_t_1().border_color(rgb(pal::LINE2)).child(body))
+            .into_any_element()
+    }
+
+    /// 結果の中身（引いている間は、前のロットの値と分かる札を上に置き、値を薄くする）。
+    pub(super) fn result_body(&mut self, _cx: &mut Context<Self>) -> Div {
+        let body = self.result_inner();
+        match self.stale_lot() {
+            Some(no) => {
+                div().flex().flex_col().child(div().px(u(10.)).pt(u(8.)).child(super::stale_note(&no, false))).child(body.opacity(0.4))
+            }
+            None => body,
+        }
+    }
+
+    fn result_inner(&mut self) -> Div {
         let tile = |label: &'static str, value: String, unit: &'static str, big: bool| {
             div()
                 .flex()
@@ -289,9 +309,7 @@ impl CalcView {
             );
         }
         let Some(r) = &self.result else {
-            return card
-                .child(body.child(div().text_size(u(fs::SM)).text_color(rgb(pal::SUB)).child("工程を取り込むと、ここに計算の結果が出ます")))
-                .into_any_element();
+            return body.child(div().text_size(u(fs::SM)).text_color(rgb(pal::SUB)).child("工程を取り込むと、ここに計算の結果が出ます"));
         };
         let procs = r["processes"].as_array().cloned().unwrap_or_default();
         if self.mode == CalcMode::Transfer {
@@ -319,7 +337,14 @@ impl CalcView {
                         .items_baseline()
                         .gap(u(6.))
                         .text_size(u(fs::SM))
-                        .child(div().text_color(rgb(pal::SUB)).child("最有力の起点"))
+                        // 1 行に収める（「一致」の札を 2 段目に落とさない）。「最有力の起点」は字の説明に
+                        .child(
+                            div()
+                                .id("calcLikely")
+                                .text_color(rgb(pal::SUB))
+                                .tooltip(crate::widgets::tip("最有力の起点（予測の転写距離が実転写距離にいちばん近い工程）"))
+                                .child("最有力"),
+                        )
                         .child(div().font_weight(FontWeight::BOLD).child(format!(
                             "No.{} {}",
                             data::text(o.get("no")),
@@ -343,7 +368,7 @@ impl CalcView {
                 false,
             )));
         }
-        card.child(body).into_any_element()
+        body
     }
 }
 

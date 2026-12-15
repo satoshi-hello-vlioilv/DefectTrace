@@ -17,7 +17,7 @@ use crate::model::{key_of, model, Item, ModelEvent, View};
 use crate::prefs::{pref, set_pref};
 use crate::theme::{fs, mono_font, pal, u, ui_font};
 use crate::views::{classify, pairs, report, views, DragImages, DragPreview, Scene};
-use crate::widgets::{btn, btn_link, btn_primary, empty, seg, seg_btn, tip};
+use crate::widgets::{btn, btn_primary, empty, seg, seg_btn, tip};
 use gpui::prelude::*;
 use gpui::{
     canvas, div, list, px, rgb, AnyElement, App, ClickEvent, Context, Entity, FontWeight, Hsla, Image, ListAlignment, ListOffset,
@@ -459,7 +459,8 @@ impl GridView {
     }
 
     /// 選びの帯（画像を選ぶと一覧の下に浮く）: 何枚を選んでいるか・印刷・PDF（主）・大きく見る・選びを解く。
-    /// 選んでいないときは出さない（選んでいないときの入口は、絞りの帯の右端の「⎙ 印刷」〈表示中の全部〉）。
+    /// 選んでいないときは出さない。表示中の全部を渡す入口は、絞りの帯の右端の「⎙ 印刷」の 1 か所だけ（この帯には置かない。
+    /// 同じ「表示中すべて」の入口を 2 か所に出さない）。
     fn select_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let m = model(cx).read(cx);
         if m.lot.is_none() || m.view != View::Grid {
@@ -470,30 +471,19 @@ impl GridView {
             return None;
         }
         let n = its.len();
-        let all = (0..m.items.len()).filter(|&i| m.shown(&m.items[i])).count();
         let lot = m.lot.as_ref().map(|l| l.path.clone()).unwrap_or_default();
-        let lot2 = lot.clone();
         let sep = || div().w(px(1.)).h(u(20.)).bg(rgb(pal::HEAD_LINE));
         let me = cx.entity();
         let print = btn_primary("selReport", "⎙ 印刷・PDF")
-            .tooltip(tip("選んだ画像を、ロットの基本情報と一緒に紙に並べ、PDF に保存する・印刷する"))
+            .tooltip(tip(
+                "選んだ画像を、ロットの基本情報と一緒に紙に並べ、PDF に保存する・印刷する（表示中の全部なら、上の絞りの帯の「⎙ 印刷」）",
+            ))
             .on_click(move |_, w, cx| {
                 let (its, _) = views(cx).grid.read(cx).report_targets(cx);
                 let items = &model(cx).read(cx).items;
                 let picks: Vec<report::Pick> = its.iter().filter_map(|&i| items.get(i)).map(report::Pick::from).collect();
                 report::open_from(&lot, picks, "選んだ画像", w, cx);
             });
-        let print_all = (all > n).then(|| {
-            btn_link("selReportAll", format!("表示中 {all} 枚すべてで"))
-                .text_color(rgb(pal::HEAD_TXT))
-                .tooltip(tip("選びに依らず、一覧に見えている画像を全部、印刷・PDF に渡す"))
-                .on_click(move |_, w, cx| {
-                    let items = &model(cx).read(cx).items;
-                    let m = model(cx).read(cx);
-                    let picks: Vec<report::Pick> = items.iter().filter(|it| m.shown(it)).map(report::Pick::from).collect();
-                    report::open_from(&lot2, picks, "表示中の画像", w, cx);
-                })
-        });
         let big = btn("selBig", "⤢ 大きく見る")
             .bg(rgb(pal::HEAD))
             .border_color(rgb(pal::HEAD_LINE))
@@ -548,7 +538,6 @@ impl GridView {
                         )
                         .child(sep())
                         .child(print)
-                        .children(print_all)
                         .child(sep())
                         .child(big)
                         .child(clear),
