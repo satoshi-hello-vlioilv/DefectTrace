@@ -67,6 +67,8 @@ pub struct App {
     session: crate::presence::Session,
     /// 画像の特徴（仕分け・物差しの推定。ロット・画像の組ごとに最近の 3 つ）
     feats: Mutex<Vec<(LotKey, Arc<LotFeats>)>>,
+    /// 転写・ピッチ計算のマスタ（10 秒覚える。src/calc.rs）
+    calc: crate::calc::MasterCache,
 }
 
 /// ロット・画像の組（覚えの鍵）
@@ -224,6 +226,7 @@ impl App {
             shared_dir: Default::default(),
             session: Default::default(),
             feats: Default::default(),
+            calc: Default::default(),
         })
     }
 
@@ -559,6 +562,10 @@ impl App {
             (m, p) if p == "/api/filters" || p.starts_with("/api/filters/") => self.filters_api(m, p, &a, &b),
             (m, p) if p == "/api/classes" || p.starts_with("/api/classify") || p.starts_with("/api/scale") => {
                 self.classify_api(m, p, &a, &b)
+            }
+            // 転写・ピッチ計算（src/calc.rs）
+            (m, p) if p == "/api/calc" || p.starts_with("/api/calc/") => {
+                return crate::calc::route(&self.calc, &self.cfg, self.program.as_deref(), m, p, a.get("reload") == Some("1"), &b)
             }
             ("GET", "/api/pairs") => self.pairs(&a),
             ("GET", "/api/pitch") => self.pitch(&a),

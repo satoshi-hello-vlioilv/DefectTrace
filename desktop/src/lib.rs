@@ -5,6 +5,7 @@ pub mod app;
 pub mod brand;
 pub mod cab;
 pub mod cache;
+pub mod calc;
 pub mod classify;
 pub mod config;
 pub mod dat;

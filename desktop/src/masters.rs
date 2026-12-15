@@ -192,10 +192,53 @@ pub struct Masters {
     pub problems: Vec<String>,
 }
 
-/// マスタのファイル → 行（`{"rows": [...]}` と行の並びの両方。表でない行は外す）
+/// 数でない値（NaN・Infinity・-Infinity。Python の json が書き、JSON では読めない）の印
+const NONFINITE: &str = "\u{1}数でない値";
+
+/// 字の外の NaN・Infinity・-Infinity を印の字に替える（その行は LotScope も使わない: 隔てる行）
+fn mark_nonfinite(text: &str) -> String {
+    let (mut out, mut in_str, mut esc) = (String::with_capacity(text.len()), false, false);
+    let mut rest = text;
+    while let Some(c) = rest.chars().next() {
+        if in_str {
+            in_str = esc || c != '"';
+            esc = !esc && c == '\\';
+        } else if c == '"' {
+            in_str = true;
+        } else if let Some(t) = ["-Infinity", "Infinity", "NaN"].iter().find(|t| rest.starts_with(**t)) {
+            out.push_str(&serde_json::to_string(NONFINITE).unwrap_or_default());
+            rest = &rest[t.len()..];
+            continue;
+        }
+        out.push(c);
+        rest = &rest[c.len_utf8()..];
+    }
+    out
+}
+
+fn has_nonfinite(v: &Value) -> bool {
+    match v {
+        Value::String(s) => s == NONFINITE,
+        Value::Array(a) => a.iter().any(has_nonfinite),
+        Value::Object(o) => o.values().any(has_nonfinite),
+        _ => false,
+    }
+}
+
+/// LotScope が隔てる（使わない）行か: id が整数でない・版（rev）が整数に読めない・数でない値がある（LotScope の row_check と同じ決まり）
+fn isolated(r: &Row) -> bool {
+    let int = |v: &Value| v.is_boolean() || v.is_i64() || v.is_u64();
+    let rev_ok =
+        |v: &Value| int(v) || v.as_f64().is_some_and(f64::is_finite) || v.as_str().is_some_and(|s| strip(s).parse::<i64>().is_ok());
+    r.get("id").is_some_and(|v| !int(v)) || r.get("rev").is_some_and(|v| !rev_ok(v)) || r.values().any(has_nonfinite)
+}
+
+/// マスタのファイル → 行（`{"rows": [...]}` と行の並びの両方。表でない行と、LotScope が隔てる行は外す）
 fn rows_of(path: &Path) -> Result<Vec<Row>, String> {
     let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let v: Value = serde_json::from_slice(bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes))
+    let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
+    let v: Value = serde_json::from_slice(bytes)
+        .or_else(|e| serde_json::from_str(&mark_nonfinite(&String::from_utf8_lossy(bytes))).map_err(|_| e))
         .map_err(|e| format!("{}: JSON として読めません（{e}）", path.display()))?;
     let rows = match v {
         Value::Array(a) => a,
@@ -208,7 +251,7 @@ fn rows_of(path: &Path) -> Result<Vec<Row>, String> {
     Ok(rows
         .into_iter()
         .filter_map(|r| match r {
-            Value::Object(o) => Some(o),
+            Value::Object(o) if !isolated(&o) => Some(o),
             _ => None,
         })
         .collect())
@@ -360,6 +403,14 @@ mod tests {
         // 設定の置き場が最初
         let m = Masters::load_from(shipped.to_str().unwrap(), std::slice::from_ref(&home), None);
         assert_eq!(m.source, "設定の置き場");
+        // LotScope が隔てる行（id が数でない・数でない値）は外す。NaN のあるファイルも読める
+        std::fs::write(
+            shipped.join("equipment_master.json"),
+            r#"[{"id":"x","設備名":"A"},{"id":2,"設備名":"B","x":NaN},{"id":3,"設備名":"C","y":"NaN"}]"#,
+        )
+        .unwrap();
+        let m = Masters::load_from(shipped.to_str().unwrap(), &[], None);
+        assert_eq!(m.equipment_map().into_keys().collect::<Vec<_>>(), vec!["C"]);
         // どこも無い
         let m = Masters::load_from("", &[], None);
         assert!(m.equipment.is_empty() && m.source == "なし");
