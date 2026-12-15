@@ -268,10 +268,16 @@ impl CalcView {
                     .flex()
                     .items_center()
                     .gap(u(6.))
-                    .child(div().font_family(mono_font()).font_weight(FontWeight::BOLD).child(lot.clone()))
-                    .child(div().flex_1().child("を LotDsp から読んでいます"))
+                    .child(div().flex_none().font_family(mono_font()).font_weight(FontWeight::BOLD).child(lot.clone()))
+                    // 長いロット番号でも経過秒を押し出さない（字の方を折り返す）
+                    .child(div().flex_1().min_w_0().child("を LotDsp から読んでいます"))
                     .child(
-                        div().font_family(mono_font()).text_color(rgb(pal::ACC)).font_weight(FontWeight::BOLD).child(format!("{secs} 秒")),
+                        div()
+                            .flex_none()
+                            .font_family(mono_font())
+                            .text_color(rgb(pal::ACC))
+                            .font_weight(FontWeight::BOLD)
+                            .child(format!("{secs} 秒")),
                     ),
             )
             .child(div().flex().flex_col().gap(u(2.)).pl(u(2.)).children(rows))
@@ -344,7 +350,12 @@ impl CalcView {
 
     /// 取り込みの知らせ。compact: 「計算するロット」の要約の中の 1 行（ロット番号・どこから・何時は言わない。どこからは見出しの
     /// 道筋に、何時は字の説明に出す）。
-    pub(super) fn report_panel(&mut self, (rep, via, hm): (serde_json::Value, String, String), compact: bool, cx: &mut Context<Self>) -> Div {
+    pub(super) fn report_panel(
+        &mut self,
+        (rep, via, hm): (serde_json::Value, String, String),
+        compact: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let (n, warn, planned, renamed) = data::report_counts(&rep);
         let lines = data::report_lines(&rep);
         let me = cx.entity();

@@ -663,6 +663,13 @@ impl LotModel {
         cx.notify();
         self.load_img_info(i, cx);
     }
+    /// 選びを解く（画像を 1 枚も選んでいない状態へ。画像一覧の選びの帯の「選びを解く」）。
+    pub fn deselect(&mut self, cx: &mut Context<Self>) {
+        if self.cur.take().is_some() {
+            cx.emit(ModelEvent::Selected);
+            cx.notify();
+        }
+    }
     /// ← → の送り（絞っているときは当てはまる画像だけを順に）。
     pub fn step(&mut self, d: isize, cx: &mut Context<Self>) {
         let Some(mut i) = self.cur.map(|c| c as isize) else {

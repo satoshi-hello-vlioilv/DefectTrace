@@ -8,8 +8,8 @@
 //! 既定の入口は画像一覧の道具帯（grid の GridToolbar。選んだ画像、無ければ一覧に見えている画像）。
 //!
 //! 置き方（左から右・上から下が使う順）: 左の欄 = 紙の選び → 題と書き込み → 画像の並び（ページごとのまとまり・↑↓・外す）、
-//! 右 = 見本（何ページか・見方）、下 = 終わった・失敗の知らせと操作（閉じる・PDF に保存・印刷）。主の操作は 1 つだけ青:
-//! 印刷できる PC では「印刷」、できない PC では「PDF に保存」（印刷は灰にし、できない訳を字で添える）。
+//! 右 = 見本（何ページか・見方）、下 = 終わった・失敗の知らせと操作（閉じる・印刷・PDF に保存）。主の操作は 1 つだけ青で、
+//! どの PC でも「PDF に保存」（PC によって替えない）。印刷は 2 番手（できない PC では灰にし、できない訳を字で添える）。
 //! 印刷できるかは、開いたときに 1 度だけ中身に尋ねる（Windows 以外の中身は 501 を返す）。
 
 mod sheet;
@@ -557,7 +557,7 @@ impl ReportWindow {
             .into_any_element()
     }
 
-    /// 下の帯: 知らせ（左）と操作（右: 閉じる・PDF に保存・印刷）。
+    /// 下の帯: 知らせ（左）と操作（右: 閉じる・印刷・PDF に保存）。
     fn footer(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let empty = self.picks.is_empty();
         let busy = self.busy();
@@ -583,19 +583,17 @@ impl ReportWindow {
                 .child(format!("{} 枚を {} ページに並べます", self.picks.len(), self.pages()))
                 .into_any_element(),
         };
-        // PDF に保存: 印刷できない PC では主の操作
+        // 主の操作は、どの PC でも「PDF に保存」（青・右端）。印刷は 2 番手（印刷できない PC では灰にし、訳を字で添える）
         let pdf_label = "PDF に保存…";
         let pdf = if empty || busy {
             btn_off("rpPdf", pdf_label)
-        } else if can {
-            btn("rpPdf", pdf_label).on_click(cx.listener(|me, _, w, cx| me.save_pdf(w, cx)))
         } else {
             btn_primary("rpPdf", pdf_label).on_click(cx.listener(|me, _, w, cx| me.save_pdf(w, cx)))
         };
         let print = if can && !empty && !busy {
-            btn_primary("rpPrint", "印刷…").on_click(cx.listener(|me, _, _, cx| me.print(cx)))
+            btn("rpPrint", "⎙ 印刷…").on_click(cx.listener(|me, _, _, cx| me.print(cx)))
         } else {
-            btn_off("rpPrint", "印刷…").when(self.can_print == Some(false), |d| d.tooltip(crate::widgets::tip(dt_core::report::NO_PRINT)))
+            btn_off("rpPrint", "⎙ 印刷…").when(self.can_print == Some(false), |d| d.tooltip(crate::widgets::tip(dt_core::report::NO_PRINT)))
         };
         div()
             .flex()
@@ -609,8 +607,8 @@ impl ReportWindow {
             .bg(rgb(pal::SURFACE_2))
             .child(div().flex().flex_1().min_w_0().items_center().child(status))
             .child(btn("rpClose", "閉じる").on_click(cx.listener(|me, _, w, cx| me.close(w, cx))))
-            .child(pdf.min_w(u(120.)).justify_center())
             .child(print.min_w(u(96.)).justify_center())
+            .child(pdf.min_w(u(120.)).justify_center())
             .into_any_element()
     }
 }

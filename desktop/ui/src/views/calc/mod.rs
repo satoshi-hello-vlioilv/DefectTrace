@@ -824,7 +824,7 @@ pub(crate) fn card(title: &'static str, sub: Option<String>, accent: bool) -> gp
 }
 
 /// 撮影の場面: 見本の LotDsp の画面（tests/fixtures/lotdsp/progress_L7150C0.html）を取り込む。
-fn import_fixture(window: &mut Window, cx: &mut App) {
+pub(crate) fn import_fixture(window: &mut Window, cx: &mut App) {
     let html = std::fs::read_to_string(
         std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("..")
