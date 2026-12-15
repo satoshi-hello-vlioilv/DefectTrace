@@ -307,8 +307,10 @@ fn the_pdf_embeds_a_subset_font_and_the_images() {
     let t = Command::new("pdftotext").args(["-layout"]).arg(&file).arg("-").output().unwrap();
     assert!(t.status.success());
     let t = String::from_utf8_lossy(&t.stdout);
-    let lotname = Path::new(&lot).file_name().unwrap().to_string_lossy().into_owned();
-    for s in ["欠陥画像の記録", "ロールの端の線状の欠陥を確かめる", "ロットNo", "検査長(m)", "欠陥No:", "1 / 3", "3 / 3", lotname.as_str()]
+    // ロットは、フォルダの名前でなくロットNo（紙の右上と下の帯）
+    let info: Value = serde_json::from_slice(&app.handle("GET", "/api/info", &format!("lot={}", enc(&lot)), &[]).unwrap().body).unwrap();
+    let lotno = report::lot_no(&info).expect("ロットNo");
+    for s in ["欠陥画像の記録", "ロールの端の線状の欠陥を確かめる", "ロットNo", "検査長(m)", "欠陥No:", "1 / 3", "3 / 3", lotno.as_str()]
     {
         assert!(t.contains(s), "PDF の字に {s:?} が無い:\n{t}");
     }
