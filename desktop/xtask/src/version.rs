@@ -88,10 +88,16 @@ pub fn release_files(program: &Path) -> BTreeMap<String, PathBuf> {
             }
         }
     }
-    for e in std::fs::read_dir(program.join("config")).into_iter().flatten().flatten() {
-        let p = e.path();
-        if p.is_file() && p.extension().is_some_and(|x| x == "json") {
-            add(p, &mut out);
+    // 設定の既定は下のフォルダ（設備・ロールのマスタ masters/）まで。配る ZIP（bundle.rs）も program/config/ を下まで入れる
+    let mut stack = vec![program.join("config")];
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else if p.extension().is_some_and(|x| x == "json") {
+                add(p, &mut out);
+            }
         }
     }
     out
