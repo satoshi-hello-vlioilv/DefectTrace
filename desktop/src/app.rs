@@ -560,6 +560,8 @@ impl App {
             (m, p) if p == "/api/classes" || p.starts_with("/api/classify") || p.starts_with("/api/scale") => {
                 self.classify_api(m, p, &a, &b)
             }
+            // 印刷・PDF（report/mod.rs の api）
+            (m, p) if p.starts_with("/api/report/") => crate::report::api(self, m, p, &b),
             ("GET", "/api/pairs") => self.pairs(&a),
             ("GET", "/api/pitch") => self.pitch(&a),
             ("GET", "/img") => self.image(&a, false),
@@ -930,7 +932,7 @@ impl App {
         Ok(m)
     }
 
-    fn card_of(&self, res: &LotRes, d: &Dat, i: usize, cpins: &[Value]) -> Value {
+    pub(crate) fn card_of(&self, res: &LotRes, d: &Dat, i: usize, cpins: &[Value]) -> Value {
         let r = &d.records[i];
         let k = res.kind_info(d.get(r, "kindID"));
         let s = side_info(res.sides(), d.get(r, "group").unwrap_or(&V::Null));

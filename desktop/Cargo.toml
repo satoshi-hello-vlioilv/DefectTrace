@@ -27,6 +27,14 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 zip = { version = "9", default-features = false, features = ["deflate"] }
 sha2 = "0.10"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+# 印刷・PDF（src/report/）: PDF を書く・日本語の字の使う所だけを埋める・字の番号と幅を引く（理由は src/report/pdf.rs の頭）
+pdf-writer = "0.16"
+subsetter = { version = "0.2", default-features = false }
+ttf-parser = "0.25"
+
+# 印刷（src/report/print.rs）: 印刷の小窓・GDI で描く
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Storage_Xps", "Win32_System_Com", "Win32_System_Memory", "Win32_UI_Controls_Dialogs", "Win32_UI_WindowsAndMessaging"] }
 
 [dev-dependencies]
 # 試験で本物の MSZIP の CAB（塊をまたいで前の塊を辞書に使う）を作る
