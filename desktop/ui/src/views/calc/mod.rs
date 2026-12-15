@@ -227,6 +227,14 @@ impl CalcView {
         self.lot.is_some()
     }
 
+    /// 引いているロット番号（LotDsp から読んでいる間だけ）。
+    pub fn busy_lot(&self) -> Option<String> {
+        match &self.search {
+            Search::Busy { lot, .. } => Some(lot.clone()),
+            _ => None,
+        }
+    }
+
     /// 計算しているロット（ロットNo・どこから取り込んだか）。見出しの道筋に出す（開いているロットと混同しない）。
     pub fn lot_label(&self) -> Option<(String, String)> {
         let no = self.lot.as_ref().map(|l| data::text(l.get("lot_no"))).filter(|s| !s.is_empty())?;
@@ -727,7 +735,7 @@ pub fn open_lot_equipment(cx: &App) -> Option<String> {
 
 impl Render for CalcView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // 左: 見る順に 検索 → 何のロットか（基本情報の要約。詳しくは畳む）→ 条件 → 結果
+        // 左: 見る順に 検索 → 何のロットか（同じ札の下に基本情報の要約。詳しくは畳む）→ 条件 → 結果
         let (lg, lbar) = crate::widgets::vbar_auto(&self.left_y);
         let left = div()
             .relative()
@@ -750,7 +758,6 @@ impl Render for CalcView {
                     .overflow_y_scroll()
                     .track_scroll(&self.left_y)
                     .child(self.search_el(window, cx))
-                    .child(self.basic_el(cx))
                     .child(self.conditions_el(window, cx))
                     .child(self.summary_el(cx)),
             )

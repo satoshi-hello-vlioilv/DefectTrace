@@ -69,6 +69,7 @@ impl MainView {
         // 転写・ピッチ計算のときは、開いているロットでなく、計算しているロット（LotDsp から取り込んだ物）を出す
         let calc_crumb = (m.read(cx).mode == Mode::Calc).then(|| {
             let lab = self.views.calc.read(cx).lot_label();
+            let busy = self.views.calc.read(cx).busy_lot();
             div()
                 .flex()
                 .gap(u(8.))
@@ -84,7 +85,15 @@ impl MainView {
                         .child(div().font_family(mono_font()).text_color(rgb(pal::PANE)).font_weight(FontWeight::BOLD).child(no))
                         .when(!via.is_empty(), |d| d.child(format!("（{via}）")))
                         .into_any_element(),
-                    None => div().child("ロットを引いていません").into_any_element(),
+                    None => match busy {
+                        Some(no) => div()
+                            .flex()
+                            .gap(u(6.))
+                            .child(div().font_family(mono_font()).text_color(rgb(pal::PANE)).child(no))
+                            .child("を引いています…")
+                            .into_any_element(),
+                        None => div().child("ロットを引いていません").into_any_element(),
+                    },
                 })
         });
         let crumb = m.read(cx).lot.clone().filter(|_| calc_crumb.is_none()).map(|l| {

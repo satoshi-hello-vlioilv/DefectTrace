@@ -195,10 +195,15 @@ impl CalcView {
             Search::Failed { .. } => body = body.child(self.fail_panel(cx)),
             Search::Idle => {}
         }
-        if let (Some(rep), false) = (&self.report, busy) {
-            body = body.child(self.report_panel(rep.clone(), cx));
+        // 取り込みの知らせは、取り込めたら「計算するロット」の札に 1 行で出す（同じロットを 2 度言わない。縦を詰める）
+        if let (Some(rep), false, None) = (&self.report, busy, &self.lot) {
+            body = body.child(self.report_panel(rep.clone(), false, cx));
         }
-        super::card("ロット検索", Some("LotDsp の進度情報から取り込む".into()), false).child(body).into_any_element()
+        // 取り込めたら、同じ札の下に「何のロットか」（要約）を続ける（検索 → 何のロットか を 1 つのまとまりに）
+        if let Some(sum) = self.basic_summary(cx) {
+            body = body.child(div().pt(u(8.)).border_t_1().border_color(rgb(pal::LINE2)).child(sum));
+        }
+        super::card("計算するロット", Some("ロット番号で LotDsp から引く".into()), false).child(body).into_any_element()
     }
 
     fn import_panel(&mut self, cx: &mut Context<Self>) -> Div {
@@ -337,7 +342,9 @@ impl CalcView {
             })
     }
 
-    fn report_panel(&mut self, (rep, via, hm): (serde_json::Value, String, String), cx: &mut Context<Self>) -> Div {
+    /// 取り込みの知らせ。compact: 「計算するロット」の要約の中の 1 行（ロット番号・どこから・何時は言わない。どこからは見出しの
+    /// 道筋に、何時は字の説明に出す）。
+    pub(super) fn report_panel(&mut self, (rep, via, hm): (serde_json::Value, String, String), compact: bool, cx: &mut Context<Self>) -> Div {
         let (n, warn, planned, renamed) = data::report_counts(&rep);
         let lines = data::report_lines(&rep);
         let me = cx.entity();
@@ -364,21 +371,21 @@ impl CalcView {
                     .font_weight(FontWeight::BOLD)
                     .child(if warn > 0 { "⚠" } else { "✓" }),
             )
-            .child(div().font_family(mono_font()).font_weight(FontWeight::BOLD).child(lot))
-            .child(format!("{n} 工程を取り込みました"))
+            .when(!compact, |d| d.child(div().font_family(mono_font()).font_weight(FontWeight::BOLD).child(lot)))
+            .child(if compact { format!("{n} 工程を取り込み") } else { format!("{n} 工程を取り込みました") })
             .when(warn > 0, |d| d.child(flag(format!("注意 {warn}"), Tone::Warn)))
             .when(planned > 0, |d| d.child(flag(format!("未実績 {planned}"), Tone::Plain)))
             .when(renamed > 0, |d| d.child(flag(format!("読み替え {renamed}"), Tone::Plain)))
             .when(!lines.is_empty(), |d| d.child(div().text_color(rgb(pal::SUB)).child(if open { "▴ 閉じる" } else { "▾ 中身" })));
         let (bg, line) = if warn > 0 { (pal::AMBER_SOFT, pal::AMBER) } else { (pal::OK_SOFT, pal::OK) };
-        note_box(bg, line)
-            .child(head)
+        let b = if compact { note_box(bg, line).py(u(4.)).px(u(6.)) } else { note_box(bg, line) };
+        b.child(head)
             .when(open, |d| {
                 d.child(div().flex().flex_col().gap(u(2.)).children(
                     lines.into_iter().map(|(w, t)| div().text_color(rgb(if w { pal::WARN_INK } else { pal::TXT })).child(format!("・{t}"))),
                 ))
             })
-            .child(div().text_size(u(fs::XS)).text_color(rgb(pal::SUB)).child(format!("{via}・{hm}")))
+            .when(!compact, |d| d.child(div().text_size(u(fs::XS)).text_color(rgb(pal::SUB)).child(format!("{via}・{hm}"))))
     }
 }
 

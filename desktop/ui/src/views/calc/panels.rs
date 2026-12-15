@@ -56,20 +56,30 @@ fn num_field(e: &Entity<InputState>) -> impl IntoElement {
 }
 
 impl CalcView {
-    /// 基本情報（取り込んだロットの項目。ここでは直さない）。何のロットを計算しているかを先に見せるため、
-    /// 要約（ロットNo・材質・寸法の 2 行）だけを出し、全部の項目は「詳しく」で開く。
+    /// 基本情報（取り込んだロットの項目。ここでは直さない）。札 1 枚（置き場を組み替えるときの部品 `Part::Basic`）。
+    /// 既定の置き場では、検索の札の下に要約だけを入れる（`basic_summary`）。
     pub fn basic_el(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let Some(l) = &self.lot else {
-            return super::card("計算するロット", None, false)
+        let card = super::card("計算するロット", Some("LotDsp から取り込んだ値".into()), false);
+        match self.basic_summary(cx) {
+            Some(b) => card.child(div().px(u(10.)).py(u(8.)).child(b)).into_any_element(),
+            None => card
                 .child(
                     div()
                         .p(u(10.))
                         .text_size(u(fs::SM))
                         .text_color(rgb(pal::SUB))
-                        .child("上でロットを引くと、ロットNo・材質・寸法がここに出ます"),
+                        .child("ロットを引くと、ロットNo・材質・寸法がここに出ます"),
                 )
-                .into_any_element();
-        };
+                .into_any_element(),
+        }
+    }
+
+    /// 何のロットを計算しているか: 要約（ロットNo・材質・寸法と、取り込みの知らせ 1 行）と、「詳しく」で開く全部の項目。
+    /// ロットを取り込んでいなければ None。
+    pub fn basic_summary(&mut self, cx: &mut Context<Self>) -> Option<Div> {
+        // 取り込みの知らせ（1 行。どこから・何時は見出しの道筋と字の説明に）
+        let rep_el = self.report.clone().filter(|_| self.lot.is_some()).map(|r| self.report_panel(r, true, cx));
+        let l = self.lot.as_ref()?;
         let t = |k: &str| data::text(l.get(k));
         let n = |k: &str, d: u8| data::fmt_num(data::num(l.get(k)), d);
         let (dens, dsrc) = match &self.result {
@@ -83,6 +93,7 @@ impl CalcView {
         let open = self.basic_open;
         let me = cx.entity();
         let toggle = btn_link("calcBasicMore", if open { "たたむ ▴" } else { "詳しく ▾" })
+            .flex_none()
             .text_size(u(fs::SM))
             .tooltip(tip("検査No・鋳造No・指図・比重・用途など、取り込んだ項目を全部出す"))
             .on_click(move |_, _, cx| {
@@ -91,12 +102,10 @@ impl CalcView {
                     cx.notify();
                 })
             });
-        let summary = div()
+        let mut out = div()
             .flex()
             .flex_col()
             .gap(u(2.))
-            .px(u(10.))
-            .py(u(8.))
             .child(
                 div()
                     .flex()
@@ -108,15 +117,15 @@ impl CalcView {
                     .child(div().flex_1())
                     .child(toggle),
             )
-            .child(div().text_size(u(fs::SM)).text_color(rgb(pal::SUB)).child(format!("厚さ × 幅 × 長さ　{size}")));
-        let mut card = super::card("計算するロット", Some("LotDsp から取り込んだ値".into()), false).child(summary);
+            .child(div().text_size(u(fs::SM)).text_color(rgb(pal::SUB)).child(format!("厚さ × 幅 × 長さ　{size}")))
+            .children(rep_el.map(|r| r.mt(u(4.))));
         if open {
-            card = card.child(
+            out = out.child(
                 div()
                     .flex()
                     .flex_wrap()
-                    .px(u(10.))
-                    .py(u(6.))
+                    .mt(u(4.))
+                    .pt(u(4.))
                     .border_t_1()
                     .border_color(rgb(pal::LINE2))
                     .text_size(u(fs::SM))
@@ -133,7 +142,7 @@ impl CalcView {
                     .child(kv("用途名称", t("use_name"), "", None)),
             );
         }
-        card.into_any_element()
+        Some(out)
     }
 
     /// 発見設備の選ぶ欄（工程から。実績の無い工程は選べない）。
