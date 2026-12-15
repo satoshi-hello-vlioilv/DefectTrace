@@ -94,18 +94,12 @@ pub fn time_formats(p: &Value) -> Option<&'static [(&'static str, &'static str)]
     }
 }
 
-/// 数の書式が使えるコードか。
-fn num_fmt_ok(f: &str) -> bool {
-    !f.is_empty() && crate::numfmt::check(f).is_empty()
-}
-
-/// 札の値の字（書式 fmt を当てる。数値の書式があり、数のときだけ。それ以外〈日時・文字〉は裏の値のまま）。pid: 表示項目の id。
+/// 札の値の字（書式 fmt を当てる。数値の書式があり、数のときだけ。それ以外〈日時・文字〉は裏の値のまま。印刷と同じ dt_core::pins::value_text）。
+/// pid: 表示項目の id。
 pub fn pin_text(pid: &str, value: &str, num: Option<f64>, cx: &gpui::App) -> String {
-    let Some(p) = pin_of(pid, cx) else { return value.to_string() };
-    let f = p["fmt"].as_str().unwrap_or("");
-    match num {
-        Some(n) if time_formats(&p).is_none() && num_fmt_ok(f) => crate::numfmt::text(n, f),
-        _ => value.to_string(),
+    match pin_of(pid, cx) {
+        Some(p) => dt_core::pins::value_text(&p, value, num),
+        None => value.to_string(),
     }
 }
 
