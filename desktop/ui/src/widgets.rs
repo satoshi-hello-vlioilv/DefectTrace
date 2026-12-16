@@ -471,6 +471,21 @@ pub trait Squeeze: Styled + Sized {
 }
 impl<T: Styled + Sized> Squeeze for T {}
 
+/// 引いている物（列の幅・仕切り・窓の角・図の上の印）を、ボタンを離したら必ず終える。
+///
+/// 終わりを泡の段（`on_mouse_up`）で聞くと、離した所の部品が押した扱い（`on_click`）で伝わりを止めたときに届かず、
+/// 離しても引いたまま（手に付いてくる）になる（版 5.4.0 の列の幅の取っ手）。捕まえの段で、中で離したとき
+/// （`capture_any_mouse_up`）も外で離したとき（`on_mouse_up_out`）も聞く。
+/// 窓の外で離して離したことが届かなかったときは、引く側の `on_mouse_move` で `e.dragging()` が偽なら終える。
+pub trait DragEnd: InteractiveElement + Sized {
+    fn on_drag_end(self, f: impl Fn(&gpui::MouseUpEvent, &mut Window, &mut App) + 'static) -> Self {
+        let f = std::rc::Rc::new(f);
+        let g = f.clone();
+        self.capture_any_mouse_up(move |e, w, cx| f(e, w, cx)).on_mouse_up_out(gpui::MouseButton::Left, move |e, w, cx| g(e, w, cx))
+    }
+}
+impl<T: InteractiveElement + Sized> DragEnd for T {}
+
 /// 送りの棒の分の空き（部品集の棒は中身の上に重ねて描く〈つまみ 6px・端から 4px〉ので、中身の右〈横の棒なら下〉にこの幅を取り、
 /// 札・枠に被らせない。版 4.14 の overflow:auto〈棒の分だけ中身が狭まる〉に当たる）。
 pub const BAR_GUTTER: f32 = 12.;

@@ -21,12 +21,91 @@ pub const AUTO_MIN: f32 = 30.;
 pub const AUTO_MAX: f32 = 320.;
 /// 取っ手を離してから保存するまでの待ち（ms。すぐ描き直すと手の下の列が跳ぶ）。
 pub const GRIP_SETTLE_MS: u64 = 300;
-/// セルの左右の余白（px。版 4.14 の既定。窓「表の見せ方」は DefectTrace では出していなかったので既定のまま）。
-pub const CELL_PAD: f32 = 10.;
-/// 行の上下の余白（px。行間「ふつう」）。
-pub const ROW_PAD: f32 = 4.;
-/// 左に固定する列の数（先頭から。版 4.14 の既定）。
-pub const FREEZE: usize = 1;
+/// 表の見せ方の「列と文字」（LotScope lotlist-columns.js の cellPad・overflow・freeze・rowGap と同じ決まり）。
+/// この PC の覚え（`tableLook`）で、ロット表と品質異常の表で同じ物を使う。
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Look {
+    /// セルの左右の余白（px。0〜PAD_MAX）
+    pub pad: f32,
+    /// 入り切らない字（OVERFLOWS の鍵）
+    pub overflow: Overflow,
+    /// 左に固定する列の数（先頭から。0〜FREEZE_MAX）
+    pub freeze: usize,
+    /// 行間（GAPS の番号 1〜5）
+    pub gap: usize,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Overflow {
+    #[default]
+    Ellipsis,
+    Clip,
+    Wrap,
+}
+
+pub const PAD_MAX: f32 = 14.;
+pub const PAD_DEFAULT: f32 = 10.;
+pub const FREEZE_MAX: usize = 4;
+/// 行間: [名前, 行の上下の余白 px]（LotScope の GAP と同じ）。
+pub const GAPS: [(&str, f32); 5] = [("いちばん詰める", 1.), ("詰める", 2.), ("ふつう", 4.), ("広め", 7.), ("いちばん広い", 11.)];
+/// 入り切らない字: [鍵, 名前, 説明]。
+pub const OVERFLOWS: [(Overflow, &str, &str); 3] = [
+    (Overflow::Ellipsis, "「…」で切る", "入り切らない字を「…」に替えます（元の値はマウスを乗せると出ます）"),
+    (Overflow::Clip, "記号なしで切る", "「…」を出さずに列の端で切ります（記号のぶん1〜2字多く見えます）"),
+    (Overflow::Wrap, "折り返して全部出す", "入り切らない字を次の行へ折り返します（行が高くなります）"),
+];
+/// 詰め具合のおすすめ（余白と入り切らない字の組。1 押しで決まる）: [名前, 余白, 入り切らない字]。
+pub const PACKS: [(&str, f32, Overflow); 4] = [
+    ("ゆったり", 12., Overflow::Ellipsis),
+    ("ふつう", 10., Overflow::Ellipsis),
+    ("詰める", 4., Overflow::Ellipsis),
+    ("最も詰める", 1., Overflow::Clip),
+];
+/// 字の行の高さ（13px の字 × 1.4）。
+pub const LINE_H: f32 = 18.;
+/// 折り返すときの行の段の数の上限（表の行は同じ高さで並べるので、いちばん多い行に合わせる）。
+pub const WRAP_MAX: usize = 4;
+
+impl Default for Look {
+    fn default() -> Self {
+        Look { pad: PAD_DEFAULT, overflow: Overflow::Ellipsis, freeze: 1, gap: 3 }
+    }
+}
+
+impl Look {
+    /// 覚えから読んだ値を、決まりの範囲に収める（壊れた覚えでも表が崩れない）。
+    pub fn clean(self) -> Self {
+        let pad = if self.pad.is_finite() { self.pad.round().clamp(0., PAD_MAX) } else { PAD_DEFAULT };
+        Look { pad, overflow: self.overflow, freeze: self.freeze.min(FREEZE_MAX), gap: self.gap.clamp(1, GAPS.len()) }
+    }
+    /// 行の上下の余白（px）。
+    pub fn row_pad(&self) -> f32 {
+        GAPS[self.gap.clamp(1, GAPS.len()) - 1].1
+    }
+    /// 行の高さ（字の段 × lines ＋ 上下の余白 ＋ 線 1px）。
+    pub fn row_h(&self, lines: usize) -> f32 {
+        LINE_H * lines.max(1) as f32 + self.row_pad() * 2. + 1.
+    }
+    /// 見出しの段の高さ（行と同じ余白。印の下線のぶん 2px 足す）。
+    pub fn head_h(&self) -> f32 {
+        (self.row_h(1) + 2.).max(24.)
+    }
+    /// いまの余白と入り切らない字が、どの詰め具合のおすすめに当たるか。
+    pub fn pack(&self) -> Option<usize> {
+        PACKS.iter().position(|(_, p, o)| *p == self.pad && *o == self.overflow)
+    }
+}
+
+/// 数の列か（入っている値の 8 割以上が数）。数の列は数を途中で切らない（いちばん長い数に合わせる）。
+pub fn numeric_texts(texts: &[String]) -> bool {
+    static R: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let re = R.get_or_init(|| regex::Regex::new(r"(?i)^[-+]?[\d,]*\.?\d+(e[-+]?\d+)?$").unwrap());
+    let filled: Vec<&str> = texts.iter().map(|x| x.trim()).filter(|x| !x.is_empty()).collect();
+    !filled.is_empty() && filled.iter().filter(|x| re.is_match(x)).count() as f32 >= filled.len() as f32 * 0.8
+}
+
 /// 列の色（この端末だけ・一時的。列を動かすときの目印）: [鍵, 名前, 色, 意味]
 pub const TINTS: [(&str, &str, u32, &str); 14] = [
     ("gray", "灰", 0x8a96a0, "目立たせない"),
@@ -589,12 +668,19 @@ impl Table {
 
     /// 内容に合わせた幅（見出しと実データの先頭 40 行の 90% 点。measure(字, 見出しか) は字の幅 px）。
     /// mark: 見出しの並べ替えの印に空ける幅（向きだけなら 10。並べ替えを重ねる表は「▲2」のぶん広く）
-    pub fn estimate(&self, c: &str, rows: &[Arc<Row>], mark: f32, measure: &dyn Fn(&str, bool) -> f32) -> f32 {
-        let mut ws: Vec<f32> = rows.iter().take(40).map(|r| measure(&self.cell(c, r).text, false)).collect();
+    pub fn estimate(&self, c: &str, rows: &[Arc<Row>], pad: f32, mark: f32, measure: &dyn Fn(&str, bool) -> f32) -> f32 {
+        let texts: Vec<String> = rows.iter().take(40).map(|r| self.cell(c, r).text).collect();
+        let mut ws: Vec<f32> = texts.iter().map(|t| measure(t, false)).collect();
         ws.sort_by(f32::total_cmp);
-        let p90 = if ws.is_empty() { 0. } else { ws[(ws.len() - 1).min((ws.len() as f32 * 0.9).floor() as usize)] };
-        // 余白はセルの余白（左右）。見出しは並べ替えの印のぶん少し足す。+4 は字の端の丸め（ここを詰めると「…」が出やすい）
-        let pad = CELL_PAD * 2.;
+        // 数の列は数を途中で切らない（いちばん長い数に合わせる）。字の列は長い 1 割を「…」に任せる
+        let at = if numeric_texts(&texts) {
+            ws.len().saturating_sub(1)
+        } else {
+            (ws.len().saturating_sub(1)).min((ws.len() as f32 * 0.9).floor() as usize)
+        };
+        let p90 = ws.get(at).copied().unwrap_or(0.);
+        // 余白はいまのセルの余白（左右）。見出しは並べ替えの印のぶん少し足す。+4 は字の端の丸め（ここを詰めると「…」が出やすい）
+        let pad = pad * 2.;
         let head = measure(self.label(c), true) + pad + mark;
         (p90 + pad + 4.).max(head).clamp(AUTO_MIN, AUTO_MAX).round()
     }
@@ -949,6 +1035,62 @@ pub fn apply_body(body: &Value, cur: &Layout, columns: &[String]) -> (Layout, us
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 表の見せ方（列と文字）の決まりが LotScope（lotlist-columns.js）と同じ: 既定・範囲・行の高さ・詰め具合。
+    #[test]
+    fn look_rules() {
+        let d = Look::default();
+        assert_eq!((d.pad, d.overflow, d.freeze, d.gap), (10., Overflow::Ellipsis, 1, 3));
+        assert_eq!(d.row_pad(), 4.);
+        // 行の高さ: 字の段 18 ＋ 上下の余白 ＋ 線 1
+        assert_eq!(d.row_h(1), 27.);
+        assert_eq!(Look { gap: 1, ..d }.row_h(1), 21.);
+        assert_eq!(Look { gap: 5, ..d }.row_h(2), 59.);
+        // 壊れた覚えでも範囲に収める
+        let bad = Look { pad: f32::NAN, overflow: Overflow::Clip, freeze: 9, gap: 0 }.clean();
+        assert_eq!((bad.pad, bad.freeze, bad.gap), (PAD_DEFAULT, FREEZE_MAX, 1));
+        assert_eq!(Look { pad: 99.4, ..d }.clean().pad, PAD_MAX);
+        // 詰め具合: いまの組がどのおすすめか
+        assert_eq!(d.pack(), Some(1));
+        assert_eq!(Look { pad: 1., overflow: Overflow::Clip, ..d }.pack(), Some(3));
+        assert_eq!(Look { pad: 5., ..d }.pack(), None);
+        // 覚えの形（JSON）: 足りない鍵は既定で埋める
+        let l: Look = serde_json::from_str(r#"{"pad":4,"overflow":"wrap"}"#).unwrap();
+        assert_eq!((l.pad, l.overflow, l.freeze, l.gap), (4., Overflow::Wrap, 1, 3));
+    }
+
+    /// 数の列（8 割以上が数）はいちばん長い数に合わせ、字の列は長い 1 割を「…」に任せる。
+    #[test]
+    fn estimate_numbers_whole() {
+        let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        assert!(numeric_texts(&s(&["1", "2.5", "-3", "1,234", "1e-05", ""])));
+        assert!(!numeric_texts(&s(&["1", "abc", "x", "2"])));
+        assert!(!numeric_texts(&s(&["", " "])));
+        let mk = |vals: Vec<String>| {
+            let rows: Vec<Arc<Row>> = vals
+                .into_iter()
+                .enumerate()
+                .map(|(i, v)| {
+                    Arc::new(Row { path: format!("p{i}"), vals: [("c".to_string(), v)].into_iter().collect(), ..Default::default() })
+                })
+                .collect();
+            rows
+        };
+        let t = Table::new(Arc::new(Layout::default()), vec!["c".into()], Arc::new(RuleBook::default()));
+        let w = |s: &str, _h: bool| s.chars().count() as f32 * 8.;
+        // 数: 9 行が 1 桁・1 行が 10 桁 → 10 桁に合わせる（80 + 余白 20 + 4）
+        let mut v: Vec<String> = (0..9).map(|i| i.to_string()).collect();
+        v.push("1234567890".into());
+        assert_eq!(t.estimate("c", &mk(v), 10., 10., &w), 104.);
+        // 字: 19 行が 2 字・1 行が 20 字 → 長い 1 割は「…」に任せる（2 字 16 ＋ 余白 20 ＋ 4）
+        let mut v: Vec<String> = (0..19).map(|_| "ab".to_string()).collect();
+        v.push("abcdefghijabcdefghij".into());
+        assert_eq!(t.estimate("c", &mk(v), 10., 10., &w), 40.);
+        // 余白を詰めると幅も詰まる
+        let v: Vec<String> = (0..10).map(|_| "12345".to_string()).collect();
+        assert_eq!(t.estimate("c", &mk(v.clone()), 1., 10., &w), 46.);
+        assert_eq!(t.estimate("c", &mk(v), 10., 10., &w), 64.);
+    }
 
     /// 値の整え方が版 4.14 の JS と同じになる（columns_cases.json は JS に計算させて固めた答え。作った道具は git の履歴の columns_cases.mjs）。
     #[test]
