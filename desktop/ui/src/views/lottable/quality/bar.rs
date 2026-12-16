@@ -566,9 +566,7 @@ impl LotTable {
                     gate("lvLook", self.look_label())
                         .relative()
                         .child(self.look_anchor())
-                        .tooltip(tip(
-                            "列と文字: 詰め具合・セルの余白・入り切らない字・左に固定・行間（この PC で、ロット表と品質異常で同じ）",
-                        ))
+                        .tooltip(tip("並び・まとめ（列の値でまとめる）と、列と文字: 詰め具合・セルの余白・入り切らない字・左に固定・行間"))
                         .on_click(cx.listener(|this, _, _, cx| this.toggle_look(cx))),
                 )
             })
@@ -840,6 +838,7 @@ impl LotTable {
             .tooltip(tip(format!("{src_tip}\n押すと、元が変わっていないか今すぐ確かめて読み直します（ふだんは 1 分ごと）")))
             .on_click(cx.listener(|this, _, _, cx| this.reload(cx)))
             .child(if src.is_empty() { "元データ —".to_string() } else { src });
+        let gbar = self.group_bar(cx);
         let sort_chip = (!sorts.is_empty()).then(|| {
             let text = sorts.iter().map(|s| format!("{}{}", t.label(&s.column), s.arrow())).collect::<Vec<_>>().join(" › ");
             div()
@@ -926,6 +925,7 @@ impl LotTable {
                     .text_color(rgb(pal::ACC))
                     .child("ロット番号を押すと計算へ取り込み"),
             )
+            .children(gbar)
             .children(sort_chip)
     }
 

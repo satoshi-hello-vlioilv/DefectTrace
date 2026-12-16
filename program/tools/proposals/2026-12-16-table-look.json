@@ -1,7 +1,7 @@
 {
   "title": "版 5.5.0: 表（ロット表・品質異常）の見せ方を LotScope に揃える（列幅を詰める・余白と釣り合い・行を多く・取っ手で列幅を引きやすく）。列幅の取っ手を離しても付いてくる不具合を直す",
   "rule": "2026-10-17",
-  "evaluator": "採点の係（案を作っていない別のエージェント）。案 A〜E は作業ツリー /home/user/wt/look-A〜E で、今は /home/user/wt/look-now（origin/main 9b685b4）で、自分で shoot を流して撮った（A〜E: quality・quality-look・quality-tight・quality-drag・quality-headmenu・lot-table × 1728・1536・1280 の 18 枚ずつ、今: quality・lot-table × 3 幅の 6 枚、計 96 枚）。初めは言われたとおり look.rs だけを touch して撮ったが、同じ作り置き（target-wt）では作り直されず、A〜E が今と同じ画像になった（--probe drag も出ない）。lottable.rs・look.rs・examples/shoot.rs を touch して作り直させ（各案で Compiling defecttrace-ui を確かめ、画像の md5 が案ごとに違うことも確かめた）、撮り直した物で採点した。見た画像: 各案の 1728 と 1280 の全場面、1536 は quality-look と lot-table、LotScope の list-light.png と見比べた（約 45 枚を Read で直接開いた）。取っ手の不具合: 案 A で --probe drag は『引く前 73 → 引いて 133 → 離して動かした後 133・OK』。今の shoot.rs（origin/main）には --probe が無いので、案 A の作業ツリーを scratchpad に別に出し（git worktree・採点の後に消した）、取っ手の受け方だけを今の形（on_mouse_move で常に move_resize・on_mouse_up/on_mouse_up_out で end_resize）に戻して同じ probe を流し、『73 → 133 → 離して動かした後 293・離した後は付いてこない NG』を測った（離してもボタンを押さずに動かすと幅が付いてくる）。案 B〜E の取っ手の作りは A と同じ（look.rs の VARIANT だけが違うことを diff で確かめた）。",
+  "evaluator": "採点の係（案を作っていない別のエージェント）。案 A〜E は作業ツリー /home/user/wt/look-A〜E で、今は /home/user/wt/look-now（origin/main 9b685b4）で、自分で shoot を流して撮った（A〜E: quality・quality-look・quality-tight・quality-drag・quality-headmenu・lot-table × 1728・1536・1280 の 18 枚ずつ、今: quality・lot-table × 3 幅の 6 枚、計 96 枚）。初めは言われたとおり look.rs だけを touch して撮ったが、同じ作り置き（target-wt）では作り直されず、A〜E が今と同じ画像になった（--probe drag も出ない）。lottable.rs・look.rs・examples/shoot.rs を touch して作り直させ（各案で Compiling defecttrace-ui を確かめ、画像の md5 が案ごとに違うことも確かめた）、撮り直した物で採点した。見た画像: 各案の 1728 と 1280 の全場面、1536 は quality-look と lot-table、LotScope の list-light.png と見比べた（約 45 枚を Read で直接開いた）。取っ手の不具合: 案 A で --probe drag は『引く前 73 → 引いて 133 → 離して動かした後 133・OK』。今の shoot.rs（origin/main）には --probe が無いので、案 A の作業ツリーを scratchpad に別に出し（git worktree・採点の後に消した）、取っ手の受け方だけを今の形（on_mouse_move で常に move_resize・on_mouse_up/on_mouse_up_out で end_resize）に戻して同じ probe を流し、『73 → 133 → 離して動かした後 293・離した後は付いてこない NG』を測った（離してもボタンを押さずに動かすと幅が付いてくる）。案 B〜E の取っ手の作りは A と同じ（look.rs の VARIANT だけが違うことを diff で確かめた）。 2 回目（F〜J）: 作業ツリー /home/user/wt/look-F〜J と look-now（9b685b4）で、案を 1 つずつ順に、撮る前に lottable.rs・look.rs・quality/bar.rs・examples/shoot.rs を touch して撮った（各案で Compiling defecttrace-ui が出たことを確かめた。F〜J: quality・quality-look・quality-tight・quality-drag・lot-table × 1728・1536・1280 の 15 枚と --probe drag の 1 枚ずつ、今: quality・lot-table × 3 幅の 6 枚、計 86 枚）。案ごとに画像が違うことを md5 と画素の差（compare）で確かめた（G は表の幅、H は小窓、J は枠で差が出る。I は引いている場面だけが違う。ロット表の 1280 は 5 案とも同じ）。--probe drag は F・H・I・J が 73→133→133、G が 149→209→209 で、5 案とも離した後は付いてこない OK。見た画像: F の全場面（1728・1280 中心）、G・I・J の quality・tight・drag・look・lot-table、H の look（1728・1280）と tight-1536、今の quality と lot-table（約 25 枚を Read で直接開き、LotScope の list-light.png と見比べた）。",
   "rounds": [
     {
       "name": "1 回目",
@@ -136,10 +136,124 @@
     },
     {
       "name": "2 回目",
-      "images": "/tmp/claude-0/s/563643501172/scratchpad/score-r2/（F〜J: 採点の係が案ごとに撮った物）",
+      "images": "/tmp/claude-0/s/563643501172/scratchpad/score-r2/（F〜J・now: 採点の係が案ごと・今を撮った物。F〜J/probe/: --probe drag で撮った quality-1728）",
       "self_check": "作った者が案 F〜J を作業ツリー /home/user/wt/look-F〜J で撮り（quality・quality-look・quality-tight・quality-drag・lot-table × 1728・1536・1280。撮る前に lottable.rs・look.rs・quality/bar.rs・examples/shoot.rs を touch して作り直させた）、開いて確かめた。全 5 案で --probe drag は OK（F・H・I・J: 73→133→133、G: 149→209→209）。1 回目の採点の助言どおり、全案の土台を『表の見せ方 ▾（LotScope と同じ小窓）』に戻し（B の件数の行の切り替え・D の右クリックの段・E の名前の変更は外した）、行間の下に『いま n 行見えています（ふつうより ±n 行）』、下に『列の幅: すべての列を内容に合わせる』を置いた。見つけて直したこと: (1) 引いている列の見出しに幅だけを出したら、列名が消えて『133px』の後ろの『↔』が字の無い記号になった（F/quality-drag-1728）→ 『品種 133px』と列名＋幅にして、行に重ねず見出しの中に出す形にした（3 幅で見出しに収まるのを確かめた）。(2) 案 I の『内容に合わせた幅』の点線が描かれなかった（0px 幅の点線の縁は描かれない）→ 1px の線にした（I/quality-drag-1280 で品種の内容の幅に線が出るのを確かめた）。(3) 案 H の型の札が 1280 で小窓の下が窓の下端（状態の行）に近すぎた → 札の絵の高さを 3 行分→2.4 行分に縮めた。案 G は余りを内容に合わせた列へ割合で配るので、1728 で表が枠いっぱいになる（発生日などが広がる）ことを確かめた。案 J は枠が表の幅まで縮み、縦の棒が表のすぐ右に来るのを確かめた（1728・1280）。",
-      "proposals": {},
-      "baseline": {}
+      "proposals": {
+        "F 小窓＋見えている行数・列幅の数を見出しに（土台）": {
+          "score": {
+            "order": 8,
+            "chunk": 8,
+            "hierarchy": 7,
+            "visual": 8,
+            "steps": 8,
+            "effortless": 8,
+            "intuitive": 9,
+            "form": 9,
+            "place": 9,
+            "layout": 7,
+            "tone": 8
+          },
+          "minus": [],
+          "seen": "帯の『表の見せ方 ▾』で LotScope と同じ並び・言葉の小窓（詰め具合・見本・セルの余白・入り切らない字・左に固定・行間）、行間の下に『いま 30 行見えています』、下に『列の幅 すべての列を内容に合わせる』（F/quality-look-1728・1280。1280 でも切れず 1 段）。表は枠に入り、11 列が約 1026px に詰まる（F/quality-1728）。最も詰めるで 41 行（F/quality-tight-1728。今は 31 行）。引いているあいだ、引いている列の見出しが『品種 133px』と橙の字になり、列の右端に橙の縦線（F/quality-drag-1728・1280）。1 回目の C の札のように行を隠さない。--probe drag は 73→133→離して動かした後 133・OK。行数の札は見えている行より 1 行少なく出る（F/quality-look-1728 は『いま 30 行』で表には L7420D0〜L7390D0 の 31 行、F/quality-look-1280 は『14 行』で 15 行見える）。足りない所: 1728 では表が枠の左半分（〜1046px）だけで、枠の右 1100px が空の箱になる（F/quality-1728。LotScope の一覧は列が枠いっぱいに並ぶ）。"
+        },
+        "G 余りの幅を内容に合わせた列へ配り表を枠いっぱいに": {
+          "score": {
+            "order": 8,
+            "chunk": 7,
+            "hierarchy": 7,
+            "visual": 7,
+            "steps": 8,
+            "effortless": 7,
+            "intuitive": 6,
+            "form": 9,
+            "place": 9,
+            "layout": 7,
+            "tone": 8
+          },
+          "minus": [],
+          "seen": "F に加え、表が枠より狭いと余りを列へ割合で配る。1728 では表が枠いっぱい（G/quality-1728。発生日 約 360px・不良名 170px など）。空の箱は無くなるが、列の間が大きく開き、行を横に目で追いにくい（ロット番号から備考まで 2100px）。最も詰めるにしても列の幅が詰まらず、字の間だけが開く（G/quality-tight-1728。詰めた効果が横に出ず、利用者の頼み『詰めて表示』とずれる）。品種を引いて広げると、ほかの列（ロット番号・発生日など）が勝手に狭くなる（G/quality-drag-1728 と G/quality-1728 を比べた）。掴んだ列以外も動くので、取っ手が見たとおりに動かない。probe は 149→209→209・OK（引く前の幅が配られた 149px）。ロット表は列が多く余りが無いので F と同じ（G/lot-table-1280 は F と画素まで同じ）。行数の札は見えている行より 1 行少なく出る（F/quality-look-1728 は『いま 30 行』で表には L7420D0〜L7390D0 の 31 行、F/quality-look-1280 は『14 行』で 15 行見える）。"
+        },
+        "H 小窓の頭に型の札（絵と行数）": {
+          "score": {
+            "order": 8,
+            "chunk": 8,
+            "hierarchy": 8,
+            "visual": 9,
+            "steps": 9,
+            "effortless": 7,
+            "intuitive": 9,
+            "form": 7,
+            "place": 8,
+            "layout": 7,
+            "tone": 8
+          },
+          "minus": [],
+          "seen": "F の小窓の頭に 4 つの型の札（ゆったり 25 行・ふつう 30 行・詰める 36 行・最も詰める 39 行。1280 では 12・14・17・19 行。H/quality-look-1728・1280）。1 押しで余白・入り切らない字・行間がまとめて変わり、行数で選べる。選んだ札は青の枠。ただし札のすぐ下の『詰め具合』も『ゆったり｜ふつう｜詰める｜最も詰める』と同じ言葉で、中身が違う（札は行間も変える、詰め具合は変えない）。同じ言葉が 1 つの小窓に 2 か所あり、どちらを押せばよいか考えさせる。小窓が高くなり、1280 では状態の行のすぐ上まで届く（H/quality-look-1280。切れはしない）。札の行数も見えている行より少なめ（最も詰めるの札は 39 行、H/quality-tight-1536 と同じ設定の F/quality-tight-1728 は 41 行見える）。表・取っ手は F と同じ（probe 73→133→133・OK）。"
+        },
+        "I 引いているとき内容に合わせた幅の線と吸い付き": {
+          "score": {
+            "order": 8,
+            "chunk": 8,
+            "hierarchy": 7,
+            "visual": 8,
+            "steps": 8,
+            "effortless": 8,
+            "intuitive": 9,
+            "form": 9,
+            "place": 9,
+            "layout": 7,
+            "tone": 8
+          },
+          "minus": [
+            {
+              "kind": "overlap",
+              "where": "I/quality-drag-1728・I/quality-drag-1280 の品種の見出し: 内容に合わせた幅の青い縦線が、見出しの『品種 133px』の字（「1」と「33」の間）を貫いて重なる"
+            }
+          ],
+          "seen": "F に加え、引いているあいだ内容に合わせた幅に細い青の線を引き、6px 以内なら吸い付いて見出しに『（内容）』と出す（I/quality-drag-1728・1280）。目安が見えるのは良いが、線の意味が画面のどこにも書かれていない（橙の線と青の線の 2 本が並び、どちらが今の幅か考えさせる）。線は見出しの字の上を通る。そのほかは F と同じ（I/quality-look-1728 は F と 67 画素差、probe 73→133→133・OK）。"
+        },
+        "J 枠を表の幅まで縮める": {
+          "score": {
+            "order": 8,
+            "chunk": 8,
+            "hierarchy": 7,
+            "visual": 8,
+            "steps": 8,
+            "effortless": 8,
+            "intuitive": 9,
+            "form": 9,
+            "place": 9,
+            "layout": 8,
+            "tone": 8
+          },
+          "minus": [],
+          "seen": "F に加え、表の枠が表の幅で終わり、縦の棒が表のすぐ右に来る（J/quality-1728 は枠が 1060px で閉じる。J/quality-tight-1280 も同じ）。F の『枠の右半分が空の箱』が無くなり、表が 1 つのまとまりとして見える。引いて広げると枠も一緒に広がる（J/quality-drag-1536）。列は詰めたまま（G のように開かない）。ロット表は列が多いので枠いっぱい（J/lot-table-1728）で、1280 は F と同じ（横に送る）。小窓・取っ手の線と見出しの幅は F と同じ（J/quality-look-1728。probe 73→133→133・OK）。行数の札は見えている行より 1 行少なく出る（F/quality-look-1728 は『いま 30 行』で表には L7420D0〜L7390D0 の 31 行、F/quality-look-1280 は『14 行』で 15 行見える）。足りない所: 1728 では枠の右に窓の地の白が広く残る（空の箱ではないが、LotScope のように列が窓を埋める見た目ではない）。"
+        }
+      },
+      "baseline": {
+        "今（9b685b4）": {
+          "score": {
+            "order": 7,
+            "chunk": 6,
+            "hierarchy": 7,
+            "visual": 5,
+            "steps": 5,
+            "effortless": 5,
+            "intuitive": 3,
+            "form": 7,
+            "place": 7,
+            "layout": 6,
+            "tone": 8
+          },
+          "minus": [
+            {
+              "kind": "lost",
+              "where": "取っ手（now/quality-1728 の見出しの区切り）: 引いて離した後、ボタンを押さずに動かすと幅が付いてくる（1 回目に測った 73→133→293px・NG。今の shoot.rs には --probe が無いので 1 回目の測りを引いた）。列幅を決める操作が終わらない"
+            }
+          ],
+          "seen": "表は枠が無く窓の左端に付き、列は広め（11 列で約 1250px。now/quality-1728）。帯は『表示列・Excel に出力・CSV』だけで、余白・行間・入り切らない字・左に固定を変える所が無い。1728 で 31 行・1280 で 15 行（now/quality-1280）。ロット表も『表の見せ方』が無く、1280 で右の列が切れて横に送る（now/lot-table-1280。案も横に送るが列は詰まる）。"
+        }
+      }
     }
   ]
 }

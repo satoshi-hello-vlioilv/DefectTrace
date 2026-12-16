@@ -8,9 +8,8 @@ use super::*;
 use gpui::{Anchor, Subscription};
 use gpui_component::slider::{SliderEvent, SliderState};
 
-/// 案（採点の回）。決めた後は、決めた案の物だけを残す。
-pub(super) const VARIANT: u8 = b'F';
-
+/// 小窓の名前（帯のボタンと同じ。LotScope と同じ言葉）
+const LOOK_TITLE: &str = "表の見せ方";
 /// 見本の列の幅（LotScope の SAMPLE_W）。
 const SAMPLE_W: f32 = 124.;
 /// 小窓の幅。
@@ -26,7 +25,7 @@ pub(super) struct LookPop {
 impl LotTable {
     /// 帯の「表の見せ方 ▾」（押すと小窓。もう一度押すと閉じる）。呼ぶ側が帯の形のボタンに包む。
     pub(super) fn look_label(&self) -> Div {
-        div().flex().items_center().gap(u(4.)).child(self.look_title()).child(div().text_size(u(fs::XS)).child("▾"))
+        div().flex().items_center().gap(u(4.)).child(LOOK_TITLE).child(div().text_size(u(fs::XS)).child("▾"))
     }
 
     /// ボタンの場所を覚える（小窓をボタンの右下に揃える）。
@@ -107,7 +106,8 @@ impl LotTable {
     pub(super) fn rows_visible(&self, look: &Look) -> usize {
         let h = f32::from(self.grid_at.get().size.height);
         let frow = if self.qs.is_some() { quality::FROW_H } else { 0. };
-        ((h - look.head_h() - frow - crate::widgets::BAR_GUTTER) / look.row_h(1)).floor().max(0.) as usize
+        // 下の送りの棒の空きは送ったときの余白で、見える行は枠の線の内側の全部（撮った画像で数えて確かめた）
+        ((h - look.head_h() - frow - 2.) / look.row_h(1)).floor().max(0.) as usize
     }
 
     /// 小窓（帯のボタンの右下に揃える）。
@@ -272,9 +272,7 @@ impl LotTable {
             .pb(u(6.))
             .child(div().font_weight(FontWeight::EXTRA_BOLD).child("列と文字"))
             .child(div().text_size(u(fs::SM)).text_color(rgb(pal::SUB)).child("列を狭めても読めるように詰め方を決めます"));
-        let top = self.look_extra_top(cx);
-        let bottom = self.look_extra_bottom(cx);
-        let e = false;
+        let bottom = self.look_bottom(cx);
         let base = self.rows_visible(&Look::default());
         let now = self.rows_visible(&l);
         let visible = Some(if now == base {
@@ -282,20 +280,21 @@ impl LotTable {
         } else {
             format!("いま {now} 行見えています（ふつうより {}{} 行）", if now > base { "+" } else { "−" }, now.abs_diff(base))
         });
+        let arr = self.arrange_section(cx);
         let body = div()
             .flex()
             .flex_col()
-            .child(div().pb(u(8.)).font_weight(FontWeight::EXTRA_BOLD).child(self.look_title()))
-            .children(top)
+            .child(div().pb(u(8.)).font_weight(FontWeight::EXTRA_BOLD).child(LOOK_TITLE))
+            .child(arr)
             .child(head)
-            .when(!e, |d| d.child(row("詰め具合", None, packs.into_any_element())))
+            .child(row("詰め具合", None, packs.into_any_element()))
             .child(row("見本", Some("同じ幅の列"), sample.into_any_element()))
             .child(row("セルの余白", None, pad_row.into_any_element()))
             .child(row("入り切らない字", None, ovs.into_any_element()))
             .child(row("左に固定", Some("押した列まで"), fmap.into_any_element()))
             .child(row("行間", None, gap_row.into_any_element()))
             .children(visible.map(|v| div().pl(u(106.)).pb(u(4.)).text_size(u(fs::SM)).text_color(rgb(pal::SUB)).child(v)))
-            .children(bottom);
+            .child(bottom);
         let card = div()
             .id("lookPop")
             .occlude()
@@ -325,30 +324,15 @@ impl LotTable {
     }
 }
 
-// ================================================================ 案ごとの足し（採点の回。決めた後は決めた案の物だけを残す）
-
-/// 案 H の型: [名前, 余白, 入り切らない字, 行間]。
-const DENSITIES: [(&str, f32, Overflow, usize); 4] = [
-    ("ゆったり", 12., Overflow::Ellipsis, 4),
-    ("ふつう", 10., Overflow::Ellipsis, 3),
-    ("詰める", 4., Overflow::Ellipsis, 2),
-    ("最も詰める", 1., Overflow::Clip, 1),
-];
-/// 案 I: 引いているとき、内容に合わせた幅にこの px 以内で吸い付く。
-const SNAP: f32 = 6.;
+// ================================================================ 引いているときの目印・枠の幅・列の幅をまとめて
 
 impl LotTable {
-    pub(super) fn look_title(&self) -> &'static str {
-        "表の見せ方"
-    }
-
-    /// 幅を引いているあいだ、列の右端に縦の線（離すまで。幅の数は見出しに出す）。案 I は内容に合わせた幅に点線。
+    /// 幅を引いているあいだ、列の右端に縦の線（離すまで。幅の数は見出しに出す: 行の中身に重ねない）。
     pub(super) fn drag_guide(&self, cols: &[String], widths: &[f32], f: usize, sx: f32) -> Option<AnyElement> {
         let r = self.resize.as_ref()?;
         let i = cols.iter().position(|c| *c == r.col)?;
         let left: f32 = widths[..i].iter().sum::<f32>() - if i >= f { sx } else { 0. };
         let x = left + widths[i];
-        let auto = (VARIANT == b'I').then(|| self.auto_width_of(&r.col)).flatten();
         Some(
             div()
                 .absolute()
@@ -357,58 +341,19 @@ impl LotTable {
                 .left_0()
                 .right_0()
                 .child(div().absolute().top_0().bottom_0().left(px(x - 1.)).w(px(2.)).bg(rgb(SORTED)))
-                .children(
-                    auto.filter(|a| (a - widths[i]).abs() > 0.5)
-                        .map(|a| div().absolute().top_0().bottom_0().left(px(left + a - 1.)).w(px(1.)).bg(rgb(pal::ACC))),
-                )
                 .into_any_element(),
         )
     }
 
-    /// 案 I: 内容に合わせたときの幅（見積もりの覚え。まだ見積もっていなければ None）。
-    pub(super) fn auto_width_of(&self, c: &str) -> Option<f32> {
-        self.auto_est.get(c).copied()
-    }
-
-    /// 案 I: 引いた幅を、内容に合わせた幅の近くなら吸い付かせる。
-    pub(super) fn snap_width(&self, c: &str, w: f32) -> f32 {
-        match (VARIANT == b'I').then(|| self.auto_width_of(c)).flatten() {
-            Some(a) if (a - w).abs() <= SNAP => a,
-            _ => w,
-        }
-    }
-
-    /// 引いている列の見出しに出す、いまの幅（案 I は内容に合わせた幅に吸い付いたら「＝内容」）。
+    /// 引いている列の見出しに出す、列名といまの幅（「品種 133px」）。
     pub(super) fn drag_label(&self, c: &str, label: &str, w: f32) -> Option<String> {
         self.resize.as_ref().filter(|r| r.col == c)?;
-        let snapped = VARIANT == b'I' && self.auto_width_of(c).is_some_and(|a| (a - w).abs() < 0.5);
-        Some(format!("{label} {w}px{}", if snapped { "（内容）" } else { "" }))
+        Some(format!("{label} {w}px"))
     }
 
-    /// 案 G: 表が枠より狭いとき、余りを内容に合わせた列へ幅の割合で配る（手で決めた列はそのまま）。
-    pub(super) fn fill_widths(&mut self, cols: &[String], mut widths: Vec<f32>) -> Vec<f32> {
-        if VARIANT != b'G' {
-            return widths;
-        }
-        let avail = f32::from(self.grid_at.get().size.width) - crate::widgets::BAR_GUTTER - 2.;
-        let total: f32 = widths.iter().sum();
-        let l = self.st.get(&self.tgt);
-        let auto: f32 = cols.iter().zip(&widths).filter(|(c, _)| l.width(c).is_none()).map(|(_, w)| w).sum();
-        if avail <= total || auto <= 0. {
-            return widths;
-        }
-        let k = (avail - total) / auto;
-        for (c, w) in cols.iter().zip(widths.iter_mut()) {
-            if l.width(c).is_none() {
-                *w = (*w * (1. + k)).floor();
-            }
-        }
-        widths
-    }
-
-    /// 案 J: 表の枠を表の幅までに縮める（右に空の箱を残さない）。
-    pub(super) fn frame_w(&self, total: f32) -> Option<f32> {
-        (VARIANT == b'J').then_some(total + crate::widgets::BAR_GUTTER + 2.)
+    /// 表の枠を表の幅までに縮める（右に空の箱を残さない。縦の棒が表のすぐ右に来る）。
+    pub(super) fn frame_w(&self, total: f32) -> f32 {
+        total + crate::widgets::BAR_GUTTER + 2.
     }
 
     /// すべての列の手で決めた幅を外して、内容に合わせる（固定した列はそのまま）。
@@ -420,114 +365,32 @@ impl LotTable {
         self.rerender(cx);
     }
 
-    /// 案 H: 小窓の頭に、詰め具合と行間をまとめた型の札（絵・見える行の数）。
-    fn look_extra_top(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if VARIANT != b'H' {
-            return None;
-        }
-        let l = self.look;
-        let mut cards = div().flex().gap(u(8.)).pb(u(10.));
-        for (i, (name, pad, ov, gap)) in DENSITIES.iter().enumerate() {
-            let (pad, ov, gap) = (*pad, *ov, *gap);
-            let lk = Look { pad, overflow: ov, gap, ..l };
-            let on = l.pad == pad && l.overflow == ov && l.gap == gap;
-            let n = self.rows_visible(&lk);
-            // 絵: 行の高さと余白を縮めて描いた 3 行
-            let rh = lk.row_h(1) * 0.75;
-            let mut pic = div()
-                .w_full()
-                .flex()
-                .flex_col()
-                .bg(rgb(pal::PANE))
-                .border_1()
-                .border_color(rgb(pal::LINE2))
-                .rounded(u(4.))
-                .overflow_hidden();
-            for k in 0..4 {
-                pic = pic.child(
-                    div()
-                        .h(px(rh))
-                        .flex()
-                        .items_center()
-                        .gap(px(pad * 0.5 + 2.))
-                        .px(px(pad * 0.5 + 2.))
-                        .bg(rgb(if k % 2 == 1 { ODD } else { pal::PANE }))
-                        .border_b_1()
-                        .border_color(rgb(pal::LINE2))
-                        .child(div().w(px(18.)).h(px(4.)).rounded(px(2.)).bg(rgb(pal::ACC)))
-                        .child(div().w(px(22.)).h(px(4.)).rounded(px(2.)).bg(rgb(0xb7c2cf)))
-                        .child(div().w(px(14.)).h(px(4.)).rounded(px(2.)).bg(rgb(0xb7c2cf))),
-                );
-            }
-            cards = cards.child(
-                div()
-                    .id(SharedString::from(format!("lkD{i}")))
-                    .flex_1()
-                    .flex()
-                    .flex_col()
-                    .gap(u(4.))
-                    .p(u(6.))
-                    .rounded(u(8.))
-                    .cursor_pointer()
-                    .map(|d| {
-                        if on {
-                            d.border_2().border_color(rgb(pal::ACC)).bg(rgb(pal::ACCBG))
-                        } else {
-                            d.border_1().border_color(rgb(pal::LINE)).hover(|s| s.border_color(rgb(pal::ACC)))
-                        }
-                    })
-                    // 絵の高さは型ごとに違うので、絵の場所をいちばん高い型の高さに取って名前の段を揃える
-                    .child(div().h(px(Look { gap: 4, ..l }.row_h(1) * 2.4 + 2.)).overflow_hidden().child(pic))
-                    .child(
-                        div()
-                            .flex()
-                            .justify_between()
-                            .child(div().font_weight(FontWeight::BOLD).when(on, |d| d.text_color(rgb(pal::ACC))).child(*name))
-                            .child(div().text_size(u(fs::XS)).text_color(rgb(pal::SUB)).child(format!("{n} 行"))),
-                    )
-                    .tooltip(tip(format!(
-                        "余白 左右{pad}px・{}・行間 {}",
-                        OVERFLOWS.iter().find(|x| x.0 == ov).map_or("", |x| x.1),
-                        GAPS[gap - 1].0
-                    )))
-                    .on_click(cx.listener(move |me, _, w, cx| {
-                        let look = Look { pad, overflow: ov, gap, ..me.look };
-                        me.put_look(look, cx);
-                        me.sync_sliders(w, cx);
-                    })),
-            );
-        }
-        Some(cards.into_any_element())
-    }
-
     /// 小窓の下: 見えている行の数と、列の幅をまとめて内容に合わせる。
-    fn look_extra_bottom(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn look_bottom(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let n = {
             let l = self.st.get(&self.tgt);
             l.widths.keys().filter(|c| !l.locks.contains(c)).count()
         };
-        Some(
-            div()
-                .flex()
-                .items_center()
-                .gap(u(10.))
-                .pt(u(8.))
-                .border_t_1()
-                .border_color(rgb(pal::LINE2))
-                .child(div().w(u(96.)).flex_none().text_color(rgb(pal::SUB)).font_weight(FontWeight::BOLD).child("列の幅"))
-                .child(
-                    crate::widgets::btn(
-                        "lkAutoAll",
-                        if n > 0 {
-                            format!("すべての列を内容に合わせる（手で決めた {n} 列）")
-                        } else {
-                            "すべての列を内容に合わせる".to_string()
-                        },
-                    )
-                    .tooltip(tip("見出しの取っ手で決めた幅を外し、見出しと値に合わせて詰め直します（固定した列はそのまま）"))
-                    .on_click(cx.listener(|me, _, _, cx| me.auto_all(cx))),
+        div()
+            .flex()
+            .items_center()
+            .gap(u(10.))
+            .pt(u(8.))
+            .border_t_1()
+            .border_color(rgb(pal::LINE2))
+            .child(div().w(u(96.)).flex_none().text_color(rgb(pal::SUB)).font_weight(FontWeight::BOLD).child("列の幅"))
+            .child(
+                crate::widgets::btn(
+                    "lkAutoAll",
+                    if n > 0 {
+                        format!("すべての列を内容に合わせる（手で決めた {n} 列）")
+                    } else {
+                        "すべての列を内容に合わせる".to_string()
+                    },
                 )
-                .into_any_element(),
-        )
+                .tooltip(tip("見出しの取っ手で決めた幅を外し、見出しと値に合わせて詰め直します（固定した列はそのまま）"))
+                .on_click(cx.listener(|me, _, _, cx| me.auto_all(cx))),
+            )
+            .into_any_element()
     }
 }
