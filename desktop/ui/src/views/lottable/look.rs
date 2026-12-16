@@ -206,8 +206,9 @@ impl LotTable {
                 ),
             );
         }
-        // 左に固定: 先頭の列を小さな列の図で出し、押した列までを固定（📌）。いちばん左の「しない」で外す
-        let cols: Vec<String> = self.view.as_ref().map(|v| v.cols.iter().take(FREEZE_MAX + 2).cloned().collect()).unwrap_or_default();
+        // 左に固定: 先頭の列を小さな列の図で出し、押した列までを固定（📌）。いちばん左の「しない」で外す。
+        // 固定できる数（FREEZE_MAX）の 1 つ先まで出す（押せない列で上限が分かる。1 段に収める）
+        let cols: Vec<String> = self.view.as_ref().map(|v| v.cols.iter().take(FREEZE_MAX + 1).cloned().collect()).unwrap_or_default();
         let t = self.view.as_ref().map(|v| v.table.clone());
         let fz = l.freeze;
         let mut fmap = div().flex().flex_wrap().gap(u(4.)).child(
@@ -230,7 +231,7 @@ impl LotTable {
                 .h(u(26.))
                 .flex()
                 .items_center()
-                .max_w(u(140.))
+                .max_w(u(92.))
                 .border_1()
                 .rounded(u(4.))
                 .text_size(u(fs::SM))
