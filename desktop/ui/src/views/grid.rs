@@ -16,8 +16,8 @@ pub use band::LoadBand;
 use crate::model::{key_of, model, Item, ModelEvent, View};
 use crate::prefs::{pref, set_pref};
 use crate::theme::{fs, mono_font, pal, u, ui_font};
-use crate::views::{classify, pairs, views, DragImages, DragPreview, Scene};
-use crate::widgets::{empty, seg, seg_btn, tip};
+use crate::views::{classify, pairs, report, views, DragImages, DragPreview, Scene};
+use crate::widgets::{btn, btn_primary, empty, seg, seg_btn, tip};
 use gpui::prelude::*;
 use gpui::{
     canvas, div, list, px, rgb, AnyElement, App, ClickEvent, Context, Entity, FontWeight, Hsla, Image, ListAlignment, ListOffset,
@@ -27,6 +27,9 @@ use serde_json::Value;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 use std::sync::Arc;
+
+/// 選びの帯が一覧の下を覆う高さ（一覧の最後の段を帯の上まで送れるよう、下に空ける）。
+const SELECT_BAR_ROOM: f32 = 56.0;
 
 /// 覚えておく縮小画像の数（超えたら古い物から捨てる）。
 const THUMB_KEEP: usize = 3000;
@@ -440,6 +443,109 @@ impl GridView {
         cx.notify();
     }
 
+    /// 印刷・PDF に渡す画像（並べた順の番号）: 選んだ画像があればそれ、無ければ一覧に見えている（絞った）画像。→ (番号, 選んだ物か)
+    pub fn report_targets(&self, cx: &App) -> (Vec<usize>, bool) {
+        let m = model(cx).read(cx);
+        let cur = m.current().map(Item::mkey);
+        let shown: Vec<usize> =
+            if self.order.is_empty() { (0..m.items.len()).filter(|&i| m.shown(&m.items[i])).collect() } else { self.order.clone() };
+        if !self.picked.is_empty() || cur.is_some() {
+            let sel: Vec<usize> = shown.iter().copied().filter(|&i| self.is_picked(&m.items[i].mkey(), cur.as_deref())).collect();
+            if !sel.is_empty() {
+                return (sel, true);
+            }
+        }
+        (shown, false)
+    }
+
+    /// 選びの帯（画像を選ぶと一覧の下に浮く）: 何枚を選んでいるか・印刷・PDF（主）・大きく見る・選びを解く。
+    /// 選んでいないときは出さない。表示中の全部を渡す入口は、絞りの帯の右端の「⎙ 印刷」の 1 か所だけ（この帯には置かない。
+    /// 同じ「表示中すべて」の入口を 2 か所に出さない）。
+    fn select_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let m = model(cx).read(cx);
+        if m.lot.is_none() || m.view != View::Grid {
+            return None;
+        }
+        let (its, sel) = self.report_targets(cx);
+        if !sel || its.is_empty() {
+            return None;
+        }
+        let n = its.len();
+        let lot = m.lot.as_ref().map(|l| l.path.clone()).unwrap_or_default();
+        let sep = || div().w(px(1.)).h(u(20.)).bg(rgb(pal::HEAD_LINE));
+        let me = cx.entity();
+        let print = btn_primary("selReport", "⎙ 印刷・PDF")
+            .tooltip(tip(
+                "選んだ画像を、ロットの基本情報と一緒に紙に並べ、PDF に保存する・印刷する（Ctrl+P。表示中の全部なら、上の絞りの帯の「⎙ 印刷」）",
+            ))
+            .on_click(move |_, w, cx| {
+                let (its, _) = views(cx).grid.read(cx).report_targets(cx);
+                let items = &model(cx).read(cx).items;
+                let picks: Vec<report::Pick> = its.iter().filter_map(|&i| items.get(i)).map(report::Pick::from).collect();
+                report::open_from(&lot, picks, "選んだ画像", w, cx);
+            });
+        let big = btn("selBig", "⤢ 大きく見る")
+            .bg(rgb(pal::HEAD))
+            .border_color(rgb(pal::HEAD_LINE))
+            .text_color(rgb(pal::PANE))
+            .tooltip(tip("選んでいる画像を拡大の窓で開く（ダブルクリック・Enter と同じ。窓の中で ← → で送る）"))
+            .on_click(|_, _, cx| views(cx).viewer.update(cx, |v, cx| v.show(cx)));
+        let clear = btn("selClear", "✕ 選びを解く")
+            .bg(rgb(pal::HEAD))
+            .border_color(rgb(pal::HEAD_LINE))
+            .text_color(rgb(pal::PANE))
+            .tooltip(tip("選びを解いて、この帯を閉じる"))
+            .on_click(move |_, _, cx| {
+                me.update(cx, |g, cx| {
+                    g.picked.clear();
+                    g.anchor = None;
+                    cx.notify();
+                });
+                model(cx).update(cx, |m, cx| m.deselect(cx));
+            });
+        Some(
+            div()
+                .absolute()
+                .left_0()
+                .right_0()
+                .bottom(u(12.))
+                .pr(px(crate::widgets::BAR_GUTTER))
+                .flex()
+                .justify_center()
+                .child(
+                    div()
+                        .id("selBar")
+                        .flex()
+                        .items_center()
+                        .gap(u(10.))
+                        .px(u(14.))
+                        .py(u(6.))
+                        .rounded(u(8.))
+                        .bg(rgb(pal::HEAD))
+                        .text_color(rgb(pal::PANE))
+                        .shadow_lg()
+                        .whitespace_nowrap()
+                        .occlude()
+                        .child(
+                            div()
+                                .flex()
+                                .items_baseline()
+                                .gap(u(4.))
+                                .child(
+                                    div().font_family(mono_font()).font_weight(FontWeight::BOLD).text_size(u(fs::LG)).child(n.to_string()),
+                                )
+                                .child("枚を選択中"),
+                        )
+                        .child(sep())
+                        .child(print)
+                        .child(sep())
+                        .child(big)
+                        .child(clear),
+                )
+                .into_any_element(),
+        )
+    }
+
     /// ドラッグで運ぶ物: 選んだ中のカードなら選んだ全部（並べた順）、そうでなければその 1 枚。
     fn drag_of(&self, it: &Item, cur: Option<&str>, items: &[Item]) -> DragImages {
         let key = it.mkey();
@@ -640,6 +746,8 @@ impl Render for GridView {
             self.rebuild(cx);
         }
         let narrowed_empty = self.rows.is_empty() && model(cx).read(cx).narrowed();
+        let bar = self.select_bar(cx);
+        let bar_pad = if bar.is_some() { SELECT_BAR_ROOM } else { 0.0 };
         let rows = self.rows.clone();
         let this = cx.entity().downgrade();
         div()
@@ -658,11 +766,12 @@ impl Render for GridView {
                 })
                 .flex_1()
                 .size_full()
-                .pb(u(8.))
+                .pb(u(8. + bar_pad))
                 .pr(px(crate::widgets::BAR_GUTTER)),
             )
             // 送りの棒は止まっていても出す（続きがあると分かるように。木・ブロック・ロット表と同じ widgets の棒）
             .child(crate::widgets::vbar(&self.list))
+            .children(bar)
             .into_any_element()
     }
 }
@@ -734,6 +843,35 @@ impl Render for GridToolbar {
     }
 }
 
+/// 選んでいないときも届く印刷の入口（絞りの帯の右端、表示中の枚数の隣。filters の FilterBar が置く）。選びに依らず、
+/// 一覧に見えている画像を全部渡す（選んだ画像だけを渡すのは、選ぶと出る下の選びの帯）。1280 幅でも帯が折れない短い字にし、
+/// 何枚を渡すかは隣の枚数と字の説明で示す。画像一覧のときだけ。
+pub fn print_shown_button(cx: &App) -> Option<gpui::Stateful<gpui::Div>> {
+    let m = model(cx).read(cx);
+    if m.view != View::Grid || m.lot.is_none() {
+        return None;
+    }
+    let n = m.items.iter().filter(|it| m.shown(it)).count();
+    if n == 0 {
+        return Some(
+            crate::views::filters::fbtn("fPrint", "⎙ 印刷").text_color(rgb(pal::FAINT)).tooltip(tip("印刷・PDF にする画像がありません")),
+        );
+    }
+    let lot = m.lot.as_ref().map(|l| l.path.clone()).unwrap_or_default();
+    Some(
+        crate::views::filters::fbtn("fPrint", "⎙ 印刷")
+            .tooltip(tip(format!(
+                "表示中の {n} 枚すべてを、ロットの基本情報と一緒に紙に並べ、PDF に保存する・印刷する（選んだ画像だけなら、選ぶと下に出る帯の「印刷・PDF」。Ctrl+P は選んでいれば選んだ画像、無ければ表示中の画像）"
+            )))
+            .on_click(move |_, w, cx| {
+                // 押したときに見えている物を渡す
+                let m = model(cx).read(cx);
+                let picks: Vec<report::Pick> = m.items.iter().filter(|it| m.shown(it)).map(report::Pick::from).collect();
+                report::open_from(&lot, picks, "表示中の画像", w, cx);
+            }),
+    )
+}
+
 // ================================================================ 撮影の場面
 /// 2 枚目から 4 枚目を Ctrl・Shift で選んだ状態（選んだ全部がドラッグで運ばれる）。
 fn select_many(_: &mut Window, cx: &mut App) {
@@ -757,5 +895,29 @@ fn three_cols(_: &mut Window, cx: &mut App) {
 
 /// 撮影の場面（examples/shoot.rs が撮る）。
 pub fn scenes() -> Vec<Scene> {
-    vec![Scene { name: "grid-select", run: select_many, settle_ms: 600 }, Scene { name: "grid-cols3", run: three_cols, settle_ms: 800 }]
+    vec![
+        Scene { name: "grid-select", run: select_many, settle_ms: 600 },
+        // 3 枚を選んで Ctrl+P（選んだ画像で印刷・PDF の小窓が開く）
+        Scene {
+            name: "print-ctrl-p",
+            run: |w, cx| {
+                select_many(w, cx);
+                crate::views::report::open_for_lot(w, cx);
+            },
+            settle_ms: 1500,
+        },
+        Scene { name: "grid-cols3", run: three_cols, settle_ms: 800 },
+        // 選びを解いた（選びの帯が消える）
+        Scene {
+            name: "grid-unselect",
+            run: |_, cx| {
+                views(cx).grid.update(cx, |g, cx| {
+                    g.picked.clear();
+                    cx.notify();
+                });
+                model(cx).update(cx, |m, cx| m.deselect(cx));
+            },
+            settle_ms: 600,
+        },
+    ]
 }

@@ -67,6 +67,10 @@ pub struct App {
     session: crate::presence::Session,
     /// 画像の特徴（仕分け・物差しの推定。ロット・画像の組ごとに最近の 3 つ）
     feats: Mutex<Vec<(LotKey, Arc<LotFeats>)>>,
+    /// 転写・ピッチ計算のマスタ（10 秒覚える。src/calc.rs）
+    calc: crate::calc::MasterCache,
+    /// ロット検索（LotDsp。src/lotdsp）
+    pub lotdsp: Arc<crate::lotdsp::LotDsp>,
 }
 
 /// ロット・画像の組（覚えの鍵）
@@ -210,6 +214,7 @@ impl App {
         if let Some(o) = how.as_object_mut() {
             o.remove("equipments");
         }
+        let lotdsp = crate::lotdsp::LotDsp::new(&cfg.home, crate::masters::lotscope_homes());
         let lotstore = crate::lotstore::LotStore::open(&cfg.home, &format!("{}|{how}", env!("CARGO_PKG_VERSION")));
         Arc::new(App {
             cfg,
@@ -224,6 +229,8 @@ impl App {
             shared_dir: Default::default(),
             session: Default::default(),
             feats: Default::default(),
+            calc: Default::default(),
+            lotdsp,
         })
     }
 
@@ -529,6 +536,9 @@ impl App {
 
     /// 問い合わせ 1 つ。知らない道は None（呼ぶ側が静的ファイル・404 にする）。
     pub fn handle(&self, method: &str, path: &str, query: &str, body: &[u8]) -> Option<Reply> {
+        if path.starts_with("/api/lotdsp/") {
+            return self.lotdsp.handle(method, path, query, body, &self.cfg, self.program.as_deref());
+        }
         let a = Args(parse_query(query));
         let b: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
         let r: R = match (method, path) {
@@ -560,6 +570,12 @@ impl App {
             (m, p) if p == "/api/classes" || p.starts_with("/api/classify") || p.starts_with("/api/scale") => {
                 self.classify_api(m, p, &a, &b)
             }
+            // 転写・ピッチ計算（src/calc.rs）
+            (m, p) if p == "/api/calc" || p.starts_with("/api/calc/") => {
+                return crate::calc::route(&self.calc, &self.cfg, self.program.as_deref(), m, p, a.get("reload") == Some("1"), &b)
+            }
+            // 印刷・PDF（report/mod.rs の api）
+            (m, p) if p.starts_with("/api/report/") => crate::report::api(self, m, p, &b),
             ("GET", "/api/pairs") => self.pairs(&a),
             ("GET", "/api/pitch") => self.pitch(&a),
             ("GET", "/img") => self.image(&a, false),
@@ -930,7 +946,7 @@ impl App {
         Ok(m)
     }
 
-    fn card_of(&self, res: &LotRes, d: &Dat, i: usize, cpins: &[Value]) -> Value {
+    pub(crate) fn card_of(&self, res: &LotRes, d: &Dat, i: usize, cpins: &[Value]) -> Value {
         let r = &d.records[i];
         let k = res.kind_info(d.get(r, "kindID"));
         let s = side_info(res.sides(), d.get(r, "group").unwrap_or(&V::Null));

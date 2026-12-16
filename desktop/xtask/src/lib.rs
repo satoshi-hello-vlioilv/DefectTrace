@@ -8,6 +8,7 @@
 //! - verify: 本物の窓での更新の通し
 //! - score: 改良の採点（合計と判定）
 //! - realdata: 実データの読み方を確かめる（解析結果から .dat を作り直す・設備ごとに確かめる）
+//! - lotdsp_cases: ロット検索の突き合わせの答えを LotScope の焼いた表から抜き出す
 
 pub mod icon;
 
@@ -15,6 +16,8 @@ pub mod icon;
 pub mod bundle;
 #[cfg(feature = "tools")]
 pub mod fixture;
+#[cfg(feature = "tools")]
+pub mod lotdsp_cases;
 #[cfg(feature = "tools")]
 pub mod pyrand;
 #[cfg(feature = "tools")]

@@ -52,6 +52,17 @@ pub mod pal {
     pub const META: u32 = 0x3c4b5c;
     pub const PLAIN_SOFT: u32 = 0xeef2f6;
     pub const PLAIN_INK: u32 = 0x5a6b7c;
+    // 転写・ピッチ計算（LotScope の app.css と同じ値）: 入力できる欄（暖色の面）・自動計算の欄（淡い灰青）・
+    // 入力系の見出しの色（藍）・発見設備（赤）
+    pub const EDIT_BG: u32 = 0xfff8ea;
+    pub const EDIT_LINE: u32 = 0xecd29a;
+    pub const EDIT_FOCUS: u32 = 0xe6a52e;
+    pub const RO_BG: u32 = 0xf5f8fa;
+    pub const RO_INK: u32 = 0x2c3a46;
+    pub const H_INPUT: u32 = 0x3f6591;
+    pub const FOUND: u32 = 0xc0392b;
+    pub const FOUND_BG: u32 = 0xfdeee9;
+    pub const MATCH_BG: u32 = 0xd8ede1;
 }
 
 /// 字の大きさ（px）。

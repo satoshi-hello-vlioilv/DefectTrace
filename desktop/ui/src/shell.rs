@@ -12,7 +12,19 @@ use gpui::{
     MouseUpEvent, SharedString, Window,
 };
 
-actions!(dt, [StepPrev, StepNext, OpenViewer, CloseTop, FindItems]);
+actions!(dt, [StepPrev, StepNext, OpenViewer, CloseTop, FindItems, ToggleCalc, OpenPrint]);
+
+/// Ctrl+P・Ctrl+K を受ける所: 画面全体（入力欄に字を打っているときは受けない。入力欄の中の Ctrl+K・Ctrl+P を奪わない）。
+pub const KEYS_OUTSIDE_INPUT: &str = "DtMain && !Input";
+
+/// Ctrl+K の行き先（計算の画面にいれば画像を見るへ、ほかからは計算の画面へ）。
+pub fn calc_toggle_target(now: Mode) -> Mode {
+    if now == Mode::Calc {
+        Mode::Images
+    } else {
+        Mode::Calc
+    }
+}
 
 /// キーの割り当て（画面全体。入力欄の中では入力欄が先に受ける）。
 pub fn bind_keys(cx: &mut App) {
@@ -22,6 +34,10 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("enter", OpenViewer, Some("DtMain")),
         KeyBinding::new("escape", CloseTop, Some("DtMain")),
         KeyBinding::new("ctrl-f", FindItems, Some("DtMain")),
+        // 計算の画面を開く・画像を見るへ戻る（切り替えの字の説明と、下の案内の行に出す）
+        KeyBinding::new("ctrl-k", ToggleCalc, Some(KEYS_OUTSIDE_INPUT)),
+        // 印刷・PDF（選んでいれば選んだ画像、無ければ表示中の画像。⎙ のボタンの字の説明と、下の案内の行に出す）
+        KeyBinding::new("ctrl-p", OpenPrint, Some(KEYS_OUTSIDE_INPUT)),
     ]);
 }
 
@@ -55,6 +71,8 @@ impl MainView {
         })
         .detach();
         cx.observe(&layout, |_, _, cx| cx.notify()).detach();
+        // 見出しの道筋に計算しているロットを出す（取り込んだら描き直す）
+        cx.observe(&views.calc, |_, _, cx| cx.notify()).detach();
         m.update(cx, |m, cx| m.load_pins_first(cx));
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
@@ -64,7 +82,49 @@ impl MainView {
     // ------------------------------------------------------------ 見出し帯
     fn header(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let m = model(cx);
-        let crumb = m.read(cx).lot.clone().map(|l| {
+        // 転写・ピッチ計算のときは、開いているロットでなく、計算しているロット（LotDsp から取り込んだ物）を枠の札「計算 L7150C0」で出す。
+        // 開いているロットと違うロットなら「⚠ 別のロット」の札を足す（色だけでなく印と字で分ける。開いているロットで計算し直す
+        // ボタンは左の「計算するロット」の札の先頭）。引いている間は、引いているロットを出す（前に計算したロットより先に）
+        let calc_crumb = (m.read(cx).mode == Mode::Calc).then(|| {
+            let c = self.views.calc.read(cx);
+            let (lab, busy) = (c.lot_label(), c.busy_lot());
+            let other = crate::views::calc::other_lot(cx);
+            let chip = div()
+                .id("calcCrumb")
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(u(6.))
+                .px(u(8.))
+                .py(u(2.))
+                .rounded(u(4.))
+                .border_1()
+                .border_color(rgb(pal::HEAD_LINE))
+                .text_color(rgb(pal::HEAD_TXT))
+                .whitespace_nowrap()
+                .child("計算");
+            let chip = match (busy, lab) {
+                (Some(no), _) => chip
+                    .tooltip(tip(format!("計算するロット {no} を LotDsp から引いています")))
+                    .child(div().font_family(mono_font()).text_color(rgb(pal::PANE)).font_weight(FontWeight::BOLD).child(no))
+                    .child("を引いています…"),
+                (None, Some((no, via))) => chip
+                    .tooltip(tip(if via.is_empty() {
+                        format!("計算しているロット {no}")
+                    } else {
+                        format!("計算しているロット {no}（{via} から取り込み）")
+                    }))
+                    .child(div().font_family(mono_font()).text_color(rgb(pal::PANE)).font_weight(FontWeight::BOLD).child(no))
+                    .when(!via.is_empty(), |d| d.child(format!("（{via}）"))),
+                (None, None) => chip.tooltip(tip("計算するロットは、左の欄で LotDsp から引く")).child("まだ引いていません"),
+            };
+            div().flex().flex_none().items_center().gap(u(6.)).child(chip).children(other.map(|open| {
+                crate::widgets::flag("⚠ 別のロット", crate::widgets::Tone::Warn)
+                    .id("calcOther")
+                    .tooltip(tip(format!("開いているロットは {open}。計算しているロットとは別です")))
+            }))
+        });
+        let crumb = m.read(cx).lot.clone().filter(|_| calc_crumb.is_none()).map(|l| {
             div()
                 .flex()
                 .gap(u(8.))
@@ -93,6 +153,7 @@ impl MainView {
                 div().font_weight(FontWeight::BOLD).text_size(u(fs::LG)).id("logo").tooltip(tip("検査計画像ビュワー")).child("DefectTrace"),
             )
             .children(crumb)
+            .children(calc_crumb)
             .child(div().flex_1())
             .child(v.version_box.clone())
             .child(btn_ghost("btnSources", "☰ データ項目").tooltip(tip("表示する項目を探して、表示先へ置く")).on_click(move |_, _, cx| {
@@ -164,7 +225,7 @@ impl MainView {
                 mode == Mode::Images,
                 None,
                 Mode::Images,
-                "開いたロットの画像・MAP・ロット情報を見る",
+                "開いたロットの画像・MAP・ロット情報を見る（計算の画面から Ctrl+K）",
             ))
             .child(tab(
                 "mode-list",
@@ -175,23 +236,38 @@ impl MainView {
                 Mode::Table,
                 "左の木で選んだ設備・年・月・日の下のロットを表にし、ロット単位の値を全件書き出す",
             ))
+            .child(tab(
+                "mode-calc",
+                "⇔",
+                "転写・ピッチ計算",
+                mode == Mode::Calc,
+                None,
+                Mode::Calc,
+                "LotDsp からロットの工程を取り込み、転写距離とロールのピッチを計算する（Ctrl+K。もう一度で画像を見るへ戻る）",
+            ))
             .child(div().flex_1())
-            .child(
-                crate::widgets::btn("layBtn", "▥ 画面の配置 ▾")
-                    .text_color(rgb(pal::ACC))
-                    .tooltip(tip("欄の数・よく使う形を選ぶ（ブロックは見出しの ⠿ をつかんで移す）"))
-                    .on_click(move |_, _, cx| {
-                        lm.update(cx, |d, cx| {
-                            d.open = !d.open;
-                            cx.notify();
-                        })
-                    }),
-            )
+            .when(mode != Mode::Calc, |d| {
+                d.child(
+                    crate::widgets::btn("layBtn", "▥ 画面の配置 ▾")
+                        .text_color(rgb(pal::ACC))
+                        .tooltip(tip("欄の数・よく使う形を選ぶ（ブロックは見出しの ⠿ をつかんで移す）"))
+                        .on_click(move |_, _, cx| {
+                            lm.update(cx, |d, cx| {
+                                d.open = !d.open;
+                                cx.notify();
+                            })
+                        }),
+                )
+            })
     }
 
     // ------------------------------------------------------------ 欄（ブロックを上から並べる）
     /// 欄に出すブロック。ロット表のときは画像の見方のブロック（画像情報・MAP・ロット情報）を出さない（版 4.14 の layout-view.js の render）。
     fn live_ids(&self, col: &str, cx: &App) -> Vec<String> {
+        // 転写・ピッチ計算は、窓いっぱいに自分の欄（検索・条件・結果）と表を並べる
+        if model(cx).read(cx).mode == Mode::Calc {
+            return vec![];
+        }
         let table = model(cx).read(cx).mode == Mode::Table;
         let ids = self.layout.read(cx).layout.place.get(col).cloned().unwrap_or_default();
         ids.into_iter().filter(|id| !(table && matches!(id.as_str(), "img" | "map" | "lot"))).collect()
@@ -374,6 +450,9 @@ impl MainView {
         if mode == Mode::Table {
             return div().flex().flex_col().flex_1().min_w_0().min_h_0().child(v.lot_table.clone());
         }
+        if mode == Mode::Calc {
+            return div().flex().flex_col().flex_1().min_w_0().min_h_0().child(v.calc.clone());
+        }
         let body: AnyElement = match view {
             View::Grid => v.grid.clone().into_any_element(),
             View::Map => v.big_map.clone().into_any_element(),
@@ -423,9 +502,11 @@ impl MainView {
             .text_size(u(fs::SM))
             .child(div().text_color(if m.status_err { rgb(pal::NG) } else { rgb(pal::TXT) }).child(m.status.clone()))
             .child(div().flex_1())
-            .child(div().text_color(rgb(pal::SUB)).whitespace_nowrap().overflow_hidden().child(
-                "クリック 選択 / ダブルクリック・Enter 拡大・比較 / ← → 送り（ピッチ：↑↓ 候補切替）/ Esc 閉じる / 表示する項目は右上の「データ項目」から",
-            ))
+            .child(div().text_color(rgb(pal::SUB)).whitespace_nowrap().overflow_hidden().child(if m.mode == Mode::Calc {
+                "Ctrl+K 画像を見るへ / 黄色の欄は押すと直せます（Enter で下の行へ）/ 直すと少し待って計算し直します / 列は「列表示」・書き出しは「CSV 出力」"
+            } else {
+                "Ctrl+P 印刷・PDF / Ctrl+K 計算 / クリック 選択 / ダブルクリック・Enter 拡大・比較 / ← → 送り（ピッチ：↑↓ 候補切替）/ Esc 閉じる"
+            }))
     }
 }
 
@@ -465,6 +546,13 @@ impl Render for MainView {
             .on_action(cx.listener(|_, _: &CloseTop, w, cx| {
                 close_top(w, cx);
             }))
+            .on_action(cx.listener(|_, _: &ToggleCalc, _, cx| {
+                model(cx).update(cx, |m, cx| {
+                    let to = calc_toggle_target(m.mode);
+                    m.set_mode(to, cx)
+                })
+            }))
+            .on_action(cx.listener(|_, _: &OpenPrint, w, cx| crate::views::report::open_for_lot(w, cx)))
             .on_action(cx.listener(|me, _: &FindItems, _, cx| {
                 me.views.data_items.update(cx, |d, cx| {
                     d.open = true;
@@ -494,5 +582,29 @@ impl Render for MainView {
             .child(v.settings.clone())
             .child(v.data_items.clone())
             .child(v.layout_menu.clone())
+            .child(v.report.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{KeyBindingContextPredicate, KeyContext};
+
+    #[test]
+    fn ctrl_k_toggles_calc() {
+        assert_eq!(calc_toggle_target(Mode::Images), Mode::Calc);
+        assert_eq!(calc_toggle_target(Mode::Table), Mode::Calc);
+        assert_eq!(calc_toggle_target(Mode::Calc), Mode::Images);
+    }
+
+    #[test]
+    fn ctrl_keys_leave_inputs_alone() {
+        // 画面全体では受け、入力欄（gpui-component の "Input"）に字を打っているときは受けない
+        let p = KeyBindingContextPredicate::parse(KEYS_OUTSIDE_INPUT).unwrap();
+        let main = KeyContext::parse("DtMain").unwrap();
+        let input = KeyContext::parse("Input mode=editor").unwrap();
+        assert!(p.depth_of(std::slice::from_ref(&main)).is_some());
+        assert!(p.depth_of(&[main, input]).is_none());
     }
 }

@@ -16,7 +16,8 @@ pub use gpui_kit_assets::Assets;
 
 pub mod api;
 pub mod model;
-pub mod numfmt;
+/// 数の書式（中身 dt_core にある。印刷・PDF〈dt_core::report〉も画面と同じ書式で書くため）
+pub use dt_core::numfmt;
 pub mod prefs;
 pub mod save;
 pub mod shell;

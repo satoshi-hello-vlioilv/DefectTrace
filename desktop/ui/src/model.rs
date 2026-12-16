@@ -72,6 +72,8 @@ pub enum Mode {
     Images,
     /// ロット表
     Table,
+    /// 転写・ピッチ計算（LotDsp からロットの工程を取り込んで計算する。views/calc）
+    Calc,
 }
 
 /// 読み込みの段階の状態。
@@ -660,6 +662,13 @@ impl LotModel {
         cx.emit(ModelEvent::Selected);
         cx.notify();
         self.load_img_info(i, cx);
+    }
+    /// 選びを解く（画像を 1 枚も選んでいない状態へ。画像一覧の選びの帯の「選びを解く」）。
+    pub fn deselect(&mut self, cx: &mut Context<Self>) {
+        if self.cur.take().is_some() {
+            cx.emit(ModelEvent::Selected);
+            cx.notify();
+        }
     }
     /// ← → の送り（絞っているときは当てはまる画像だけを順に）。
     pub fn step(&mut self, d: isize, cx: &mut Context<Self>) {

@@ -503,6 +503,8 @@ impl Render for FilterBar {
                         .on_click(move |_, _, cx| fe.update(cx, |me, cx| me.clear(cx))),
                 )
             })
+            // 印刷・PDF（画像一覧のとき。表示中の枚数の隣。選んでいなくても届く入口）
+            .children(crate::views::grid::print_shown_button(cx))
             .when_some(pop, |d, (a, b)| d.child(a).child(b))
             .into_any_element()
     }

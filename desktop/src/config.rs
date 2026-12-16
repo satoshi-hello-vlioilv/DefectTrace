@@ -36,6 +36,13 @@ pub fn defaults() -> Value {
         "memory_mb": 160,
         // BMP の行を、ファイルに並んだ順（上から）として描く（検査計と元のアプリの向き。false で BMP の決まりどおり: thumb::rows_as_stored）
         "bmp_rows_as_stored": true,
+        // 転写距離・ピッチ計算（src/calc.rs。LotScope の設定 calculation と同じ鍵。鍵が無い・型が違う値は calc::Settings が既定にする）
+        "calculation": {
+            "default_inner_diameter_mm": 558, "hot_inner_diameter_mm": 610, "default_density": 2.7, "equipment_inner_diameter_mm": {},
+            "end_back_equipment": ["L-"], "trace_ratio": "adjacent", "tolerance_percent": 5, "found_pitch_mm": 610,
+        },
+        // ロット検索（LotDsp からロットの工程を取り込む。src/lotdsp）
+        "lotdsp": crate::lotdsp::default_settings(),
     })
 }
 

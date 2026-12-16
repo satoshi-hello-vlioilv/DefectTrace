@@ -46,6 +46,11 @@ pub fn btn_primary(id: impl Into<ElementId>, label: impl IntoElement) -> Statefu
     btn_base(id, label).bg(rgb(pal::ACC)).border_color(rgb(pal::ACC)).text_color(rgb(pal::PANE)).hover(|s| s.bg(rgb(0x174a8c)))
 }
 
+/// 今は押せないボタン（灰の地・淡い字。押せない訳は、呼ぶ側が字で隣に添える〈色だけで伝えない〉）。
+pub fn btn_off(id: impl Into<ElementId>, label: impl IntoElement) -> Stateful<Div> {
+    btn_base(id, label).bg(rgb(pal::SURFACE_4)).text_color(rgb(pal::FAINT)).cursor_default()
+}
+
 /// 見出し帯（紺）の上のボタン（透明・淡い字）。
 pub fn btn_ghost(id: impl Into<ElementId>, label: impl IntoElement) -> Stateful<Div> {
     btn_base(id, label)
@@ -504,4 +509,60 @@ pub fn vbar<H: gpui_component::scroll::ScrollbarHandle + Clone>(h: &H) -> gpui_c
 /// 横の送りの棒（`vbar` と同じ決まり。中身は下に `BAR_GUTTER` の空きを取る）。
 pub fn hbar<H: gpui_component::scroll::ScrollbarHandle + Clone>(h: &H) -> gpui_component::scroll::Scrollbar {
     gpui_component::scroll::Scrollbar::horizontal(h).mode(gpui_component::scroll::ScrollbarMode::Always)
+}
+
+/// 段の様子（段の番号の札）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    /// 済んだ（✓。緑の枠）
+    Done,
+    /// いま手を動かす（塗った青に白の番号）
+    Now,
+    /// まだ（灰の枠に番号）
+    Later,
+}
+
+/// 段の番号の札（①②③…）。済んだ段も番号は残し、右上に小さな ✓ の札を添える（順序を見せたまま、済んだことを形と字で示す。
+/// 色だけに頼らない）。
+pub fn step_no(n: u8, st: Step) -> Div {
+    let (bg, ink, line) = match st {
+        Step::Done => (pal::OK_SOFT, pal::OK_INK, pal::OK),
+        Step::Now => (pal::ACC, pal::PANE, pal::ACC),
+        Step::Later => (pal::PANE, pal::SUB, pal::LINE),
+    };
+    div()
+        .relative()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(u(20.))
+        .rounded(u(10.))
+        .bg(rgb(bg))
+        .border_1()
+        .border_color(rgb(line))
+        .text_color(rgb(ink))
+        .text_size(u(fs::SM))
+        .font_weight(FontWeight::BOLD)
+        .child(n.to_string())
+        .when(st == Step::Done, |d| {
+            d.child(
+                div()
+                    .absolute()
+                    .top(u(-6.))
+                    .right(u(-4.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(u(13.))
+                    .rounded(u(7.))
+                    .bg(rgb(pal::OK))
+                    .border_1()
+                    .border_color(rgb(pal::PANE))
+                    .text_color(rgb(pal::PANE))
+                    .text_size(u(fs::CARD))
+                    .line_height(u(11.))
+                    .child("✓"),
+            )
+        })
 }
