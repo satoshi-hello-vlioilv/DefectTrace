@@ -253,7 +253,7 @@ impl SettingsWindow {
                     (
                         Some(W_OP),
                         false,
-                        op_btn(SharedString::from(format!("role-add-{i}")), "開発者にする", true, W_OP - 20.)
+                        op_btn(SharedString::from(format!("role-add-{i}")), "開発者にする", false, W_OP - 20.)
                             .when(!shared, |b| b.opacity(0.5).cursor_default())
                             .when(shared, |b| b.on_click(cx.listener(move |me, _, _, cx| me.save_roles(list.clone(), msg.clone(), cx))))
                             .into_any_element(),

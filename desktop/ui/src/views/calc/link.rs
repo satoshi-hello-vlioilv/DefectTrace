@@ -43,6 +43,11 @@ impl InspLot {
     pub fn label(&self) -> String {
         format!("{} {} {}", self.eq, self.date, self.time.get(..5).unwrap_or(&self.time))
     }
+
+    /// もっと短い名前（「LS3 10/25 22:03」。年を省く。欄の下の出どころなど狭い所）。
+    pub fn short(&self) -> String {
+        format!("{} {} {}", self.eq, self.date.get(5..).unwrap_or(&self.date), self.time.get(..5).unwrap_or(&self.time))
+    }
 }
 
 /// 結び付けの様子。
@@ -270,8 +275,7 @@ impl CalcView {
                     return;
                 }
                 me.cands_task = None;
-                me.dock_shown = super::cands::PAGE;
-                me.dock_x.set_offset(gpui::point(gpui::px(0.), gpui::px(0.)));
+                me.dock_page = 0;
                 me.cands = match r {
                     Ok(v) => soil_cands_of(&PairsData::parse(&v), front),
                     Err(_) => vec![],
@@ -285,8 +289,8 @@ impl CalcView {
     pub fn pick_cand(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(c) = self.shown_cands(cx).get(i).cloned() else { return };
         let r = |v: f64| (v * 1000.0).round() / 1000.0;
-        let from = self.link.lot().map(|l| format!("（{}）", l.label())).unwrap_or_default();
-        self.set_soil_from(Some(r(c.a)), Some(r(c.b)), Some(format!("検査計の転写候補 {:.2} → {:.2} m{from}", c.a, c.b)), window, cx);
+        let from = self.link.lot().map(|l| format!("（{}）", l.short())).unwrap_or_default();
+        self.set_soil_from(Some(r(c.a)), Some(r(c.b)), Some(format!("転写候補から{from}")), window, cx);
     }
 
     /// 結び付けたロットを「画像を見る」で開く（木もそこまで開く）。

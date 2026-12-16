@@ -244,9 +244,6 @@ impl CalcView {
                     .mt(u(-2.))
                     .text_size(u(fs::XS))
                     .text_color(rgb(pal::SUB))
-                    .whitespace_nowrap()
-                    .overflow_hidden()
-                    .text_ellipsis()
                     .tooltip(tip("汚れ位置 A・B を入れた所。欄を手で直すと消えます"))
                     .child(format!("← {s}"))
             }));

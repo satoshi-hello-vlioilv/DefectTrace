@@ -95,9 +95,9 @@ pub struct CalcView {
     cands: Vec<SoilCand>,
     link_task: Option<Task<()>>,
     cands_task: Option<Task<()>>,
-    /// 下部の帯に並べている組の数・帯の横の送り
-    dock_shown: usize,
-    dock_x: ScrollHandle,
+    /// 下部の帯の頁（0 から）・帯の幅（入る枚数を決める。測る）
+    dock_page: usize,
+    dock_w: std::rc::Rc<std::cell::Cell<f32>>,
     // ---- 答え
     result: Option<Value>,
     calc_err: Option<String>,
@@ -212,8 +212,8 @@ impl CalcView {
             cands: vec![],
             link_task: None,
             cands_task: None,
-            dock_shown: cands::PAGE,
-            dock_x: ScrollHandle::new(),
+            dock_page: 0,
+            dock_w: Default::default(),
             result: None,
             calc_err: None,
             calc_seq: 0,
@@ -923,7 +923,7 @@ impl Render for CalcView {
                     .children(bbar),
             )
             // 下部: 検査計の転写候補（画像つき。押すと汚れ位置 A・B に入る）。表と起点を送っても下に留まる
-            .children(self.cands_dock(cx));
+            .children(self.cands_dock(f32::from(window.viewport_size().height) < cands::LOW_H, cx));
         div().id("calcView").flex().size_full().min_h_0().text_size(u(fs::MD)).child(left).child(right)
     }
 }
