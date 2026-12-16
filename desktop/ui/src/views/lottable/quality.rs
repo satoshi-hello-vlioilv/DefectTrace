@@ -1,119 +1,261 @@
 //! 品質異常（ロット表の部品の出どころを品質データにした物。LotScope の「品質異常」〈lotlist.js〉を移した物）。
 //!
 //! - 行は中身の `/api/quality`（手元へ写した品質データを SQL で引く）から 1 頁ずつ読む。下まで送ると次の頁を足す
-//! - 検索・条件・値で絞る・並べ替えは中身の SQL（数万行でも画面には読んだ頁だけ）。計算列の式も中身へ渡し、計算列でも並べ替え・絞り込める
+//! - 絞り込みの作りは LotScope と同じ: 効いている条件（genericFilters。「いつも適用（固定）」の印つき）・列で絞り込む（登録しない・
+//!   打つとその場で）・条件を作る（適用／登録）・登録した条件とプリセット（組み合わせ・いつも適用）・保存した見方・値で絞る（見出しの下の段）・
+//!   並べ替え（Shift で 4 つまで）。条件と並べ替えは表ごとに覚える
+//! - 検索・条件・並べ替えは中身の SQL（数万行でも画面には読んだ頁だけ）。計算列の式も中身へ渡し、計算列でも並べ替え・絞り込める
 //! - 表示列・計算列・読み替え・書き出しはロット表と同じ部品（表示列の設定は表ごと `quality:<表>`）
-//! - 条件は「列・比べ方・値」。帯に札で並べ、押すと一時的に外す・× で消す・☆ で登録（登録した条件は次から 1 押しで足せる）
+//!
+//! 描く物は bar.rs（帯・条件・列で絞り込む・条件を作る・件数の行）・vfpop.rs（値で絞る段と面）・presets.rs（プリセット・見方）。
 
+mod bar;
+mod presets;
+mod vfpop;
+
+pub use vfpop::FROW_H;
+
+use super::vfilter::{self, cond_label, no_value_op, rel_unit};
 use super::*;
-use crate::widgets::{check_label, select_opt, Tone};
 use serde::{Deserialize, Serialize};
+
+/// 絞り込みの色（青緑。LotScope の --teal。条件の数・絞っている列の見出し・値で絞る段の字）
+pub const TEAL: u32 = 0x2f7d78;
+pub const TEAL_BG: u32 = 0xe3f1ef;
+pub const TEAL_LINE: u32 = 0x9ccbc5;
 
 /// 1 頁の行の数（中身の上限 5000 の内。送るたびに足す）
 const PAGE: i64 = 500;
-/// 検索の打鍵を待つ間（打ち終えてから引く）
+/// 検索・列で絞り込むの打鍵を待つ間（打ち終えてから引く。LotScope の SEARCH_DEBOUNCE_MS・ADHOC_DEBOUNCE_MS と同じ）
 const DEBOUNCE_MS: u64 = 280;
 /// 書き出しで 1 度に引く行の数（中身の上限）
 const EXPORT_PAGE: i64 = 5000;
+/// 並べ替えのキーの数の上限（中身の MAX_SORTS と同じ）
+pub const MAX_SORTS: usize = 4;
+/// 登録した条件・保存した見方の上限（LotScope と同じ）
+const MAX_SAVED: usize = 200;
+/// 「以内」の値の候補（REL_PICKS）
+fn rel_picks(op: &str) -> &'static [u32] {
+    match op {
+        "within_days" => &[0, 1, 3, 7, 14, 30],
+        "within_weeks" => &[1, 2, 4],
+        "within_months" => &[1, 3, 6, 12],
+        "within_years" => &[1, 2, 3],
+        _ => &[],
+    }
+}
 
-const P_CONDS: &str = "quality.conds";
-const P_SAVED: &str = "quality.saved";
 const P_TABLE: &str = "quality.table";
+const P_ACTIVE: &str = "quality.active";
+const P_SORTS: &str = "quality.sorts";
+const P_PRESETS: &str = "quality.presets";
+const P_VIEWS: &str = "quality.views";
+const P_PSEL: &str = "quality.presetSel";
+const P_ADHOC: &str = "quality.adhoc";
+const P_ADHOC_OPEN: &str = "quality.adhocOpen";
 
-/// 比べ方（中身の op・画面の言葉・値の欄に出す例。値の要らない物は例が空）
-pub const OPS: &[(&str, &str, &str)] = &[
-    ("contains", "を含む", "字（* ? が使えます）"),
-    ("not_contains", "を含まない", "字"),
-    ("eq", "と等しい", "字・数"),
-    ("neq", "と等しくない", "字・数"),
-    ("starts", "で始まる", "字"),
-    ("starts_any", "のどれかで始まる", "L71, L72（, で区切る）"),
-    ("ends", "で終わる", "字"),
-    ("gt", "より大きい", "数・日付"),
-    ("gte", "以上", "数・日付"),
-    ("lt", "より小さい", "数・日付"),
-    ("lte", "以下", "数・日付"),
-    ("within_days", "日以内", "7"),
-    ("within_weeks", "週以内", "2"),
-    ("within_months", "か月以内", "3"),
-    ("within_years", "年以内", "1"),
-    ("date_range", "の期間", "2026-12-01..2026-12-31"),
-    ("empty", "が空欄", ""),
-    ("not_empty", "が空欄でない", ""),
-];
+// ================================================================ 条件・並べ替え・プリセット・見方（覚える形）
 
-fn op_label(op: &str) -> &'static str {
-    OPS.iter().find(|o| o.0 == op).map(|o| o.1).unwrap_or(if op == "in" { "のどれか" } else { "" })
-}
-
-fn needs_value(op: &str) -> bool {
-    !matches!(op, "empty" | "not_empty")
-}
-
-/// 1 つの条件（中身の filters の 1 つ。on: 一時的に外していなければ true）。
+/// 1 つの条件（中身の filters の 1 つ。locked: いつも適用〈固定〉で入った物。覚えるのは固定でない物だけ）。
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Cond {
+pub struct Filt {
     pub column: String,
     pub op: String,
     #[serde(default)]
     pub value: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub key: String,
-    #[serde(default = "yes")]
-    pub on: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub locked: bool,
 }
 
-fn yes() -> bool {
-    true
-}
-
-impl Cond {
-    /// 札の字（「不良名：キズ を含む」・「発生日：7 日以内」・「不良名：キズ・ヘゲ ほか 1 のどれか」・「備考：空欄」）。label: 列の表示名
-    pub fn text(&self, label: &str) -> String {
-        let v = match self.op.as_str() {
-            "in" => {
-                let vs = in_list(&self.value);
-                let shown: Vec<String> = vs.iter().take(2).map(|v| if v.is_empty() { "（空欄）".into() } else { v.clone() }).collect();
-                let more = vs.len().saturating_sub(2);
-                format!("{}{}", shown.join("・"), if more > 0 { format!(" ほか {more}") } else { String::new() })
-            }
-            o if !needs_value(o) => return format!("{label}：{}", op_label(o).trim_start_matches('が')),
-            _ => self.value.trim().to_string(),
-        };
-        format!("{label}：{v} {}", op_label(&self.op))
+impl Filt {
+    pub fn new(column: &str, op: &str, value: &str) -> Filt {
+        Filt { column: column.into(), op: op.into(), value: value.into(), key: String::new(), locked: false }
     }
 
-    fn same(&self, o: &Cond) -> bool {
-        self.column == o.column && self.op == o.op && self.value == o.value && self.key == o.key
+    /// 中身へ渡す形（vfilter の言葉の材料にも）
+    pub fn v(&self) -> Value {
+        let mut v = json!({ "column": self.column, "op": self.op, "value": self.value });
+        if !self.key.is_empty() {
+            v["key"] = json!(self.key);
+        }
+        v
+    }
+
+    /// 同じ条件か（filterKey: 列・比べ方・値・鍵。固定かどうかは見ない）
+    pub fn sig(&self) -> String {
+        format!("{}\u{1f}{}\u{1f}{}\u{1f}{}", self.column, self.op, self.value, self.key)
+    }
+
+    /// 短い字（condLabel: 「設備 「L-1」を含む」・「発生日 7日以内」・「不良名 = キズ・ヘゲ ほか 1」）
+    pub fn label(&self) -> String {
+        cond_label(&self.v())
+    }
+
+    /// condOf: 固定の印を外した写し
+    fn plain(&self) -> Filt {
+        Filt { locked: false, ..self.clone() }
+    }
+
+    fn from_v(v: &Value) -> Filt {
+        let s = |k: &str| v[k].as_str().map(String::from).unwrap_or_else(|| if v[k].is_null() { String::new() } else { v[k].to_string() });
+        Filt { column: s("column"), op: s("op"), value: s("value"), key: s("key"), locked: false }
     }
 }
 
-/// `in` の値（JSON の字の並び）
-pub fn in_list(v: &str) -> Vec<String> {
-    serde_json::from_str::<Vec<String>>(v).unwrap_or_default()
+/// 並べ替えの 1 つ（dir: "asc"・"desc"）。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Sort {
+    pub column: String,
+    pub dir: String,
 }
 
-/// 開いている小窓
+impl Sort {
+    fn arrow(&self) -> &'static str {
+        if self.dir == "desc" {
+            "▼"
+        } else {
+            "▲"
+        }
+    }
+}
+
+/// 登録した条件（1 つの条件。group: 組み合わせ〈プリセット〉の名前・always: いつも適用〈固定〉）。表ごと（table）。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Preset {
+    pub id: String,
+    pub name: String,
+    pub table: String,
+    pub filters: Vec<Filt>,
+    #[serde(default)]
+    pub group: String,
+    #[serde(default)]
+    pub always: bool,
+}
+
+/// 保存した見方（条件・並べ替え・検索に名前を付けた物）。表ごと。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SavedView {
+    pub id: String,
+    pub name: String,
+    pub table: String,
+    #[serde(default)]
+    pub filters: Vec<Filt>,
+    #[serde(default)]
+    pub sorts: Vec<Sort>,
+    #[serde(default)]
+    pub search: String,
+    #[serde(default)]
+    pub saved_at: String,
+}
+
+impl SavedView {
+    /// 入っている物の札（「条件 1」「並べ替え 2」「検索「…」」）
+    pub fn tags(&self) -> Vec<String> {
+        let n = |k: &str, x: usize| if x == 0 { format!("{k} なし") } else { format!("{k} {x}") };
+        let mut out = vec![n("条件", self.filters.len()), n("並べ替え", self.sorts.len())];
+        if !self.search.is_empty() {
+            out.push(format!("検索「{}」", self.search));
+        }
+        out
+    }
+
+    /// 形の比べ（変更ありか）
+    fn sig(&self) -> String {
+        let f: Vec<String> = self.filters.iter().map(Filt::sig).collect();
+        let s: Vec<String> = self.sorts.iter().map(|x| format!("{}{}", x.column, x.dir)).collect();
+        format!("{:?}|{:?}|{}", f, s, self.search)
+    }
+}
+
+/// 列で絞り込む（登録しない・その場だけ。列と比べ方は表ごとに覚え、値は覚えない）。
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Adhoc {
+    pub column: String,
+    pub op: String,
+    #[serde(skip)]
+    pub value: String,
+}
+
+/// プリセットの面の 1 行（保存した見方・組み合わせ・1 件ずつの登録した条件）。
+#[derive(Clone, Debug)]
+pub struct Entry {
+    pub kind: EntryKind,
+    pub key: String,
+    pub name: String,
+    pub conds: Vec<Filt>,
+    pub view: Option<SavedView>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum EntryKind {
+    View,
+    Combo,
+    Single,
+}
+
+/// 「なし」の鍵
+const PRESET_NONE: &str = "";
+
+/// プリセットの釦の様子（名前・外している数・変更あり）
+pub struct PresetState {
+    pub name: String,
+    pub total: usize,
+    pub off: usize,
+    pub note: String,
+    pub empty: bool,
+}
+
+/// 条件を作る（列・比べ方・値。note: 下の 1 行）
+#[derive(Clone, Debug, Default)]
+pub struct Builder {
+    pub column: String,
+    pub op: String,
+    pub value: String,
+    pub note: String,
+}
+
+/// 開いている小窓（anchored で押した所の下へ）
 #[derive(Clone, Debug, PartialEq)]
-pub enum PopKind {
-    /// 条件を作る（列・比べ方・値）
-    Build,
-    /// 値で絞る（列の値を選ぶ）
-    Values,
-    /// 表を選ぶ
-    Tables,
+pub enum Pop {
+    /// 条件 ▾（効いている条件と、足す・作る・登録・外すの入口）
+    Cond,
+    /// プリセット ▾
+    Preset,
+    /// 件数の行の「並べ替え」の札
+    Sorts,
+    /// 値で絞る（列）
+    Values(String),
 }
 
-/// 値で絞るの材料
-#[derive(Default)]
-struct ValPick {
-    column: String,
-    key: String,
-    list: Vec<(String, i64)>,
-    picked: HashSet<String>,
-    truncated: bool,
-    loading: bool,
-    gen: u64,
+impl Pop {
+    /// 下に揃えて出すボタン（帯・件数の行の物。値で絞るは押した所）
+    fn anchor(&self) -> Option<&'static str> {
+        match self {
+            Pop::Cond => Some("qCond"),
+            Pop::Preset => Some("qPreset"),
+            Pop::Sorts => Some("qSorts"),
+            Pop::Values(_) => None,
+        }
+    }
+}
+
+/// 小窓を揃えるボタンの置き場（描いたときに覚える。ボタンの左下へ出す）
+pub type Anchors = Rc<RefCell<HashMap<&'static str, Bounds<Pixels>>>>;
+
+/// 選ぶ欄の並び（開いている物）。bcol/bop/bval: 条件を作る・acol/aop/aval: 列で絞り込む・table: 表・vfop<i>: 値で絞るの条件
+pub type SelKey = String;
+
+/// 値で絞るの面の状態（列・値の鍵・vfilter の状態・読みの番号）
+pub struct VfState {
+    pub column: String,
+    pub key: String,
+    pub vf: vfilter::Vf,
+    pub gen: u64,
+    pub truncated: bool,
+    /// 固定の条件（面の上に「固定」で見せる）
+    pub locked: Vec<String>,
 }
 
 /// 品質異常の状態（LotTable の qs）。
@@ -125,21 +267,36 @@ pub struct QState {
     page: i64,
     loading: bool,
     search: String,
-    pub conds: Vec<Cond>,
-    saved: Vec<Cond>,
+    /// 効いている条件（固定の物も）
+    pub filters: Vec<Filt>,
+    pub sorts: Vec<Sort>,
+    presets: Vec<Preset>,
+    views: Vec<SavedView>,
+    psel: HashMap<String, String>,
+    adhoc: Adhoc,
+    adhoc_open: bool,
+    /// 条件・並べ替えを覚えている表（表を替えたら覚え直す）
+    ctx: Option<String>,
     dates: Vec<String>,
     source: Value,
-    error: Option<(String, String)>,
+    pub error: Option<(String, String)>,
     hints: Vec<Value>,
     calc_sig: String,
     gen: u64,
     started: bool,
     ms: u64,
-    pop: Option<(PopKind, Point<Pixels>)>,
-    draft: Cond,
-    vals: ValPick,
+    pop: Option<(Pop, Point<Pixels>)>,
+    sel: Option<SelKey>,
+    build: Option<Builder>,
+    /// 条件を検索して足す（Some: 欄を出している。中身は打った字）
+    token: Option<String>,
+    vf: Option<VfState>,
+    /// 登録した条件とプリセットの窓
+    modal: bool,
     search_gen: u64,
+    adhoc_gen: u64,
     exporting: bool,
+    anchors: Anchors,
 }
 
 impl QState {
@@ -152,8 +309,14 @@ impl QState {
             page: 0,
             loading: false,
             search: String::new(),
-            conds: pref(cx, P_CONDS).unwrap_or_default(),
-            saved: pref(cx, P_SAVED).unwrap_or_default(),
+            filters: vec![],
+            sorts: vec![],
+            presets: pref(cx, P_PRESETS).unwrap_or_default(),
+            views: pref(cx, P_VIEWS).unwrap_or_default(),
+            psel: pref(cx, P_PSEL).unwrap_or_default(),
+            adhoc: Adhoc { op: "contains".into(), ..Default::default() },
+            adhoc_open: pref(cx, P_ADHOC_OPEN).unwrap_or(false),
+            ctx: None,
             dates: vec![],
             source: Value::Null,
             error: None,
@@ -163,10 +326,15 @@ impl QState {
             started: false,
             ms: 0,
             pop: None,
-            draft: Cond { column: String::new(), op: "contains".into(), value: String::new(), key: String::new(), on: true },
-            vals: ValPick::default(),
+            sel: None,
+            build: None,
+            token: None,
+            vf: None,
+            modal: false,
             search_gen: 0,
+            adhoc_gen: 0,
             exporting: false,
+            anchors: Anchors::default(),
         }
     }
 
@@ -178,6 +346,193 @@ impl QState {
     fn more(&self) -> bool {
         self.count.is_some_and(|n| self.rows.len() < n)
     }
+
+    fn is_date(&self, c: &str) -> bool {
+        self.dates.iter().any(|d| d == c)
+    }
+
+    // ---------------------------------------------------------------- 登録した条件・プリセット・見方
+
+    fn table_presets(&self) -> impl Iterator<Item = &Preset> {
+        self.presets.iter().filter(move |p| p.table == self.table)
+    }
+
+    fn table_views(&self) -> impl Iterator<Item = &SavedView> {
+        self.views.iter().filter(move |v| v.table == self.table)
+    }
+
+    /// その条件を 1 件だけ入れた登録があるか（☆／★）
+    pub fn registered(&self, f: &Filt) -> Option<&Preset> {
+        let k = f.sig();
+        self.table_presets().find(|p| p.filters.len() == 1 && p.filters[0].sig() == k)
+    }
+
+    /// その条件を「いつも適用」の登録が持っているか
+    fn always_has(&self, f: &Filt) -> bool {
+        let k = f.sig();
+        self.table_presets().any(|p| p.always && p.filters.iter().any(|g| g.sig() == k))
+    }
+
+    /// いつも適用（固定）の条件を入れる（無ければ足し、あれば固定の印）
+    fn apply_always(&mut self) {
+        let add: Vec<Filt> = self.table_presets().filter(|p| p.always).flat_map(|p| p.filters.clone()).collect();
+        for f in add {
+            match self.filters.iter_mut().find(|x| x.sig() == f.sig()) {
+                Some(x) => x.locked = true,
+                None => self.filters.push(Filt { locked: true, ..f }),
+            }
+        }
+    }
+
+    /// プリセットの面に並べる物（保存した見方 → 組み合わせ → 1 件ずつ）
+    pub fn entries(&self) -> Vec<Entry> {
+        let mut out: Vec<Entry> = self
+            .table_views()
+            .map(|v| Entry {
+                kind: EntryKind::View,
+                key: format!("v:{}", v.id),
+                name: v.name.clone(),
+                conds: v.filters.clone(),
+                view: Some(v.clone()),
+            })
+            .collect();
+        let mut groups: Vec<(String, Vec<Filt>)> = vec![];
+        for p in self.table_presets().filter(|p| !p.group.is_empty()) {
+            match groups.iter_mut().find(|g| g.0 == p.group) {
+                Some(g) => g.1.extend(p.filters.clone()),
+                None => groups.push((p.group.clone(), p.filters.clone())),
+            }
+        }
+        out.extend(groups.into_iter().map(|(g, conds)| Entry {
+            kind: EntryKind::Combo,
+            key: format!("g:{g}"),
+            name: g,
+            conds,
+            view: None,
+        }));
+        out.extend(self.table_presets().map(|p| Entry {
+            kind: EntryKind::Single,
+            key: format!("p:{}", p.id),
+            name: p.name.clone(),
+            conds: p.filters.clone(),
+            view: None,
+        }));
+        out
+    }
+
+    /// 選んでいるプリセットの鍵（無くなっていれば「なし」）
+    pub fn selected(&self) -> String {
+        let k = self.psel.get(&self.table).cloned().unwrap_or_default();
+        if self.entries().iter().any(|e| e.key == k) {
+            k
+        } else {
+            PRESET_NONE.into()
+        }
+    }
+
+    /// いまの形（保存した見方に入る物）
+    pub fn capture(&self) -> SavedView {
+        SavedView {
+            id: String::new(),
+            name: String::new(),
+            table: self.table.clone(),
+            filters: self.filters.iter().filter(|f| !f.locked).map(Filt::plain).collect(),
+            sorts: self.sorts.clone(),
+            search: self.search.clone(),
+            saved_at: String::new(),
+        }
+    }
+
+    pub fn preset_state(&self) -> PresetState {
+        let entries = self.entries();
+        let sel = self.selected();
+        let Some(cur) = entries.iter().find(|e| e.key == sel) else {
+            return PresetState { name: "なし".into(), total: 0, off: 0, note: String::new(), empty: entries.is_empty() };
+        };
+        if let Some(v) = &cur.view {
+            let changed = self.capture().sig() != v.sig();
+            return PresetState {
+                name: cur.name.clone(),
+                total: 1,
+                off: changed as usize,
+                note: if changed { "変更あり".into() } else { String::new() },
+                empty: false,
+            };
+        }
+        let on: HashSet<String> = self.filters.iter().map(Filt::sig).collect();
+        let off = cur.conds.iter().filter(|f| !on.contains(&f.sig())).count();
+        PresetState {
+            name: cur.name.clone(),
+            total: cur.conds.len(),
+            off,
+            note: if off > 0 { format!("{off}件外し中") } else { String::new() },
+            empty: false,
+        }
+    }
+
+    // ---------------------------------------------------------------- 列で絞り込む
+
+    fn adhoc_column_ok(&self, cols: &[String]) -> bool {
+        !self.adhoc.column.is_empty() && (cols.is_empty() || cols.contains(&self.adhoc.column))
+    }
+
+    /// 効いているか（列があり、値の要らない比べ方か、値がある〈以内は 0 以上の整数〉）
+    pub fn adhoc_active(&self, cols: &[String]) -> bool {
+        let v = self.adhoc.value.trim();
+        self.adhoc_column_ok(cols)
+            && (no_value_op(&self.adhoc.op)
+                || if rel_unit(&self.adhoc.op).is_some() { !v.is_empty() && v.chars().all(|c| c.is_ascii_digit()) } else { !v.is_empty() })
+    }
+
+    pub fn adhoc_filter(&self, cols: &[String]) -> Option<Filt> {
+        self.adhoc_active(cols)
+            .then(|| Filt::new(&self.adhoc.column, &self.adhoc.op, if no_value_op(&self.adhoc.op) { "" } else { self.adhoc.value.trim() }))
+    }
+
+    pub fn adhoc_label(&self) -> String {
+        if self.adhoc.column.is_empty() {
+            return String::new();
+        }
+        Filt::new(&self.adhoc.column, &self.adhoc.op, self.adhoc.value.trim()).label()
+    }
+
+    /// 値の候補（読んだ行の値の重複なし 80 まで。以内ならよく使う数）
+    pub fn suggestions(&self, col: &str, op: &str) -> Vec<(String, String)> {
+        if col.is_empty() || no_value_op(op) {
+            return vec![];
+        }
+        if let Some(u) = rel_unit(op) {
+            return rel_picks(op).iter().map(|n| (n.to_string(), format!("{n}{u}以内"))).collect();
+        }
+        let mut seen = HashSet::new();
+        let mut out = vec![];
+        for r in &self.rows {
+            let v = r.vals.get(col).map(|s| s.trim().to_string()).unwrap_or_default();
+            if !v.is_empty() && seen.insert(v.clone()) {
+                out.push((v.clone(), v));
+                if out.len() >= 80 {
+                    break;
+                }
+            }
+        }
+        out
+    }
+
+    /// その列で絞っている（固定でない）条件
+    /// この列で絞り込んでいるか（条件〈固定も〉・列で絞り込む。見出しを青緑にする）
+    pub fn filters_column(&self, c: &str, cols: &[String]) -> bool {
+        self.filters.iter().any(|f| f.column == c) || (self.adhoc.column == c && self.adhoc_active(cols))
+    }
+
+    pub fn col_filters(&self, c: &str) -> Vec<&Filt> {
+        self.filters.iter().filter(|f| f.column == c && !f.locked).collect()
+    }
+}
+
+/// 新しい名前（登録した条件・見方の id）
+fn new_id(head: &str) -> String {
+    let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    format!("{head}{t:x}")
 }
 
 impl LotTable {
@@ -195,23 +550,27 @@ impl LotTable {
         json!({ "formulas": l.formulas, "names": l.names })
     }
 
-    /// 中身へ渡す問い合わせ（検索・効いている条件・並び・計算列）
-    fn q_body(&mut self, page: i64, size: i64) -> Value {
-        let calc = self.q_calc();
-        let sorts = if self.sort.0.is_empty() {
-            json!([])
-        } else {
-            json!([{ "column": self.sort.0, "dir": if self.sort.1 < 0 { "desc" } else { "asc" } }])
-        };
+    /// 当てる条件（効いている条件＋列で絞り込む）
+    fn q_filters(&self) -> Vec<Value> {
         let q = self.qs_ref();
-        let conds: Vec<&Cond> = q.conds.iter().filter(|c| c.on).collect();
-        json!({ "table": q.table, "page": page, "page_size": size, "search": q.search, "filters": conds, "sorts": sorts, "calc": calc })
+        q.filters.iter().map(Filt::v).chain(q.adhoc_filter(&self.cols).map(|f| f.v())).collect()
     }
 
-    /// 窓を開いた: 初めてなら 1 頁目を読む。2 度目からは元が変わっていないかだけ（中身が間を見て写し直す）
+    /// 中身へ渡す問い合わせ（検索・当てる条件・並び・計算列）
+    fn q_body(&mut self, page: i64, size: i64) -> Value {
+        let calc = self.q_calc();
+        let filters = self.q_filters();
+        let q = self.qs_ref();
+        json!({ "table": q.table, "page": page, "page_size": size, "search": q.search, "filters": filters, "sorts": q.sorts, "calc": calc })
+    }
+
+    /// 窓を開いた: 初めてなら覚えている表の条件を戻して 1 頁目を読む
     pub(super) fn q_activate(&mut self, cx: &mut Context<Self>) {
         if !self.qs_ref().started {
-            self.qs_mut().started = true;
+            let t = self.qs_ref().table.clone();
+            if !t.is_empty() {
+                self.q_sync_context(&t, cx);
+            }
             self.q_reset(cx);
         }
     }
@@ -224,6 +583,13 @@ impl LotTable {
         q.page = 0;
         q.loading = false;
         self.q_page(cx);
+    }
+
+    /// 条件・並べ替えを変えた: 覚えて 1 頁目から（reload）
+    pub(super) fn q_reload(&mut self, cx: &mut Context<Self>) {
+        self.q_save_active(cx);
+        self.q_reset(cx);
+        cx.notify();
     }
 
     /// 次の頁を読む（0 頁目なら最初から）
@@ -297,22 +663,20 @@ impl LotTable {
                 q.table = table.clone();
                 set_pref(cx, P_TABLE, &table);
             }
-            q.rows.clear();
             q.tables = strs(&v["tables"]);
             q.dates = strs(&v["dateColumns"]);
             q.hints = v["dateHints"].as_array().cloned().unwrap_or_default();
             q.calc_sig = sig;
             self.tgt = self.qs_ref().target();
+            // 初めて開いた表（覚えていた表が無かった）: その表の覚えを戻して読み直す
+            if self.q_sync_context(&table, cx) {
+                self.q_reset(cx);
+                return;
+            }
+            self.qs_mut().rows.clear();
         }
         let start = (page - 1) * PAGE;
-        let mut add: Vec<Arc<Row>> = vec![];
-        for (i, r) in v["rows"].as_array().into_iter().flatten().enumerate() {
-            let mut row = Row { path: (start as usize + i).to_string(), ..Default::default() };
-            for (j, c) in cols.iter().enumerate() {
-                row.vals.insert(c.clone(), r[j].as_str().map(String::from).unwrap_or_default());
-            }
-            add.push(Arc::new(row));
-        }
+        let add = rows_of(&cols, &v["rows"], start as usize);
         let q = self.qs_mut();
         q.rows.extend(add);
         q.page = page;
@@ -324,6 +688,67 @@ impl LotTable {
         self.data_ver += 1;
     }
 
+    /// 表が決まった（変わった）: 前の表の条件を覚え、その表の覚え（条件・並べ替え・列で絞り込むの列と比べ方）を戻して
+    /// 「いつも適用（固定）」を当て直す。戻り値: 入れ替えたか
+    fn q_sync_context(&mut self, table: &str, cx: &mut Context<Self>) -> bool {
+        if self.qs_ref().ctx.as_deref() == Some(table) {
+            return false;
+        }
+        if self.qs_ref().ctx.is_some() {
+            self.q_save_active(cx);
+        }
+        let active: HashMap<String, Vec<Filt>> = pref(cx, P_ACTIVE).unwrap_or_default();
+        let sorts: HashMap<String, Vec<Sort>> = pref(cx, P_SORTS).unwrap_or_default();
+        let adhoc: HashMap<String, Adhoc> = pref(cx, P_ADHOC).unwrap_or_default();
+        let q = self.qs_mut();
+        q.ctx = Some(table.to_string());
+        q.table = table.to_string();
+        q.filters = active.get(table).cloned().unwrap_or_default();
+        q.sorts = sorts.get(table).cloned().unwrap_or_default().into_iter().take(MAX_SORTS).collect();
+        let a = adhoc.get(table).cloned().unwrap_or_default();
+        q.adhoc = Adhoc {
+            column: a.column,
+            op: if vfilter::OPS.iter().any(|o| o.0 == a.op) { a.op } else { "contains".into() },
+            value: String::new(),
+        };
+        q.apply_always();
+        self.drop_inputs("q:aval");
+        true
+    }
+
+    /// いまの表の条件（固定でない物）と並べ替えを覚える（saveActive）
+    fn q_save_active(&mut self, cx: &mut Context<Self>) {
+        let Some(k) = self.qs_ref().ctx.clone() else { return };
+        let mut active: HashMap<String, Vec<Filt>> = pref(cx, P_ACTIVE).unwrap_or_default();
+        let mut sorts: HashMap<String, Vec<Sort>> = pref(cx, P_SORTS).unwrap_or_default();
+        let q = self.qs_ref();
+        let keep: Vec<Filt> = q.filters.iter().filter(|f| !f.locked).map(Filt::plain).collect();
+        if keep.is_empty() {
+            active.remove(&k);
+        } else {
+            active.insert(k.clone(), keep);
+        }
+        if q.sorts.is_empty() {
+            sorts.remove(&k);
+        } else {
+            sorts.insert(k, q.sorts.clone());
+        }
+        set_pref(cx, P_ACTIVE, &active);
+        set_pref(cx, P_SORTS, &sorts);
+    }
+
+    /// 表を選んだ
+    pub(super) fn q_pick_table(&mut self, t: &str, cx: &mut Context<Self>) {
+        if t == self.qs_ref().table {
+            return;
+        }
+        self.q_sync_context(t, cx);
+        set_pref(cx, P_TABLE, t);
+        self.tgt = self.qs_ref().target();
+        self.view = None;
+        self.q_reset(cx);
+    }
+
     /// 表示列を変えた後: 計算列の式が変わったら 1 頁目から（並び・条件に計算列を使っていれば答えが変わる）
     pub(super) fn q_after_layout(&mut self, cx: &mut Context<Self>) {
         let sig = self.q_calc().to_string();
@@ -332,7 +757,7 @@ impl LotTable {
         }
     }
 
-    /// ↻: 元をすぐ確かめて（変わっていれば写し直し）、1 頁目から
+    /// 元データの札を押した: 元をすぐ確かめて（変わっていれば写し直し）、1 頁目から
     pub(super) fn q_refresh(&mut self, cx: &mut Context<Self>) {
         let t = api(cx).send(cx, "POST", "/api/quality/refresh", json!({}));
         cx.spawn(async move |this, cx| {
@@ -348,10 +773,6 @@ impl LotTable {
             });
         })
         .detach();
-    }
-
-    pub(super) fn q_sorted(&mut self, cx: &mut Context<Self>) {
-        self.q_reset(cx);
     }
 
     /// 見えている行が読んだ行の終わりに近づいたら、次の頁を読む
@@ -388,160 +809,777 @@ impl LotTable {
         self.q_reset(cx);
     }
 
+    // ---------------------------------------------------------------- 並べ替え
+
+    /// 列 c の並べ替えの印（何番目・向き 1／-1・いくつあるか）
+    pub(super) fn q_sort_mark(&self, c: &str) -> Option<(usize, i8, usize)> {
+        let s = &self.qs_ref().sorts;
+        s.iter().position(|x| x.column == c).map(|i| (i, if s[i].dir == "desc" { -1 } else { 1 }, s.len()))
+    }
+
+    /// 見出しを押した: ▲ 小さい順 → ▼ 大きい順 → 外す。Shift で並べ替えのキーを足す（4 つまで）
+    pub(super) fn q_click_sort(&mut self, c: &str, shift: bool, cx: &mut Context<Self>) {
+        let mut s = self.qs_ref().sorts.clone();
+        let next = |dir: &str| match dir {
+            "asc" => Some("desc"),
+            "desc" => None,
+            _ => Some("asc"),
+        };
+        let cur = s.iter().position(|x| x.column == c);
+        if shift {
+            match cur {
+                Some(i) => match next(&s[i].dir) {
+                    Some(d) => s[i].dir = d.into(),
+                    None => {
+                        s.remove(i);
+                    }
+                },
+                None if s.len() < MAX_SORTS => s.push(Sort { column: c.into(), dir: "asc".into() }),
+                None => {
+                    model(cx).update(cx, |m, cx| m.set_status(format!("並べ替えのキーは {MAX_SORTS} つまでです"), true, cx));
+                    return;
+                }
+            }
+        } else {
+            let was = cur.filter(|_| s.len() == 1).map(|i| s[i].dir.clone()).unwrap_or_default();
+            s = next(&was).map(|d| vec![Sort { column: c.into(), dir: d.into() }]).unwrap_or_default();
+        }
+        self.q_set_sorts(s, cx);
+    }
+
+    pub(super) fn q_set_sorts(&mut self, s: Vec<Sort>, cx: &mut Context<Self>) {
+        self.qs_mut().sorts = s.into_iter().take(MAX_SORTS).collect();
+        self.q_reload(cx);
+    }
+
     // ---------------------------------------------------------------- 条件
 
-    pub(super) fn q_set_conds(&mut self, f: impl FnOnce(&mut Vec<Cond>), cx: &mut Context<Self>) {
+    /// 条件を足す（同じ条件があれば足さない）
+    pub(super) fn q_add_filter(&mut self, f: Filt, cx: &mut Context<Self>) {
         let q = self.qs_mut();
-        f(&mut q.conds);
-        let c = q.conds.clone();
-        set_pref(cx, P_CONDS, &c);
-        self.q_reset(cx);
+        if !q.filters.iter().any(|x| x.sig() == f.sig()) {
+            q.filters.push(f.plain());
+        }
+        self.q_reload(cx);
     }
 
-    /// 条件を足す（同じ列・同じ比べ方の条件があれば置き換える）
-    fn q_add(&mut self, c: Cond, cx: &mut Context<Self>) {
-        self.q_set_conds(
-            |v| {
-                if let Some(i) = v.iter().position(|x| x.column == c.column && x.op == c.op) {
-                    v[i] = c;
-                } else {
-                    v.push(c);
+    /// i 番目の条件を外す（固定の条件は確かめてから。confirmed: 確かめ済み）
+    pub(super) fn q_remove_filter(&mut self, i: usize, confirmed: bool, cx: &mut Context<Self>) {
+        let Some(f) = self.qs_ref().filters.get(i).cloned() else { return };
+        if f.locked && !confirmed {
+            self.q_confirm_locked(vec![f.label()], Some(i), cx);
+            return;
+        }
+        self.qs_mut().filters.remove(i);
+        self.q_reload(cx);
+    }
+
+    /// 条件を全部外す（固定の条件があれば確かめる。確かめないなら固定は残す）
+    pub(super) fn q_drop_all(&mut self, confirmed: bool, cx: &mut Context<Self>) {
+        let locked: Vec<String> = self.qs_ref().filters.iter().filter(|f| f.locked).map(Filt::label).collect();
+        if !locked.is_empty() && !confirmed {
+            self.q_confirm_locked(locked, None, cx);
+            return;
+        }
+        self.qs_mut().filters.clear();
+        self.q_reload(cx);
+    }
+
+    /// 固定の条件を外す前の確かめ（confirmLocked）
+    fn q_confirm_locked(&mut self, labels: Vec<String>, at: Option<usize>, cx: &mut Context<Self>) {
+        self.q_close_pop();
+        self.ask = Some(Ask {
+            title: "「いつも適用（固定）」の条件を外します".into(),
+            lines: vec![
+                format!("固定の条件: {}", labels.join("、")),
+                "外すと、この一覧を開き直すまで条件が緩みます。本当に外しますか？".into(),
+            ],
+            input: None,
+            buttons: vec![
+                ("外す".into(), "固定の条件も外します".into(), Act::QDropLocked(at), true),
+                (
+                    "やめる".into(),
+                    if at.is_none() { "固定でない条件だけ外します".into() } else { "そのままにします".into() },
+                    Act::QKeepLocked(at),
+                    false,
+                ),
+            ],
+        });
+        cx.notify();
+    }
+
+    /// 確かめで「やめる」: 全部外すなら固定でない物だけ外す
+    pub(super) fn q_keep_locked(&mut self, at: Option<usize>, cx: &mut Context<Self>) {
+        if at.is_none() {
+            self.qs_mut().filters.retain(|f| f.locked);
+            self.q_reload(cx);
+        }
+    }
+
+    /// 1 つの条件を登録する（saveOne。済みなら false）
+    pub(super) fn q_save_one(&mut self, f: &Filt, cx: &mut Context<Self>) -> bool {
+        if self.qs_ref().registered(f).is_some() {
+            return false;
+        }
+        let q = self.qs_mut();
+        let p = Preset {
+            id: new_id("p"),
+            name: f.label().chars().take(60).collect(),
+            table: q.table.clone(),
+            filters: vec![f.plain()],
+            group: String::new(),
+            always: false,
+        };
+        q.presets.insert(0, p);
+        q.presets.truncate(MAX_SAVED);
+        self.q_save_presets(cx);
+        true
+    }
+
+    fn q_save_presets(&mut self, cx: &mut Context<Self>) {
+        let p = self.qs_ref().presets.clone();
+        set_pref(cx, P_PRESETS, &p);
+        cx.notify();
+    }
+
+    fn q_save_views(&mut self, cx: &mut Context<Self>) {
+        let v = self.qs_ref().views.clone();
+        set_pref(cx, P_VIEWS, &v);
+        cx.notify();
+    }
+
+    fn q_set_selected(&mut self, key: &str, cx: &mut Context<Self>) {
+        let q = self.qs_mut();
+        let t = q.table.clone();
+        if key.is_empty() {
+            q.psel.remove(&t);
+        } else {
+            q.psel.insert(t, key.to_string());
+        }
+        let m = q.psel.clone();
+        set_pref(cx, P_PSEL, &m);
+    }
+
+    /// プリセットを切り替える（入れ替え: 前のプリセットの条件を外し、新しい物を入れる。手で足した条件と固定はそのまま。
+    /// 保存した見方はその形にまるごと）
+    pub(super) fn q_switch_preset(&mut self, key: &str, cx: &mut Context<Self>) {
+        let entries = self.qs_ref().entries();
+        let prev = entries.iter().find(|e| e.key == self.qs_ref().selected()).cloned();
+        let next = entries.iter().find(|e| e.key == key).cloned();
+        if let Some(v) = next.as_ref().and_then(|e| e.view.clone()) {
+            self.q_apply_view(&v, cx);
+            return;
+        }
+        let q = self.qs_mut();
+        if let Some(p) = prev.filter(|e| e.kind != EntryKind::View) {
+            let drop: HashSet<String> = p.conds.iter().map(Filt::sig).collect();
+            q.filters.retain(|f| f.locked || !drop.contains(&f.sig()));
+        }
+        if let Some(n) = &next {
+            for f in &n.conds {
+                if !q.filters.iter().any(|x| x.sig() == f.sig()) {
+                    q.filters.push(f.plain());
                 }
-            },
-            cx,
-        );
+            }
+        }
+        self.q_set_selected(if next.is_some() { key } else { PRESET_NONE }, cx);
+        self.q_reload(cx);
     }
 
-    fn q_save_cond(&mut self, c: Cond, cx: &mut Context<Self>) {
+    /// 保存した見方を当てる（固定の条件はそのまま。列で絞り込むの値は外す）
+    pub(super) fn q_apply_view(&mut self, v: &SavedView, cx: &mut Context<Self>) {
+        let cols = self.cols.clone();
+        let have = |c: &str| cols.is_empty() || cols.iter().any(|x| x == c);
         let q = self.qs_mut();
-        if !q.saved.iter().any(|x| x.same(&c)) {
-            q.saved.push(Cond { on: true, ..c });
-            let s = q.saved.clone();
-            set_pref(cx, P_SAVED, &s);
+        let locked: Vec<Filt> = q.filters.iter().filter(|f| f.locked).cloned().collect();
+        let seen: HashSet<String> = locked.iter().map(Filt::sig).collect();
+        q.filters = locked.into_iter().chain(v.filters.iter().filter(|f| !seen.contains(&f.sig())).map(Filt::plain)).collect();
+        q.sorts = v.sorts.iter().filter(|s| have(&s.column)).take(MAX_SORTS).cloned().collect();
+        q.search = v.search.clone();
+        q.adhoc.value.clear();
+        let s = v.search.clone();
+        self.drop_inputs("q:aval");
+        self.q_set_search_box(s, cx);
+        self.q_set_selected(&format!("v:{}", v.id), cx);
+        self.q_reload(cx);
+    }
+
+    /// 検索の欄の字を入れ替える（見方を当てた）
+    fn q_set_search_box(&mut self, s: String, cx: &mut Context<Self>) {
+        let e = self.search.clone();
+        let w = cx.windows().first().copied();
+        if let Some(w) = w {
+            let _ = w.update(cx, |_, window, cx| e.update(cx, |st, cx| st.set_value(s, window, cx)));
+        }
+    }
+
+    /// いまの形を見方として保存する（同じ名前は上書き）
+    pub(super) fn q_save_view(&mut self, name: &str, cx: &mut Context<Self>) {
+        let name: String = name.trim().chars().take(40).collect();
+        if name.is_empty() {
+            return;
+        }
+        let q = self.qs_mut();
+        let cur = q.capture();
+        let at = chrono::Local::now().to_rfc3339();
+        let same = q.views.iter().position(|v| v.table == q.table && v.name == name);
+        let v =
+            SavedView { id: same.map(|i| q.views[i].id.clone()).unwrap_or_else(|| new_id("v")), name: name.clone(), saved_at: at, ..cur };
+        let tags = v.tags().join("・");
+        let id = v.id.clone();
+        match same {
+            Some(i) => q.views[i] = v,
+            None => q.views.insert(0, v),
+        }
+        q.views.truncate(MAX_SAVED);
+        self.q_save_views(cx);
+        self.q_set_selected(&format!("v:{id}"), cx);
+        model(cx).update(cx, |m, cx| m.set_status(format!("「{name}」として保存しました（{tags}）"), false, cx));
+    }
+
+    /// 見方を名前を聞いて保存する（尋ねる窓）
+    pub(super) fn q_ask_save_view(&mut self, cx: &mut Context<Self>) {
+        self.q_close_pop();
+        let q = self.qs_ref();
+        let sel = q.selected();
+        let was = q.table_views().find(|v| format!("v:{}", v.id) == sel).map(|v| v.name.clone()).unwrap_or_default();
+        self.ask = Some(Ask {
+            title: "いまの条件と並べ替えを名前を付けて保存".into(),
+            lines: vec![format!("入る物: {}", q.capture().tags().join("・")), "同じ名前は上書きします".into()],
+            input: None,
+            buttons: vec![("保存".into(), "プリセットの「保存した見方」に並びます".into(), Act::QSaveView(was), true)],
+        });
+        cx.notify();
+    }
+
+    // ---------------------------------------------------------------- 列で絞り込む
+
+    pub(super) fn q_set_adhoc_open(&mut self, on: bool, cx: &mut Context<Self>) {
+        let q = self.qs_mut();
+        q.adhoc_open = on;
+        if on {
+            q.build = None;
+        }
+        set_pref(cx, P_ADHOC_OPEN, on);
+        cx.notify();
+    }
+
+    /// 列で絞り込むの列・比べ方を覚える
+    fn q_save_adhoc_setup(&mut self, cx: &mut Context<Self>) {
+        let Some(k) = self.qs_ref().ctx.clone() else { return };
+        let mut all: HashMap<String, Adhoc> = pref(cx, P_ADHOC).unwrap_or_default();
+        let a = self.qs_ref().adhoc.clone();
+        if a.column.is_empty() {
+            all.remove(&k);
+        } else {
+            all.insert(k, a);
+        }
+        set_pref(cx, P_ADHOC, &all);
+    }
+
+    pub(super) fn q_adhoc_column(&mut self, c: &str, cx: &mut Context<Self>) {
+        let date = self.qs_ref().is_date(c);
+        let q = self.qs_mut();
+        q.adhoc.column = c.into();
+        if rel_unit(&q.adhoc.op).is_some() && !date {
+            q.adhoc.op = "contains".into();
+        }
+        self.q_save_adhoc_setup(cx);
+        self.q_apply_adhoc(true, cx);
+    }
+
+    pub(super) fn q_adhoc_op(&mut self, op: &str, cx: &mut Context<Self>) {
+        let q = self.qs_mut();
+        q.adhoc.op = op.into();
+        if no_value_op(op) {
+            q.adhoc.value.clear();
+            self.drop_inputs("q:aval");
+        }
+        self.q_save_adhoc_setup(cx);
+        self.q_apply_adhoc(true, cx);
+    }
+
+    /// 列で絞り込むの値を変えた（now: すぐ・でなければ打ち終えてから）
+    fn q_apply_adhoc(&mut self, now: bool, cx: &mut Context<Self>) {
+        let q = self.qs_mut();
+        q.adhoc_gen += 1;
+        let g = q.adhoc_gen;
+        if now {
+            self.q_reset(cx);
+            cx.notify();
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(std::time::Duration::from_millis(DEBOUNCE_MS)).await;
+            let _ = this.update(cx, |me, cx| {
+                if me.qs_ref().adhoc_gen == g {
+                    me.q_reset(cx);
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// 入力を消して解除
+    pub(super) fn q_clear_adhoc(&mut self, cx: &mut Context<Self>) {
+        self.qs_mut().adhoc.value.clear();
+        self.drop_inputs("q:aval");
+        self.q_apply_adhoc(true, cx);
+    }
+
+    /// 条件に残す（打っている条件を効いている条件へ移す）
+    pub(super) fn q_keep_adhoc(&mut self, cx: &mut Context<Self>) {
+        let Some(f) = self.qs_ref().adhoc_filter(&self.cols) else { return };
+        self.qs_mut().adhoc.value.clear();
+        self.drop_inputs("q:aval");
+        self.q_add_filter(f, cx);
+    }
+
+    // ---------------------------------------------------------------- 条件を作る
+
+    /// 条件を作るの欄を開く・閉じる（列を決めて開くこともできる）
+    pub(super) fn q_set_body(&mut self, open: bool, column: Option<&str>, cx: &mut Context<Self>) {
+        if !open {
+            self.qs_mut().build = None;
+            self.drop_inputs("q:bval");
+            cx.notify();
+            return;
+        }
+        let first = self.table().ordered(&self.table().all_columns(), &self.lot_col).first().cloned().unwrap_or_default();
+        let c = column.map(String::from).unwrap_or_else(|| self.qs_ref().build.as_ref().map(|b| b.column.clone()).unwrap_or(first));
+        let date = self.qs_ref().is_date(&c);
+        let q = self.qs_mut();
+        let keep_op = q.build.as_ref().map(|b| b.op.clone()).filter(|o| rel_unit(o).is_none() || date);
+        q.build = Some(Builder {
+            column: c,
+            op: keep_op.unwrap_or_else(|| if date && column.is_some() { "within_days".into() } else { "contains".into() }),
+            value: String::new(),
+            note: String::new(),
+        });
+        q.adhoc_open = false;
+        set_pref(cx, P_ADHOC_OPEN, false);
+        self.drop_inputs("q:bval");
+        cx.notify();
+    }
+
+    /// 条件を作るの今の条件（足りなければ下の 1 行に言う）
+    fn q_builder_filter(&mut self) -> Option<Filt> {
+        let b = self.qs_mut().build.as_mut()?;
+        let v = b.value.trim().to_string();
+        if b.column.is_empty() {
+            return None;
+        }
+        if !no_value_op(&b.op) && v.is_empty() {
+            b.note = "値を入れてください".into();
+            return None;
+        }
+        if rel_unit(&b.op).is_some() && !v.chars().all(|c| c.is_ascii_digit()) {
+            b.note = "「以内」の値は 0 以上の整数で入れてください（例: 7）".into();
+            return None;
+        }
+        Some(Filt::new(&b.column, &b.op, if no_value_op(&b.op) { "" } else { &v }))
+    }
+
+    /// 適用（今だけ効かせる。入力は消さない）
+    pub(super) fn q_builder_apply(&mut self, cx: &mut Context<Self>) {
+        let Some(f) = self.q_builder_filter() else {
+            cx.notify();
+            return;
+        };
+        if let Some(b) = self.qs_mut().build.as_mut() {
+            b.note = format!("適用しました: {}　続けて「登録」も押せます", f.label());
+        }
+        self.q_add_filter(f, cx);
+    }
+
+    /// 登録（次回も使えるように保存する。一覧へは当てない）
+    pub(super) fn q_builder_register(&mut self, cx: &mut Context<Self>) {
+        let Some(f) = self.q_builder_filter() else {
+            cx.notify();
+            return;
+        };
+        let name = f.label();
+        let saved = self.q_save_one(&f, cx);
+        if let Some(b) = self.qs_mut().build.as_mut() {
+            b.note = if saved {
+                format!("登録しました: {name}　続けて「適用」も押せます")
+            } else {
+                format!("すでに登録済みです: {name}")
+            };
         }
         cx.notify();
     }
 
-    fn q_unsave(&mut self, i: usize, cx: &mut Context<Self>) {
-        let q = self.qs_mut();
-        if i < q.saved.len() {
-            q.saved.remove(i);
-            let s = q.saved.clone();
-            set_pref(cx, P_SAVED, &s);
+    pub(super) fn q_builder_column(&mut self, c: &str, cx: &mut Context<Self>) {
+        let date = self.qs_ref().is_date(c);
+        if let Some(b) = self.qs_mut().build.as_mut() {
+            b.column = c.into();
+            if rel_unit(&b.op).is_some() && !date {
+                b.op = "contains".into();
+            }
+            b.note.clear();
         }
         cx.notify();
     }
+
+    pub(super) fn q_builder_op(&mut self, op: &str, cx: &mut Context<Self>) {
+        if let Some(b) = self.qs_mut().build.as_mut() {
+            b.op = op.into();
+            if no_value_op(op) {
+                b.value.clear();
+            }
+            b.note.clear();
+        }
+        self.drop_inputs("q:bval");
+        cx.notify();
+    }
+
+    // ---------------------------------------------------------------- 条件を検索して足す
+
+    pub(super) fn q_open_token(&mut self, cx: &mut Context<Self>) {
+        self.q_close_pop();
+        self.qs_mut().token = Some(String::new());
+        self.drop_inputs("q:token");
+        cx.notify();
+    }
+
+    /// 候補（登録した条件・列・日付の決まった範囲・候補の値）。(段・字・条件 or 条件を作る列)
+    pub(super) fn q_token_items(&mut self) -> Vec<(String, String, Result<Filt, String>)> {
+        let t = self.table();
+        let cols = t.ordered(&t.all_columns(), &self.lot_col);
+        let q = self.qs_ref();
+        let text = q.token.clone().unwrap_or_default().trim().to_lowercase();
+        let mut out: Vec<(String, String, Result<Filt, String>)> = vec![];
+        let presets: Vec<&Preset> = q.table_presets().filter(|p| !p.filters.is_empty()).collect();
+        if text.is_empty() {
+            for p in presets.iter().take(8) {
+                out.push(("登録した条件".into(), p.name.clone(), Ok(p.filters[0].clone())));
+            }
+            return out;
+        }
+        for p in presets.iter().filter(|p| p.name.to_lowercase().contains(&text)).take(6) {
+            out.push(("登録した条件".into(), p.name.clone(), Ok(p.filters[0].clone())));
+        }
+        for c in cols.iter().filter(|c| t.label(c).to_lowercase().contains(&text)).take(5) {
+            out.push(("列".into(), format!("{} …（比べ方と値を決める）", t.label(c)), Err(c.clone())));
+        }
+        let rel = ["日", "以内", "今日"].iter().any(|k| text.contains(k));
+        for c in q.dates.iter().filter(|c| c.to_lowercase().contains(&text) || rel).take(2) {
+            for (op, v) in [("within_days", "7"), ("within_months", "1"), ("within_months", "3")] {
+                let f = Filt::new(c, op, v);
+                out.push(("日付（今日から）".into(), f.label(), Ok(f)));
+            }
+        }
+        let mut n = 0;
+        'cols: for c in &cols {
+            let mut seen = HashSet::new();
+            for r in &q.rows {
+                let v = r.vals.get(c).map(|s| s.trim()).unwrap_or("");
+                if v.is_empty() || !seen.insert(v.to_string()) {
+                    continue;
+                }
+                if seen.len() > 80 {
+                    break;
+                }
+                if v.to_lowercase().contains(&text) {
+                    out.push(("候補の値".into(), format!("{} ＝ {v}", t.label(c)), Ok(Filt::new(c, "eq", v))));
+                    n += 1;
+                    if n >= 8 {
+                        break 'cols;
+                    }
+                    break;
+                }
+            }
+        }
+        out
+    }
+
+    pub(super) fn q_pick_token(&mut self, it: Result<Filt, String>, cx: &mut Context<Self>) {
+        self.qs_mut().token = None;
+        self.drop_inputs("q:token");
+        match it {
+            Ok(f) => self.q_add_filter(f, cx),
+            Err(c) => self.q_set_body(true, Some(&c), cx),
+        }
+    }
+
+    // ---------------------------------------------------------------- 入力欄・小窓
 
     /// 入力欄（鍵 q:…）
     pub(super) fn q_input(&mut self, k: &str, v: &str, done: bool, cx: &mut Context<Self>) {
         match k {
-            "value" => {
-                self.qs_mut().draft.value = v.to_string();
+            "bval" => {
+                if let Some(b) = self.qs_mut().build.as_mut() {
+                    b.value = v.to_string();
+                    b.note.clear();
+                }
                 if done && !v.trim().is_empty() {
-                    self.q_apply_draft(false, cx);
+                    // Enter は「適用」と同じ（欄を離れただけでは当てない）
                 }
             }
-            "find" => self.q_find_values(v, cx),
+            "aval" => {
+                if self.qs_ref().adhoc.value != v {
+                    self.qs_mut().adhoc.value = v.to_string();
+                    self.q_apply_adhoc(done, cx);
+                }
+            }
+            "token" => {
+                if let Some(t) = self.qs_mut().token.as_mut() {
+                    *t = v.to_string();
+                }
+            }
+            "vfs" => {
+                if let Some(s) = self.qs_mut().vf.as_mut() {
+                    s.vf.set_search(v);
+                }
+            }
+            x if x.starts_with("vfc") => {
+                let i: usize = x[3..].parse().unwrap_or(0);
+                if let Some(c) = self.qs_mut().vf.as_mut().and_then(|s| s.vf.conds.get_mut(i)) {
+                    c.value = v.to_string();
+                }
+            }
+            x if done && x.starts_with("pmg:") => {
+                let id = x[4..].to_string();
+                self.q_edit_preset(&id, |p| p.group = v.trim().chars().take(40).collect(), cx);
+            }
+            x if done && x.starts_with("pmv:") => {
+                let (id, n) = (x[4..].to_string(), v.trim().chars().take(40).collect::<String>());
+                if !n.is_empty() {
+                    let q = self.qs_mut();
+                    if let Some(w) = q.views.iter_mut().find(|w| w.id == id) {
+                        w.name = n;
+                    }
+                    self.q_save_views(cx);
+                }
+            }
             _ => {}
         }
         cx.notify();
     }
 
+    /// Enter を押した入力欄（条件を作るの値は「適用」・条件を検索して足すは最初の候補）
+    pub(super) fn q_enter(&mut self, k: &str, cx: &mut Context<Self>) {
+        match k {
+            "bval" => self.q_builder_apply(cx),
+            "token" => {
+                if let Some(it) = self.q_token_items().into_iter().next() {
+                    self.q_pick_token(it.2, cx);
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// 小窓を開く（同じ物を押せば閉じる）
-    fn q_open(&mut self, kind: PopKind, at: Point<Pixels>, cx: &mut Context<Self>) {
+    pub(super) fn q_open(&mut self, kind: Pop, at: Point<Pixels>, cx: &mut Context<Self>) {
         let q = self.qs_mut();
+        q.sel = None;
         if q.pop.as_ref().is_some_and(|p| p.0 == kind) {
             q.pop = None;
         } else {
             q.pop = Some((kind, at));
         }
-        self.drop_inputs("q:");
+        self.drop_inputs("q:vf");
         cx.notify();
     }
 
-    /// Esc: 小窓を閉じる（閉じた物があれば true）
+    /// 選ぶ欄の並びを開く・閉じる
+    pub(super) fn q_toggle_sel(&mut self, k: &str, cx: &mut Context<Self>) {
+        let q = self.qs_mut();
+        q.sel = if q.sel.as_deref() == Some(k) { None } else { Some(k.to_string()) };
+        cx.notify();
+    }
+
+    /// Esc: 1 回で 1 枚だけ閉じる（選ぶ欄 → 小窓 → 窓 → 条件を検索 → 条件を作る → 列で絞り込む）。閉じた物があれば true
     pub(super) fn q_close_pop(&mut self) -> bool {
         let Some(q) = self.qs.as_mut() else { return false };
-        let had = q.pop.take().is_some();
-        if had {
-            self.drop_inputs("q:");
+        if q.sel.take().is_some() {
+            return true;
         }
-        had
+        if q.pop.take().is_some() {
+            q.vf = None;
+            self.drop_inputs("q:vf");
+            return true;
+        }
+        if std::mem::take(&mut q.modal) {
+            self.drop_inputs("q:pm");
+            return true;
+        }
+        if q.token.take().is_some() {
+            self.drop_inputs("q:token");
+            return true;
+        }
+        false
     }
 
-    /// 条件を作るの小窓を、列 c で開く（見出しの右押しの「この列で条件を作る」）
-    pub(super) fn q_build_for(&mut self, c: &str, at: Point<Pixels>, cx: &mut Context<Self>) {
-        let date = self.qs_ref().dates.iter().any(|d| d == c);
+    /// Esc の続き（小窓が無ければ、開いている欄を閉じる）
+    pub(super) fn q_close_rows(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(q) = self.qs.as_ref() else { return false };
+        if q.build.is_some() {
+            self.q_set_body(false, None, cx);
+            return true;
+        }
+        if q.adhoc_open {
+            if !q.adhoc.value.is_empty() {
+                self.q_clear_adhoc(cx);
+            } else {
+                self.q_set_adhoc_open(false, cx);
+            }
+            return true;
+        }
+        false
+    }
+
+    // ---------------------------------------------------------------- 登録した条件とプリセットの窓
+
+    pub(super) fn q_open_modal(&mut self, cx: &mut Context<Self>) {
+        self.q_close_pop();
+        self.qs_mut().modal = true;
+        cx.notify();
+    }
+
+    fn q_edit_preset(&mut self, id: &str, f: impl FnOnce(&mut Preset), cx: &mut Context<Self>) {
+        if let Some(p) = self.qs_mut().presets.iter_mut().find(|p| p.id == id) {
+            f(p);
+        }
+        self.q_save_presets(cx);
+    }
+
+    /// いつも適用（固定）を変えた: すぐ当て直す
+    pub(super) fn q_set_always(&mut self, id: &str, on: bool, cx: &mut Context<Self>) {
+        self.q_edit_preset(id, |p| p.always = on, cx);
         let q = self.qs_mut();
-        q.draft = Cond {
-            column: c.into(),
-            op: if date { "within_days".into() } else { "contains".into() },
-            value: String::new(),
-            key: String::new(),
-            on: true,
-        };
-        q.pop = None;
-        self.q_open(PopKind::Build, at, cx);
+        let fs = q.presets.iter().find(|p| p.id == id).map(|p| p.filters.clone()).unwrap_or_default();
+        for f in fs {
+            let still = q.always_has(&f);
+            match q.filters.iter_mut().find(|x| x.sig() == f.sig()) {
+                Some(x) => x.locked = on || still,
+                None if on => q.filters.push(Filt { locked: true, ..f }),
+                None => {}
+            }
+        }
+        self.q_reload(cx);
     }
 
-    fn q_apply_draft(&mut self, save: bool, cx: &mut Context<Self>) {
-        let d = self.qs_ref().draft.clone();
-        if d.column.is_empty() || (needs_value(&d.op) && d.value.trim().is_empty()) {
+    /// 登録した条件を当てる（足す）
+    pub(super) fn q_apply_preset(&mut self, id: &str, cx: &mut Context<Self>) {
+        let q = self.qs_mut();
+        let fs = q.presets.iter().find(|p| p.id == id).map(|p| p.filters.clone()).unwrap_or_default();
+        for f in fs {
+            if !q.filters.iter().any(|x| x.sig() == f.sig()) {
+                q.filters.push(f.plain());
+            }
+        }
+        self.q_reload(cx);
+    }
+
+    pub(super) fn q_ask_delete(&mut self, id: &str, view: bool, cx: &mut Context<Self>) {
+        let q = self.qs_ref();
+        let name = if view {
+            q.views.iter().find(|v| v.id == id).map(|v| v.name.clone())
+        } else {
+            q.presets.iter().find(|p| p.id == id).map(|p| p.name.clone())
+        }
+        .unwrap_or_default();
+        let (title, line) = if view {
+            (format!("保存した見方「{name}」を削除します"), "いまの条件・並べ替えはそのままです。")
+        } else {
+            (format!("登録した条件「{name}」を削除します"), "効いている条件からは外しません。")
+        };
+        self.ask = Some(Ask {
+            title,
+            lines: vec![line.into()],
+            input: None,
+            buttons: vec![
+                ("削除".into(), String::new(), Act::QDelete(id.to_string(), view), true),
+                ("やめる".into(), String::new(), Act::Back, false),
+            ],
+        });
+        cx.notify();
+    }
+
+    pub(super) fn q_delete(&mut self, id: &str, view: bool, cx: &mut Context<Self>) {
+        let q = self.qs_mut();
+        if view {
+            q.views.retain(|v| v.id != id);
+            self.q_save_views(cx);
             return;
         }
-        if save {
-            self.q_save_cond(d.clone(), cx);
+        q.presets.retain(|p| p.id != id);
+        // 固定の登録が無くなった条件は、固定の印を外す
+        let keep: Vec<bool> = q.filters.iter().map(|f| f.locked && q.always_has(f)).collect();
+        for (f, k) in q.filters.iter_mut().zip(keep) {
+            f.locked = k;
         }
-        self.q_close_pop();
-        self.q_add(d, cx);
+        self.q_save_presets(cx);
+        self.q_save_active(cx);
+    }
+
+    /// 保存した見方を、いまの形で上書きする
+    pub(super) fn q_overwrite_view(&mut self, id: &str, cx: &mut Context<Self>) {
+        let q = self.qs_mut();
+        let cur = q.capture();
+        if let Some(v) = q.views.iter_mut().find(|v| v.id == id) {
+            v.filters = cur.filters;
+            v.sorts = cur.sorts;
+            v.search = cur.search;
+            v.saved_at = chrono::Local::now().to_rfc3339();
+        }
+        self.q_save_views(cx);
     }
 
     // ---------------------------------------------------------------- 値で絞る
 
-    /// 列 c の値の一覧を開く（いまの選びに印。その列の条件は外して数える）
+    /// 列 c の値で絞るの面を開く（いまの選びと条件を入れて。その列の自分の条件は外して数える）
     pub(super) fn q_values_for(&mut self, c: &str, at: Point<Pixels>, cx: &mut Context<Self>) {
-        let key = if self.qs_ref().dates.iter().any(|d| d == c) { "date" } else { "" };
-        let picked: HashSet<String> = self
-            .qs_ref()
-            .conds
-            .iter()
-            .find(|x| x.column == c && x.op == "in" && x.key == key)
-            .map(|x| in_list(&x.value).into_iter().collect())
-            .unwrap_or_default();
+        let q = self.qs_ref();
+        let key = if q.is_date(c) { "date" } else { "" };
+        let mine: Vec<Value> = q.col_filters(c).iter().map(|f| f.v()).collect();
+        let (picked, conds) = vfilter::from_filters(c, &Value::Array(mine));
+        let locked = q.filters.iter().filter(|f| f.column == c && f.locked).map(Filt::label).collect();
+        let vf = vfilter::Vf::new(picked, conds, q.is_date(c), false);
+        self.q_open(Pop::Values(c.into()), at, cx);
         let q = self.qs_mut();
-        q.vals = ValPick { column: c.into(), key: key.into(), picked, ..Default::default() };
-        q.pop = None;
-        self.q_open(PopKind::Values, at, cx);
-        self.q_find_values("", cx);
+        if !matches!(q.pop, Some((Pop::Values(_), _))) {
+            return;
+        }
+        q.vf = Some(VfState { column: c.into(), key: key.into(), vf, gen: 0, truncated: false, locked });
+        self.q_load_values(cx);
     }
 
-    fn q_find_values(&mut self, find: &str, cx: &mut Context<Self>) {
+    fn q_load_values(&mut self, cx: &mut Context<Self>) {
+        let Some((col, key)) = self.qs_ref().vf.as_ref().map(|s| (s.column.clone(), s.key.clone())) else { return };
         let mut body = self.q_body(1, 1);
-        let (col, key) = (self.qs_ref().vals.column.clone(), self.qs_ref().vals.key.clone());
         body["column"] = json!(col);
         body["key"] = json!(key);
-        body["find"] = json!(find);
-        let q = self.qs_mut();
-        q.vals.gen += 1;
-        q.vals.loading = true;
-        let g = q.vals.gen;
+        body["find"] = json!("");
+        let s = self.qs_mut().vf.as_mut().expect("vf");
+        s.gen += 1;
+        let g = s.gen;
         let t = api(cx).send(cx, "POST", "/api/quality/values", body);
         cx.spawn(async move |this, cx| {
             let r = t.await;
             let _ = this.update(cx, |me, cx| {
-                let p = &mut me.qs_mut().vals;
-                if p.gen != g {
-                    return;
-                }
-                p.loading = false;
-                if let Ok(v) = r {
-                    p.list = v["values"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .map(|x| (x["value"].as_str().unwrap_or("").to_string(), x["count"].as_i64().unwrap_or(0)))
-                        .collect();
-                    p.truncated = v["truncated"].as_bool().unwrap_or(false);
+                let Some(s) = me.qs_mut().vf.as_mut().filter(|s| s.gen == g) else { return };
+                match r {
+                    Ok(v) if v["error"].is_null() => {
+                        s.vf.values = Some(
+                            v["values"]
+                                .as_array()
+                                .into_iter()
+                                .flatten()
+                                .map(|x| {
+                                    let value = x["value"].as_str().unwrap_or("").to_string();
+                                    vfilter::Val { label: value.clone(), value, count: x["count"].as_i64() }
+                                })
+                                .collect(),
+                        );
+                        s.truncated = v["truncated"].as_bool().unwrap_or(false);
+                    }
+                    Ok(v) => s.vf.err = v["error"].as_str().unwrap_or("値を読めませんでした").to_string(),
+                    Err(e) => s.vf.err = e,
                 }
                 cx.notify();
             });
@@ -549,20 +1587,29 @@ impl LotTable {
         .detach();
     }
 
-    fn q_apply_values(&mut self, cx: &mut Context<Self>) {
-        let p = &self.qs_ref().vals;
-        let (col, key) = (p.column.clone(), p.key.clone());
-        // 一覧の並びで入れる（札に出る頭の 2 つが一覧と同じ順）
-        let mut vs: Vec<String> = p.list.iter().filter(|x| p.picked.contains(&x.0)).map(|x| x.0.clone()).collect();
-        let rest: Vec<String> = p.picked.iter().filter(|x| !vs.contains(x)).cloned().collect();
-        vs.extend(rest);
+    /// OK: 面の答えをその列の条件にする（固定の条件は残す）
+    pub(super) fn q_apply_values(&mut self, cx: &mut Context<Self>) {
+        let Some(s) = self.qs_mut().vf.take() else { return };
+        let add: Vec<Filt> = vfilter::to_filters(&s.column, &s.vf.result(), &s.key).iter().map(Filt::from_v).collect();
+        let q = self.qs_mut();
+        q.pop = None;
+        q.sel = None;
+        q.filters.retain(|f| f.locked || f.column != s.column);
+        q.filters.extend(add);
+        self.drop_inputs("q:vf");
+        self.q_reload(cx);
+    }
+
+    /// 絞り込みを外す（その列の固定でない条件を全部）
+    pub(super) fn q_clear_column(&mut self, c: &str, cx: &mut Context<Self>) {
         self.q_close_pop();
-        if vs.is_empty() {
-            self.q_set_conds(|v| v.retain(|x| !(x.column == col && x.op == "in")), cx);
-        } else {
-            let value = serde_json::to_string(&vs).unwrap_or_default();
-            self.q_add(Cond { column: col, op: "in".into(), value, key, on: true }, cx);
-        }
+        self.qs_mut().filters.retain(|f| f.locked || f.column != c);
+        self.q_reload(cx);
+    }
+
+    /// 見出しの右押しの「この列で条件を作る…」
+    pub(super) fn q_build_for(&mut self, c: &str, cx: &mut Context<Self>) {
+        self.q_set_body(true, Some(c), cx);
     }
 
     // ---------------------------------------------------------------- 書き出し（当たる全件）
@@ -593,17 +1640,17 @@ impl LotTable {
         let kind = kind.to_string();
         let wh = window.window_handle();
         cx.spawn(async move |this, cx| {
-            let mut all: Vec<Value> = vec![];
-            let mut cols: Vec<String> = vec![];
+            let mut rows: Vec<Arc<Row>> = vec![];
             let mut err = None;
             for t in tasks {
                 match t.await {
                     Ok(v) if v["error"].is_null() => {
-                        cols = v["columns"]
+                        let cols: Vec<String> = v["columns"]
                             .as_array()
                             .map(|a| a.iter().filter_map(|s| s.as_str().map(String::from)).collect())
                             .unwrap_or_default();
-                        all.extend(v["rows"].as_array().cloned().unwrap_or_default());
+                        let n = rows.len();
+                        rows.extend(rows_of(&cols, &v["rows"], n));
                     }
                     Ok(v) => err = Some(v["error"].as_str().unwrap_or("").to_string()),
                     Err(e) => err = Some(e),
@@ -616,17 +1663,6 @@ impl LotTable {
                         model(cx).update(cx, |m, cx| m.set_status(format!("書き出せませんでした: {e}"), true, cx));
                         return;
                     }
-                    let rows: Vec<Arc<Row>> = all
-                        .iter()
-                        .enumerate()
-                        .map(|(i, r)| {
-                            let mut row = Row { path: i.to_string(), ..Default::default() };
-                            for (j, c) in cols.iter().enumerate() {
-                                row.vals.insert(c.clone(), r[j].as_str().map(String::from).unwrap_or_default());
-                            }
-                            Arc::new(row)
-                        })
-                        .collect();
                     me.q_write(&kind, rows, window, cx);
                 });
             });
@@ -636,604 +1672,282 @@ impl LotTable {
 
     fn q_write(&mut self, kind: &str, rows: Vec<Arc<Row>>, window: &mut Window, cx: &mut Context<Self>) {
         let t = self.table();
+        let fl: Vec<String> = self.q_filters().iter().map(cond_label).collect();
         let q = self.qs_ref();
-        let conds: Vec<String> = q.conds.iter().filter(|c| c.on).map(|c| c.text(t.label(&c.column))).collect();
         let cond = vec![
             vec!["表".into(), q.table.clone()],
             vec!["検索".into(), if q.search.is_empty() { "（なし）".into() } else { q.search.clone() }],
-            vec!["条件".into(), if conds.is_empty() { "（なし）".into() } else { conds.join(" かつ ") }],
+            vec!["条件".into(), if fl.is_empty() { "（なし）".into() } else { fl.join(" かつ ") }],
             vec!["並び".into(), self.sort_text(&t)],
         ];
         let tag = q.table.clone();
         self.write_export(kind, "品質異常", &tag, rows, cond, window, cx);
     }
 
-    // ================================================================ 描く
+    /// 並べ替えの字（書き出しの「並び」）
+    pub(super) fn q_sort_text(&self, t: &Table) -> String {
+        let s = &self.qs_ref().sorts;
+        if s.is_empty() {
+            return "（元の順）".into();
+        }
+        s.iter()
+            .map(|x| format!("{} {}", t.label(&x.column), if x.dir == "desc" { "▼ 大きい順" } else { "▲ 小さい順" }))
+            .collect::<Vec<_>>()
+            .join(" › ")
+    }
+}
 
-    /// 表が出せないとき（読んでいる・元が無い・当たる行が無い）
-    pub(super) fn q_empty(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let q = self.qs_ref();
-        let msg: Div = if let Some((e, kind)) = &q.error {
-            let head = match kind.as_str() {
-                "no_source" => "品質データの元ファイルが決まっていません",
-                "unreachable" => "品質データの元ファイルに届きません",
-                _ => "品質データを読めませんでした",
-            };
-            div()
-                .flex()
-                .flex_col()
-                .gap(u(6.))
-                .items_center()
-                .child(div().font_weight(FontWeight::BOLD).text_color(rgb(pal::NG)).child(head))
-                .child(div().max_w(u(560.)).text_size(u(fs::SM)).text_color(rgb(pal::SUB)).child(e.clone()))
-        } else if self.cols.is_empty() || q.count.is_none() {
-            div().child("品質データを読んでいます…")
-        } else {
-            let on = q.conds.iter().filter(|c| c.on).count();
-            let mut d = div().flex().flex_col().gap(u(8.)).items_center().child(div().font_weight(FontWeight::BOLD).child(
-                if on > 0 || !q.search.is_empty() {
-                    "検索・条件に当たる行がありません"
-                } else {
-                    "この表には行がありません"
-                },
-            ));
-            // 「以内」の条件の手がかり（いちばん新しい日付・その条件だけなら何件か）
-            for h in &q.hints {
-                d = d.child(div().text_size(u(fs::SM)).text_color(rgb(pal::SUB)).child(format!(
-                    "「{}」のいちばん新しい日付は {}（この条件だけなら {} 件）",
-                    h["column"].as_str().unwrap_or(""),
-                    h["newest"].as_str().unwrap_or("なし"),
-                    h["alone"].as_i64().unwrap_or(0)
-                )));
+// ================================================================ 撮影の場面（lottable.rs の scenes から）
+
+impl LotTable {
+    /// 撮る状態を作る（examples/shoot.rs）
+    pub(super) fn q_demo(&mut self, what: &str, cx: &mut Context<Self>) {
+        let preset = |id: &str, name: &str, f: Filt, group: &str, always: bool| Preset {
+            id: id.into(),
+            name: name.into(),
+            table: self.qs_ref().table.clone(),
+            filters: vec![f],
+            group: group.into(),
+            always,
+        };
+        let registered = vec![
+            preset("d1", "発生日 30日以内", Filt::new("発生日", "within_days", "30"), "", true),
+            preset("d2", "設備 = L-1", Filt::new("設備", "eq", "L-1"), "朝の確かめ", false),
+            preset("d3", "処置 「保留」を含む", Filt::new("処置", "contains", "保留"), "朝の確かめ", false),
+        ];
+        let narrowed = |q: &mut QState| {
+            q.presets = registered.clone();
+            q.filters = vec![Filt::new("不良名", "in", r#"["キズ","ヘゲ","押し疵"]"#), Filt::new("設備", "starts", "L")];
+            q.sorts = vec![Sort { column: "発生日".into(), dir: "desc".into() }, Sort { column: "重量".into(), dir: "asc".into() }];
+            q.apply_always();
+        };
+        let at = |x: f32, y: f32| point(px(x), px(y));
+        match what {
+            "filtered" => {
+                narrowed(self.qs_mut());
+                self.q_reload(cx);
             }
-            if on > 0 {
-                d = d.child(
-                    btn("qClearAll", "条件をすべて外す").on_click(cx.listener(|this, _, _, cx| this.q_set_conds(|v| v.clear(), cx))),
-                );
+            "cond" => {
+                narrowed(self.qs_mut());
+                self.q_reload(cx);
+                self.q_open(Pop::Cond, at(456., 166.), cx);
             }
-            d
-        };
-        div().flex().flex_1().items_center().justify_center().p(u(30.)).text_color(rgb(pal::SUB)).child(msg).into_any_element()
-    }
-
-    /// 元データの様子（写した時刻・古い・届かない）
-    fn q_source_flag(&self) -> (String, Tone, String) {
-        let s = &self.qs_ref().source;
-        let at = |k: &str| {
-            s[k].as_f64()
-                .and_then(|t| chrono::DateTime::from_timestamp(t as i64, 0))
-                .map(|d| d.with_timezone(&chrono::Local).format("%m/%d %H:%M").to_string())
-        };
-        let tipx = format!(
-            "元: {}\n元の更新: {}\n手元へ写した: {}",
-            s["configured"].as_str().unwrap_or(""),
-            at("modified").unwrap_or_else(|| "—".into()),
-            at("copied").unwrap_or_else(|| "—".into())
-        );
-        if let Some(n) = s["note"].as_str().filter(|n| !n.is_empty()) {
-            return ("⚠ 前に写した物".into(), Tone::Warn, format!("{n}\n{tipx}"));
-        }
-        match at("modified") {
-            Some(m) if s["stale"].as_bool() == Some(true) => {
-                (format!("⚠ 元の更新 {m}"), Tone::Warn, format!("元が {} 時間より前から更新されていません\n{tipx}", s["staleHours"]))
+            "build" => {
+                self.q_set_body(true, Some("不良名"), cx);
+                if let Some(b) = self.qs_mut().build.as_mut() {
+                    b.value = "キズ".into();
+                }
             }
-            Some(m) => (format!("元の更新 {m}"), Tone::Plain, tipx),
-            None => (String::new(), Tone::Plain, tipx),
-        }
-    }
-
-    /// 当たる件数の字（読んである行が少なければ添える）
-    fn q_count_text(&self) -> String {
-        let q = self.qs_ref();
-        match q.count {
-            Some(n) if q.rows.len() < n => format!("{} 件（{} 件を表示）", fmt_n(n as u64), fmt_n(q.rows.len() as u64)),
-            Some(n) => format!("{} 件", fmt_n(n as u64)),
-            None => String::new(),
-        }
-    }
-
-    /// 帯の部品: 見ている表（表が 2 つ以上なら押して選べる）
-    fn q_table_pick(&self, cx: &mut Context<Self>) -> Stateful<Div> {
-        let q = self.qs_ref();
-        div()
-            .id("qTable")
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(u(4.))
-            .child(div().text_size(u(fs::XS)).font_weight(FontWeight::BOLD).text_color(rgb(pal::SUB)).child("表"))
-            .child(div().text_size(u(14.)).font_weight(FontWeight::BOLD).child(if q.table.is_empty() {
-                "—".to_string()
-            } else {
-                q.table.clone()
-            }))
-            .when(q.tables.len() > 1, |d| {
-                d.child(div().text_size(u(fs::XS)).text_color(rgb(pal::SUB)).child("▾"))
-                    .cursor_pointer()
-                    .tooltip(tip("ほかの表を選ぶ"))
-                    .on_click(cx.listener(|this, e: &ClickEvent, _, cx| this.q_open(PopKind::Tables, e.position(), cx)))
-            })
-    }
-
-    /// 帯の部品: 元データの札（無ければ None）
-    fn q_source(&self) -> Option<Stateful<Div>> {
-        let (src, tone, src_tip) = self.q_source_flag();
-        (!src.is_empty()).then(|| div().id("qSrc").flex_none().child(crate::widgets::flag(src, tone)).tooltip(tip(src_tip)))
-    }
-
-    /// 帯の部品: 「＋ 条件」（条件を作るの小窓）
-    fn q_cond_btn(&self, cx: &mut Context<Self>) -> Stateful<Div> {
-        let n_on = self.qs_ref().conds.iter().filter(|c| c.on).count();
-        let b = btn("qCond", if n_on > 0 { format!("＋ 条件（{n_on}）") } else { "＋ 条件".into() });
-        self.q_ready(b)
-            .tooltip(tip("列・比べ方・値で絞る（登録した条件もここから）。列の見出しを右押しすると、その列の値で絞れます"))
-            .on_click(cx.listener(|this, e: &ClickEvent, _, cx| this.q_open(PopKind::Build, e.position(), cx)))
-    }
-
-    /// 読めるまでは押せない見た目
-    fn q_ready(&self, b: Stateful<Div>) -> Stateful<Div> {
-        if self.cols.is_empty() {
-            b.opacity(0.45).cursor_default()
-        } else {
-            b
-        }
-    }
-
-    /// 帯の部品: 読み直す・表示列・CSV・Excel
-    fn q_actions(&self, cx: &mut Context<Self>) -> Div {
-        div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(u(8.))
-            .child(
-                self.q_ready(btn("qReload", "↻ 読み直す"))
-                    .tooltip(tip(
-                        "元の品質データが変わっていないか今すぐ確かめ、変わっていれば写し直して読み直す（ふだんは 1 分ごとに確かめます）",
-                    ))
-                    .on_click(cx.listener(|this, _, _, cx| this.reload(cx))),
-            )
-            .child(
-                self.q_ready(btn("lvCols", "表示列…"))
-                    .tooltip(tip("出す列・並び・表示名・幅・値の整え方・計算で作る列・読み替え（ロット表と同じ表示列の設定）"))
-                    .on_click(cx.listener(|this, _, _, cx| this.open_cols(cx))),
-            )
-            .child(
-                self.q_ready(btn("lvCsv", "CSV"))
-                    .tooltip(tip("いまの検索・条件・並びに当たる全件を、表示列の見え方のまま CSV で保存"))
-                    .on_click(cx.listener(|this, _, w, cx| this.export("csv", w, cx))),
-            )
-            .child(
-                self.q_ready(btn_primary("lvXlsx", "Excel に出力"))
-                    .tooltip(tip("いまの検索・条件・並びに当たる全件を、表示列の見え方のまま Excel（.xlsx）で保存"))
-                    .on_click(cx.listener(|this, _, w, cx| this.export("xlsx", w, cx))),
-            )
-    }
-
-    /// 条件の札 1 つ（押すと一時的に外す／効かせる・× で消す。外した札は ○ と取り消し線〈色だけで分けない〉）
-    fn q_chip(&self, i: usize, c: &Cond, t: &Table, cx: &mut Context<Self>) -> Stateful<Div> {
-        let label = c.text(t.label(&c.column));
-        let on = c.on;
-        div()
-            .id(("qChip", i))
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(u(4.))
-            .pl(u(8.))
-            .pr(u(2.))
-            .py(u(1.))
-            .rounded(u(12.))
-            .border_1()
-            .border_color(rgb(if on { pal::ACC } else { pal::LINE }))
-            .bg(rgb(if on { pal::ACCBG } else { pal::PANE }))
-            .text_size(u(fs::SM))
-            .whitespace_nowrap()
-            .cursor_pointer()
-            .tooltip(tip(if on {
-                "押すと一時的に外す（消さない）"
-            } else {
-                "外している条件。押すと効かせる"
-            }))
-            .on_click(cx.listener(move |this, _, _, cx| this.q_set_conds(|v| v[i].on = !v[i].on, cx)))
-            .child(div().text_color(rgb(if on { pal::ACC } else { pal::FAINT })).child(if on { "✓" } else { "○" }))
-            .child(div().text_color(rgb(if on { pal::TXT } else { pal::FAINT })).when(!on, |d| d.line_through()).child(label))
-            .child(
-                div()
-                    .id(("qChipX", i))
-                    .px(u(5.))
-                    .rounded(u(9.))
-                    .text_color(rgb(pal::SUB))
-                    .hover(|s| s.bg(rgb(pal::DANGER_BG)).text_color(rgb(pal::DANGER)))
-                    .tooltip(tip("この条件を消す"))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.q_set_conds(
-                            |v| {
-                                v.remove(i);
-                            },
-                            cx,
-                        )
-                    }))
-                    .child("×"),
-            )
-    }
-
-    /// 条件の札をすべて（と「すべて外す」）
-    fn q_chips(&self, t: &Table, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let conds = self.qs_ref().conds.clone();
-        let mut out: Vec<AnyElement> = conds.iter().enumerate().map(|(i, c)| self.q_chip(i, c, t, cx).into_any_element()).collect();
-        if !conds.is_empty() {
-            out.push(
-                crate::widgets::btn_link("qClear", "すべて外す")
-                    .on_click(cx.listener(|this, _, _, cx| this.q_set_conds(|v| v.clear(), cx)))
-                    .into_any_element(),
-            );
-        }
-        out
-    }
-
-    /// 帯（表・数・検索・条件・元の様子・読み直す・表示列・書き出し）と、条件の札の段
-    pub(super) fn q_bar(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let t = self.table();
-        let loading = self.qs_ref().loading;
-        let has = !self.qs_ref().conds.is_empty();
-        let row1 = div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap(u(8.))
-            .child(self.q_table_pick(cx))
-            .child(div().min_w_0().truncate().text_color(rgb(pal::SUB)).text_size(u(fs::SM)).child(self.q_count_text()))
-            .when(loading, |d| d.child(div().text_size(u(fs::SM)).text_color(rgb(pal::ACC)).child("読んでいます…")))
-            .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .justify_end()
-                    .items_center()
-                    .gap(u(8.))
-                    .min_w(u(640.))
-                    .children(self.q_source())
-                    .child(div().flex_1().min_w(u(120.)).max_w(u(300.)).child(Input::new(&self.search)))
-                    .child(self.q_cond_btn(cx))
-                    .child(self.q_actions(cx)),
-            );
-        let chips = self.q_chips(&t, cx);
-        div()
-            .flex()
-            .flex_col()
-            .flex_none()
-            .gap(u(6.))
-            .px(u(10.))
-            .py(u(6.))
-            .border_b_1()
-            .border_color(rgb(pal::LINE))
-            .child(row1)
-            .when(has, |d| d.child(div().flex().flex_wrap().items_center().gap(u(6.)).children(chips)))
-            .into_any_element()
-    }
-
-    /// 小窓（条件を作る・値で絞る・表を選ぶ）
-    pub(super) fn q_pops(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let (kind, at) = self.qs.as_ref()?.pop.clone()?;
-        let body = match kind {
-            PopKind::Build => self.q_build_pop(window, cx),
-            PopKind::Values => self.q_values_pop(window, cx),
-            PopKind::Tables => self.q_tables_pop(cx),
-        };
-        let card = div()
-            .id("qPop")
-            .occlude()
-            .flex()
-            .flex_col()
-            .bg(rgb(pal::PANE))
-            .border_1()
-            .border_color(rgb(pal::LINE))
-            .rounded(u(6.))
-            .shadow_lg()
-            .text_color(rgb(pal::TXT))
-            .text_size(u(fs::MD))
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                this.q_close_pop();
-                cx.notify();
-            }))
-            .child(body);
-        Some(deferred(anchored().position(at).snap_to_window_with_margin(px(8.)).child(card)).with_priority(2).into_any_element())
-    }
-
-    fn q_tables_pop(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let q = self.qs_ref();
-        let opts: Vec<AnyElement> = q
-            .tables
-            .iter()
-            .enumerate()
-            .map(|(i, name)| {
-                let n = name.clone();
-                select_opt(("qTab", i), name.clone(), *name == q.table)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.q_close_pop();
-                        this.qs_mut().table = n.clone();
-                        this.sort = (String::new(), 1);
-                        this.tgt = this.qs_ref().target();
-                        this.view = None;
-                        this.q_reset(cx);
-                    }))
-                    .into_any_element()
-            })
-            .collect();
-        div().flex().flex_col().py(u(4.)).min_w(u(200.)).children(opts).into_any_element()
-    }
-
-    fn q_build_pop(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let t = self.table();
-        let cols = t.ordered(&t.all_columns(), &self.lot_col);
-        let d = self.qs_ref().draft.clone();
-        let cap =
-            |s: &str| div().text_size(u(fs::XS)).font_weight(FontWeight::BOLD).text_color(rgb(pal::SUB)).pb(u(2.)).child(s.to_string());
-        // 1. 列
-        let mut col_list =
-            div().id("qColList").flex().flex_col().h(u(250.)).overflow_y_scroll().border_1().border_color(rgb(pal::LINE2)).rounded(u(4.));
-        for (i, c) in cols.iter().enumerate() {
-            let cc = c.clone();
-            let date = self.qs_ref().dates.contains(c);
-            col_list = col_list.child(
-                select_opt(
-                    ("qCol", i),
-                    format!(
-                        "{}{}",
-                        t.label(c),
-                        if date {
-                            "　📅"
-                        } else if t.is_computed(c) {
-                            "　ƒ"
-                        } else {
-                            ""
-                        }
-                    ),
-                    d.column == *c,
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    let date = this.qs_ref().dates.contains(&cc);
-                    let q = this.qs_mut();
-                    q.draft.column = cc.clone();
-                    // 日付の列は「以内」から、ほかは「含む」から（いちばん使う比べ方）
-                    if date && !q.draft.op.starts_with("within_") && q.draft.op != "date_range" {
-                        q.draft.op = "within_days".into();
-                    } else if !date && (q.draft.op.starts_with("within_") || q.draft.op == "date_range") {
-                        q.draft.op = "contains".into();
-                    }
-                    cx.notify();
-                })),
-            );
-        }
-        // 2. 比べ方
-        let mut op_list =
-            div().id("qOpList").flex().flex_col().h(u(250.)).overflow_y_scroll().border_1().border_color(rgb(pal::LINE2)).rounded(u(4.));
-        for (i, (op, label, _)) in OPS.iter().enumerate() {
-            let o = op.to_string();
-            op_list = op_list.child(
-                select_opt(("qOp", i), label.trim_start_matches(['を', 'と', 'で', 'の', 'が']).to_string(), d.op == *op).on_click(
-                    cx.listener(move |this, _, _, cx| {
-                        this.qs_mut().draft.op = o.clone();
-                        cx.notify();
-                    }),
-                ),
-            );
-        }
-        // 3. 値
-        let ex = OPS.iter().find(|o| o.0 == d.op).map(|o| o.2).unwrap_or("");
-        let value = if needs_value(&d.op) {
-            let e = self.input("q:value", &d.value, ex, window, cx);
-            div().child(Input::new(&e)).into_any_element()
-        } else {
-            div().text_size(u(fs::SM)).text_color(rgb(pal::SUB)).child("値は要りません").into_any_element()
-        };
-        let ok = !d.column.is_empty() && (!needs_value(&d.op) || !d.value.trim().is_empty());
-        let preview = if d.column.is_empty() {
-            "列を選んでください".to_string()
-        } else if needs_value(&d.op) && d.value.trim().is_empty() {
-            "値を入れてください".to_string()
-        } else {
-            d.text(t.label(&d.column))
-        };
-        let apply = |b: Stateful<Div>| if ok { b } else { b.opacity(0.45).cursor_default() };
-        let right = div()
-            .flex()
-            .flex_col()
-            .gap(u(8.))
-            .w(u(240.))
-            .child(cap("3. 値"))
-            .child(value)
-            .child(div().p(u(8.)).rounded(u(4.)).bg(rgb(pal::SURFACE_2)).text_size(u(fs::SM)).child(preview))
-            .child(
-                div()
-                    .flex()
-                    .gap(u(6.))
-                    .child(apply(btn_primary("qApply", "絞る")).on_click(cx.listener(|this, _, _, cx| this.q_apply_draft(false, cx))))
-                    .child(
-                        apply(btn("qApplySave", "絞って登録"))
-                            .tooltip(tip("この条件を登録しておく（次から下の「登録した条件」から 1 押しで足せます）"))
-                            .on_click(cx.listener(|this, _, _, cx| this.q_apply_draft(true, cx))),
-                    ),
-            )
-            .when(!d.column.is_empty(), |el| {
-                let c = d.column.clone();
-                el.child(
-                    crate::widgets::btn_link("qToValues", "値を一覧から選ぶ…")
-                        .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| this.q_values_for(&c, e.position(), cx))),
-                )
-            });
-        let grid = div()
-            .flex()
-            .gap(u(10.))
-            .child(div().flex().flex_col().w(u(200.)).child(cap("1. 列")).child(col_list))
-            .child(div().flex().flex_col().w(u(150.)).child(cap("2. 比べ方")).child(op_list))
-            .child(right);
-        // 登録した条件
-        let saved = self.qs_ref().saved.clone();
-        let mut sv = div().flex().flex_wrap().gap(u(6.));
-        for (i, c) in saved.iter().enumerate() {
-            let cc = c.clone();
-            let label = c.text(t.label(&c.column));
-            sv = sv.child(
-                crate::widgets::chip(
-                    label,
-                    None,
-                    Some(
-                        div()
-                            .id(("qSavedX", i))
-                            .px(u(4.))
-                            .text_color(rgb(pal::SUB))
-                            .hover(|s| s.text_color(rgb(pal::DANGER)))
-                            .tooltip(tip("登録を消す"))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.q_unsave(i, cx)
-                            }))
-                            .child("×")
-                            .into_any_element(),
-                    ),
-                )
-                .id(("qSaved", i))
-                .cursor_pointer()
-                .tooltip(tip("この条件で絞る"))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.q_close_pop();
-                    this.q_add(cc.clone(), cx)
-                })),
-            );
-        }
-        div()
-            .flex()
-            .flex_col()
-            .gap(u(10.))
-            .p(u(12.))
-            .child(div().font_weight(FontWeight::BOLD).child("条件で絞る"))
-            .child(grid)
-            .child(div().h(px(1.)).bg(rgb(pal::LINE2)))
-            .child(cap("登録した条件（押すと足す）"))
-            .child(if saved.is_empty() {
-                div().text_size(u(fs::SM)).text_color(rgb(pal::FAINT)).child("まだありません（「絞って登録」で増えます）")
-            } else {
-                sv
-            })
-            .into_any_element()
-    }
-
-    fn q_values_pop(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let t = self.table();
-        let find = self.input("q:find", "", "値を探す（* ? が使えます）", window, cx);
-        let p = &self.qs_ref().vals;
-        let label = t.label(&p.column).to_string();
-        let mut list =
-            div().id("qValList").flex().flex_col().h(u(300.)).overflow_y_scroll().border_1().border_color(rgb(pal::LINE2)).rounded(u(4.));
-        for (i, (v, n)) in p.list.iter().enumerate() {
-            let vv = v.clone();
-            let on = p.picked.contains(v);
-            list = list.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(u(8.))
-                    .px(u(8.))
-                    .py(u(2.))
-                    .hover(|s| s.bg(rgb(pal::ACCBG)))
-                    .child(
-                        check_label(("qVal", i), on, if v.is_empty() { "（空欄）".to_string() } else { v.clone() })
-                            .flex_1()
-                            .min_w_0()
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                let s = &mut this.qs_mut().vals.picked;
-                                if !s.remove(&vv) {
-                                    s.insert(vv.clone());
-                                }
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .font_family(crate::theme::mono_font())
-                            .text_size(u(fs::SM))
-                            .text_color(rgb(pal::SUB))
-                            .child(fmt_n(*n as u64)),
-                    ),
-            );
-        }
-        if p.list.is_empty() {
-            list = list.child(div().p(u(10.)).text_color(rgb(pal::SUB)).child(if p.loading {
-                "値を数えています…"
-            } else {
-                "当たる値がありません"
-            }));
-        }
-        let n_pick = p.picked.len();
-        let had = self.qs_ref().conds.iter().any(|x| x.column == p.column && x.op == "in");
-        div()
-            .flex()
-            .flex_col()
-            .gap(u(8.))
-            .p(u(12.))
-            .w(u(340.))
-            .child(div().font_weight(FontWeight::BOLD).child(format!("「{label}」の値で絞る")))
-            .child(Input::new(&find))
-            .child(list)
-            .when(p.truncated, |d| {
-                d.child(
-                    div().text_size(u(fs::XS)).text_color(rgb(pal::SUB)).child("頭の 1,000 個だけ出しています（上の欄で探すと絞れます）"),
-                )
-            })
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(u(6.))
-                    .child(btn("qValAll", "見えている値を全部").on_click(cx.listener(|this, _, _, cx| {
-                        let p = &mut this.qs_mut().vals;
-                        let all: Vec<String> = p.list.iter().map(|x| x.0.clone()).collect();
-                        p.picked.extend(all);
-                        cx.notify();
-                    })))
-                    .child(btn("qValNone", "選びを消す").on_click(cx.listener(|this, _, _, cx| {
-                        this.qs_mut().vals.picked.clear();
-                        cx.notify();
-                    })))
-                    .child(div().flex_1())
-                    .child(if n_pick > 0 {
-                        btn_primary("qValApply", format!("{n_pick} 個で絞る"))
-                            .on_click(cx.listener(|this, _, _, cx| this.q_apply_values(cx)))
-                    } else if had {
-                        btn("qValApply", "この列の絞りを外す").on_click(cx.listener(|this, _, _, cx| this.q_apply_values(cx)))
+            "adhoc" => {
+                let q = self.qs_mut();
+                q.adhoc_open = true;
+                q.adhoc = Adhoc { column: "不良名".into(), op: "contains".into(), value: "キズ".into() };
+                self.drop_inputs("q:aval");
+                self.q_reset(cx);
+            }
+            "values" | "wild" => {
+                self.q_values_for("設備", at(330., 240.), cx);
+                if let Some(s) = self.qs_mut().vf.as_mut() {
+                    s.vf.sel = Some(["CR1", "L-1", "L-2"].iter().map(|x| x.to_string()).collect());
+                    s.vf.cond_open = true;
+                    s.vf.conds = vec![if what == "wild" {
+                        vfilter::Cond { op: "not_starts".into(), value: "C?*".into() }
                     } else {
-                        crate::widgets::btn_off("qValApply", "値を選んでください")
-                    }),
-            )
-            .into_any_element()
+                        vfilter::Cond { op: "contains".into(), value: String::new() }
+                    }];
+                }
+            }
+            "preset" | "modal" => {
+                let q = self.qs_mut();
+                q.presets = registered.clone();
+                q.views = vec![SavedView {
+                    id: "dv".into(),
+                    name: "今月のキズ".into(),
+                    table: q.table.clone(),
+                    filters: vec![Filt::new("不良名", "eq", "キズ")],
+                    sorts: vec![Sort { column: "重量".into(), dir: "desc".into() }],
+                    search: String::new(),
+                    saved_at: String::new(),
+                }];
+                q.apply_always();
+                self.q_reload(cx);
+                if what == "modal" {
+                    self.q_open_modal(cx);
+                } else {
+                    self.q_open(Pop::Preset, at(330., 166.), cx);
+                }
+            }
+            "empty" => {
+                let q = self.qs_mut();
+                q.adhoc_open = true;
+                q.adhoc = Adhoc { column: "不良名".into(), op: "contains".into(), value: "zzzz".into() };
+                self.drop_inputs("q:aval");
+                self.q_reset(cx);
+            }
+            _ => {}
+        }
+        cx.notify();
     }
+}
+
+/// 中身の行（列の並びの字の配列）→ 表の行
+fn rows_of(cols: &[String], rows: &Value, start: usize) -> Vec<Arc<Row>> {
+    rows.as_array()
+        .into_iter()
+        .flatten()
+        .enumerate()
+        .map(|(i, r)| {
+            let mut row = Row { path: (start + i).to_string(), ..Default::default() };
+            for (j, c) in cols.iter().enumerate() {
+                row.vals.insert(c.clone(), r[j].as_str().map(String::from).unwrap_or_default());
+            }
+            Arc::new(row)
+        })
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn c(column: &str, op: &str, value: &str) -> Cond {
-        Cond { column: column.into(), op: op.into(), value: value.into(), key: String::new(), on: true }
+    fn st() -> QState {
+        let mut q = QState {
+            table: "仕掛".into(),
+            tables: vec![],
+            rows: vec![],
+            count: None,
+            page: 0,
+            loading: false,
+            search: String::new(),
+            filters: vec![],
+            sorts: vec![],
+            presets: vec![],
+            views: vec![],
+            psel: HashMap::new(),
+            adhoc: Adhoc { op: "contains".into(), ..Default::default() },
+            adhoc_open: false,
+            ctx: None,
+            dates: vec!["発生日".into()],
+            source: Value::Null,
+            error: None,
+            hints: vec![],
+            calc_sig: String::new(),
+            gen: 0,
+            started: false,
+            ms: 0,
+            pop: None,
+            sel: None,
+            build: None,
+            token: None,
+            vf: None,
+            modal: false,
+            search_gen: 0,
+            adhoc_gen: 0,
+            exporting: false,
+            anchors: Anchors::default(),
+        };
+        q.presets = vec![
+            Preset {
+                id: "a".into(),
+                name: "L-1".into(),
+                table: "仕掛".into(),
+                filters: vec![Filt::new("設備", "eq", "L-1")],
+                group: "朝".into(),
+                always: false,
+            },
+            Preset {
+                id: "b".into(),
+                name: "7日".into(),
+                table: "仕掛".into(),
+                filters: vec![Filt::new("発生日", "within_days", "7")],
+                group: "朝".into(),
+                always: true,
+            },
+            Preset {
+                id: "c".into(),
+                name: "別".into(),
+                table: "保留".into(),
+                filters: vec![Filt::new("設備", "eq", "X")],
+                group: String::new(),
+                always: true,
+            },
+        ];
+        q
     }
 
     #[test]
-    fn condition_text_reads_naturally() {
-        assert_eq!(c("不良名", "contains", "キズ").text("不良名"), "不良名：キズ を含む");
-        assert_eq!(c("発生日", "within_days", "7").text("発生日"), "発生日：7 日以内");
-        assert_eq!(c("備考", "empty", "").text("備考"), "備考：空欄");
-        assert_eq!(c("不良名", "in", r#"["キズ","ヘゲ",""]"#).text("不良名"), "不良名：キズ・ヘゲ ほか 1 のどれか");
-        assert_eq!(c("重量", "gte", "1000").text("重さ"), "重さ：1000 以上");
+    fn labels_read_like_lotscope() {
+        assert_eq!(Filt::new("設備", "contains", "L-1").label(), "設備 「L-1」を含む");
+        assert_eq!(Filt::new("発生日", "within_days", "7").label(), "発生日 7日以内");
+        assert_eq!(Filt::new("発生日", "within_days", "0").label(), "発生日 0日以内（今日）");
+        assert_eq!(Filt::new("備考", "empty", "").label(), "備考 が空欄");
+        assert_eq!(Filt::new("重量", "gte", "1000").label(), "重量 >= 1000");
+        assert_eq!(Filt::new("不良名", "in", r#"["キズ","ヘゲ",""]"#).label(), "不良名 = キズ・ヘゲ ほか 1");
+    }
+
+    #[test]
+    fn always_on_presets_lock_only_this_table() {
+        let mut q = st();
+        q.filters = vec![Filt::new("設備", "eq", "L-1")];
+        q.apply_always();
+        assert_eq!(q.filters.len(), 2);
+        assert!(q.filters[1].locked && q.filters[1].column == "発生日");
+        assert!(!q.filters[0].locked);
+        // 覚える形には固定の印が入らない
+        assert!(q.capture().filters.iter().all(|f| !f.locked));
+        assert_eq!(q.capture().filters.len(), 1);
+    }
+
+    #[test]
+    fn preset_entries_and_state() {
+        let mut q = st();
+        let e = q.entries();
+        assert_eq!(e.iter().map(|x| x.key.as_str()).collect::<Vec<_>>(), vec!["g:朝", "p:a", "p:b"]);
+        assert_eq!(q.preset_state().name, "なし");
+        q.psel.insert("仕掛".into(), "g:朝".into());
+        q.filters = vec![Filt::new("設備", "eq", "L-1")];
+        let s = q.preset_state();
+        assert_eq!((s.total, s.off, s.note.as_str()), (2, 1, "1件外し中"));
+        // 1 件だけの登録が ☆／★ の目印
+        assert!(q.registered(&Filt::new("設備", "eq", "L-1")).is_some());
+        assert!(q.registered(&Filt::new("設備", "eq", "X")).is_none());
+    }
+
+    #[test]
+    fn adhoc_needs_a_whole_number_for_within() {
+        let mut q = st();
+        let cols = vec!["発生日".to_string(), "設備".to_string()];
+        q.adhoc = Adhoc { column: "発生日".into(), op: "within_days".into(), value: "7日".into() };
+        assert!(!q.adhoc_active(&cols));
+        q.adhoc.value = "7".into();
+        assert_eq!(q.adhoc_filter(&cols).map(|f| f.label()), Some("発生日 7日以内".into()));
+        q.adhoc = Adhoc { column: "備考".into(), op: "empty".into(), value: String::new() };
+        assert!(!q.adhoc_active(&cols), "一覧に無い列は効かない");
+        q.adhoc.column = "設備".into();
+        assert!(q.adhoc_active(&cols));
+    }
+
+    #[test]
+    fn saved_view_detects_changes() {
+        let mut q = st();
+        q.filters = vec![Filt::new("設備", "eq", "L-1")];
+        q.sorts = vec![Sort { column: "重量".into(), dir: "desc".into() }];
+        let mut v = q.capture();
+        v.id = "v1".into();
+        v.name = "見方".into();
+        q.views.push(v.clone());
+        q.psel.insert("仕掛".into(), "v:v1".into());
+        assert_eq!(q.preset_state().note, "");
+        q.sorts.clear();
+        assert_eq!(q.preset_state().note, "変更あり");
+        assert_eq!(v.tags(), vec!["条件 1", "並べ替え 1"]);
     }
 
     #[test]
     fn every_op_is_known_to_the_core() {
-        for (op, _, _) in OPS {
-            assert!(dt_core::quality::sql::OPS.contains(op), "{op}");
+        for (op, _, _) in vfilter::OPS {
+            assert!(dt_core::quality::sql::OPS.contains(&op), "{op}");
         }
+        assert_eq!(MAX_SORTS, dt_core::quality::sql::MAX_SORTS);
     }
 }

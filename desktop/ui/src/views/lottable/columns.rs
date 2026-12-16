@@ -588,13 +588,14 @@ impl Table {
     }
 
     /// 内容に合わせた幅（見出しと実データの先頭 40 行の 90% 点。measure(字, 見出しか) は字の幅 px）。
-    pub fn estimate(&self, c: &str, rows: &[Arc<Row>], measure: &dyn Fn(&str, bool) -> f32) -> f32 {
+    /// mark: 見出しの並べ替えの印に空ける幅（向きだけなら 10。並べ替えを重ねる表は「▲2」のぶん広く）
+    pub fn estimate(&self, c: &str, rows: &[Arc<Row>], mark: f32, measure: &dyn Fn(&str, bool) -> f32) -> f32 {
         let mut ws: Vec<f32> = rows.iter().take(40).map(|r| measure(&self.cell(c, r).text, false)).collect();
         ws.sort_by(f32::total_cmp);
         let p90 = if ws.is_empty() { 0. } else { ws[(ws.len() - 1).min((ws.len() as f32 * 0.9).floor() as usize)] };
         // 余白はセルの余白（左右）。見出しは並べ替えの印のぶん少し足す。+4 は字の端の丸め（ここを詰めると「…」が出やすい）
         let pad = CELL_PAD * 2.;
-        let head = measure(self.label(c), true) + pad + 10.;
+        let head = measure(self.label(c), true) + pad + mark;
         (p90 + pad + 4.).max(head).clamp(AUTO_MIN, AUTO_MAX).round()
     }
 }

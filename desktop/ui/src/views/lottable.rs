@@ -17,6 +17,7 @@ mod fxwin;
 mod panel;
 pub mod quality;
 pub mod rules;
+mod vfilter;
 pub mod xlsx;
 
 use crate::api::{api, q};
@@ -143,6 +144,11 @@ pub(crate) enum Act {
     FxDiscard,
     RuleDelete(String),
     NewRule(String),
+    /// 品質異常: 固定の条件も外す（None: 全部）・外さない・見方を保存（既定の名前）・登録した条件か見方を削除（id・見方か）
+    QDropLocked(Option<usize>),
+    QKeepLocked(Option<usize>),
+    QSaveView(String),
+    QDelete(String, bool),
 }
 
 /// 列のドラッグ（見出し・表示列の窓の一覧）。
@@ -950,7 +956,9 @@ impl LotTable {
                         let w = self.measure(&s, h, window);
                         texts.insert((s, h), w);
                     }
-                    t.estimate(c, &rows, &|s, h| texts.get(&(s.to_string(), h)).copied().unwrap_or(0.))
+                    t.estimate(c, &rows, if self.qs.is_some() { 26. } else { 10. }, &|s, h| {
+                        texts.get(&(s.to_string(), h)).copied().unwrap_or(0.)
+                    })
                 }
             };
             widths.push(w);
@@ -992,12 +1000,10 @@ impl LotTable {
 
     /// 並びの言葉（書き出しの条件のシート）。
     fn sort_text(&self, t: &Table) -> String {
-        if self.sort.0.is_empty() {
-            if self.qs.is_some() {
-                "（品質データの並び）".into()
-            } else {
-                "（新しいロットから）".into()
-            }
+        if self.qs.is_some() {
+            self.q_sort_text(t)
+        } else if self.sort.0.is_empty() {
+            "（新しいロットから）".into()
         } else {
             format!("{} {}", t.label(&self.sort.0), if self.sort.1 == 1 { "小さい順" } else { "大きい順" })
         }
@@ -1065,7 +1071,13 @@ impl LotTable {
             let v = s.read(cx).value().to_string();
             match ev {
                 InputEvent::Change => this.on_input(&k, &v, false, window, cx),
-                InputEvent::PressEnter { .. } | InputEvent::Blur => this.on_input(&k, &v, true, window, cx),
+                InputEvent::PressEnter { .. } => {
+                    this.on_input(&k, &v, true, window, cx);
+                    if let Some(q) = k.strip_prefix("q:") {
+                        this.q_enter(q, cx);
+                    }
+                }
+                InputEvent::Blur => this.on_input(&k, &v, true, window, cx),
                 _ => {}
             }
         });
@@ -1091,7 +1103,12 @@ impl LotTable {
 
     // ---------------------------------------------------------------- 見出しの操作
 
-    fn click_head(&mut self, c: &str, cx: &mut Context<Self>) {
+    fn click_head(&mut self, c: &str, shift: bool, cx: &mut Context<Self>) {
+        // 品質異常は並べ替えのキーを 4 つまで（Shift で足す。中身の SQL で並べる）
+        if self.qs.is_some() {
+            self.q_click_sort(c, shift, cx);
+            return;
+        }
         // ▲ 小さい順 → ▼ 大きい順 → 外す
         self.sort = if self.sort.0 != c {
             (c.to_string(), 1)
@@ -1100,9 +1117,6 @@ impl LotTable {
         } else {
             (String::new(), 1)
         };
-        if self.qs.is_some() {
-            self.q_sorted(cx);
-        }
         cx.notify();
     }
 
@@ -1211,7 +1225,7 @@ impl LotTable {
                 if a == "qvalues" {
                     self.q_values_for(c, at, cx);
                 } else {
-                    self.q_build_for(c, at, cx);
+                    self.q_build_for(c, cx);
                 }
                 return;
             }
@@ -1287,6 +1301,11 @@ impl LotTable {
             }
             Act::RuleDelete(n) => self.rule_delete_now(&n, cx),
             Act::NewRule(c) => self.new_rule(&typed, &c, cx),
+            Act::QDropLocked(Some(i)) => self.q_remove_filter(i, true, cx),
+            Act::QDropLocked(None) => self.q_drop_all(true, cx),
+            Act::QKeepLocked(at) => self.q_keep_locked(at, cx),
+            Act::QSaveView(_) => self.q_save_view(&typed, cx),
+            Act::QDelete(id, view) => self.q_delete(&id, view, cx),
         }
         cx.notify();
     }
@@ -1301,7 +1320,7 @@ impl LotTable {
             self.try_close_panel(cx);
         } else if self.menu.is_some() {
             self.menu = None;
-        } else if self.q_close_pop() {
+        } else if self.q_close_pop() || self.q_close_rows(cx) {
         } else {
             cx.propagate();
             return;
@@ -1458,8 +1477,9 @@ impl LotTable {
     }
 
     fn render_grid(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        if self.qs.is_some() && (self.cols.is_empty() || self.qs.as_ref().is_some_and(|q| q.count == Some(0))) {
-            return self.q_empty(cx);
+        // 品質異常: 読めない・まだ読んでいないときは表の代わりに訳を出す（0 件のときは見出しを残して札を重ねる）
+        if self.qs.as_ref().is_some_and(|q| self.cols.is_empty() || q.error.is_some()) {
+            return self.q_empty();
         }
         if self.qs.is_none() && (self.scope.is_none() || self.cols.is_empty()) {
             let msg = self.error.clone().unwrap_or_else(|| "左の木で設備・年・月・日を選ぶと、その下のロットをここに一覧にします".into());
@@ -1487,8 +1507,8 @@ impl LotTable {
                 head_rest = head_rest.child(th);
             }
         }
-        let head = div().relative().flex_none().h(px(HEAD_H)).w_full().overflow_hidden().bg(rgb(pal::PANE)).child(head_rest).child(
-            head_frozen.when(f > 0, |d| {
+        let edge = |d: Div| {
+            d.when(f > 0, |d| {
                 d.shadow(vec![gpui::BoxShadow {
                     color: rgb(pal::LINE).into(),
                     offset: point(px(1.), px(0.)),
@@ -1496,8 +1516,40 @@ impl LotTable {
                     spread_radius: px(0.),
                     inset: false,
                 }])
-            }),
-        );
+            })
+        };
+        let head = div()
+            .relative()
+            .flex_none()
+            .h(px(HEAD_H))
+            .w_full()
+            .overflow_hidden()
+            .bg(rgb(pal::PANE))
+            .child(head_rest)
+            .child(edge(head_frozen));
+        // 品質異常: 見出しのすぐ下の「値で絞る段」（列ごとの ▾。絞っている列は何で絞っているか）
+        let frow = self.qs.is_some().then(|| {
+            let mut rest = div().absolute().top_0().left(px(fw - sx)).flex().h_full();
+            let mut frozen = div().absolute().top_0().left_0().flex().h_full();
+            for (i, c) in cols.iter().enumerate() {
+                let cell = self.q_frow_cell(c, widths[i], cx);
+                if i < f {
+                    frozen = frozen.child(cell);
+                } else {
+                    rest = rest.child(cell);
+                }
+            }
+            div()
+                .relative()
+                .flex_none()
+                .h(px(quality::FROW_H))
+                .w_full()
+                .overflow_hidden()
+                .bg(rgb(pal::PANE))
+                .child(rest)
+                .child(edge(frozen))
+        });
+        let none = self.qs.as_ref().is_some_and(|q| q.count == Some(0)).then(|| self.q_none_note(cx));
         let list = uniform_list(
             "lvRows",
             n,
@@ -1546,7 +1598,9 @@ impl LotTable {
                 }
             }))
             .child(head)
+            .children(frow)
             .child(list)
+            .children(none)
             // 送りの棒は止まっていても出す（右の列・下の行が隠れていると分かるように。木・ブロックと同じ widgets の棒）
             .child(crate::widgets::vbar(&self.list))
             .child(crate::widgets::hbar(&self.hs))
@@ -1558,19 +1612,44 @@ impl LotTable {
         let t = &v.table;
         let calc = t.is_computed(c);
         let src = self.by_name.get(c);
-        let sorted = (self.sort.0 == c).then_some(self.sort.1);
+        // 並べ替えの印（何番目・向き・いくつ）。品質異常は 4 つまで
+        let mark = if self.qs.is_some() { self.q_sort_mark(c) } else { (self.sort.0 == c).then_some((0, self.sort.1, 1)) };
+        let sorted = mark.map(|m| m.1);
+        // 品質異常: この列で絞っている（見出しの地を青緑に）
+        let filtered = self.qs.as_ref().is_some_and(|q| q.filters_column(c, &self.cols));
         let locked = locks.iter().any(|k| k == c);
         let lotc = c == self.lot_col;
         let label = t.label(c).to_string();
+        let facts = [
+            mark.filter(|_| self.qs.is_some()).map(|(i, d, n)| {
+                format!(
+                    "― 並べ替え{}: {}",
+                    if n > 1 { format!(" {}番目", i + 1) } else { String::new() },
+                    if d == 1 { "▲ 小さい順" } else { "▼ 大きい順" }
+                )
+            }),
+            filtered.then(|| "― この列で絞り込んでいます".to_string()),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>();
         let tipx = format!(
-            "{label}{}\nクリックで ▲ 小さい順 → ▼ 大きい順 → 外す\nドラッグで列の入れ替え・右クリックで隠す・幅・色など",
+            "{label}{}{}\n{}\nドラッグで列の入れ替え・右クリックで隠す・幅・色など",
             if calc {
                 "（計算列・式）".to_string()
             } else {
                 src.map(|s| format!("\n元: {}・{}", s.group, s.key)).unwrap_or_default()
+            },
+            if facts.is_empty() { String::new() } else { format!("\n{}", facts.join("\n")) },
+            if self.qs.is_some() {
+                "クリックで ▲ 小さい順 → ▼ 大きい順 → 外す。Shift+クリックで並べ替えのキーを足します（最大 4 つ）"
+            } else {
+                "クリックで ▲ 小さい順 → ▼ 大きい順 → 外す"
             }
         );
-        let bg = self.st.tint(&self.tgt, c).unwrap_or(if lotc {
+        let bg = self.st.tint(&self.tgt, c).unwrap_or(if filtered {
+            quality::TEAL
+        } else if lotc {
             pal::ACC
         } else if calc {
             TH_CALC
@@ -1590,12 +1669,10 @@ impl LotTable {
             "right" => inner.justify_end(),
             _ => inner,
         };
-        if let Some(d) = sorted {
-            inner = inner.child(div().flex_none().ml(u(4.)).text_size(u(fs::XS)).text_color(rgb(SORTED)).child(if d == 1 {
-                "▲"
-            } else {
-                "▼"
-            }));
+        if let Some((i, d, n)) = mark {
+            let arrow = if d == 1 { "▲" } else { "▼" };
+            let txt = if n > 1 { format!("{arrow}{}", i + 1) } else { arrow.to_string() };
+            inner = inner.child(div().flex_none().ml(u(4.)).text_size(u(fs::XS)).text_color(rgb(SORTED)).child(txt));
         }
         div()
             .id(SharedString::from(format!("th:{c}")))
@@ -1617,7 +1694,7 @@ impl LotTable {
             .border_color(rgb(0xeef0f3))
             .cursor_pointer()
             .tooltip(tip(tipx))
-            .on_click(cx.listener(move |this, _, _, cx| this.click_head(&cc, cx)))
+            .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| this.click_head(&cc, e.modifiers().shift, cx)))
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, e: &MouseDownEvent, _, cx| {
@@ -1741,6 +1818,15 @@ impl LotTable {
             };
             if *c == self.lot_col {
                 txt = txt.font_weight(FontWeight::BOLD);
+                // 品質異常: ロット番号を押すと計算へ取り込み（LotScope と同じ。青字・下線で押せると分かる）
+                if self.qs.is_some() && !x.text.is_empty() {
+                    txt = txt.text_color(rgb(pal::ACC)).underline();
+                    let path = r.path.clone();
+                    td = td.cursor_pointer().on_click(cx.listener(move |this, _, w, cx| {
+                        cx.stop_propagation();
+                        this.open_lot(&path, w, cx);
+                    }));
+                }
             }
             let mut body = x.text.clone();
             if j == 0 && r.error.is_some() {
@@ -1929,8 +2015,13 @@ impl LotTable {
     fn render_ask(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         // 新しいルールの名前を聞く窓: 欄は window が要るので、描くときに作る
         if let Some(a) = &mut self.ask {
-            if a.input.is_none() && a.buttons.iter().any(|b| matches!(b.2, Act::NewRule(_))) {
-                let e = cx.new(|cx| InputState::new(window, cx).placeholder("ルールの名前"));
+            let named = a.buttons.iter().find_map(|b| match &b.2 {
+                Act::NewRule(_) => Some(("ルールの名前", String::new())),
+                Act::QSaveView(init) => Some(("見方の名前", init.clone())),
+                _ => None,
+            });
+            if let (None, Some((ph, init))) = (&a.input, named) {
+                let e = cx.new(|cx| InputState::new(window, cx).placeholder(ph).default_value(init));
                 e.update(cx, |s, cx| s.focus(window, cx));
                 a.input = Some(e);
             }
@@ -2142,43 +2233,15 @@ fn on_quality(cx: &mut App, f: fn(&mut LotTable, &mut Context<LotTable>)) {
 pub fn scenes() -> Vec<Scene> {
     vec![
         Scene { name: "quality", run: |_, cx| on_quality(cx, |_, _| {}), settle_ms: 1800 },
-        Scene {
-            name: "quality-filtered",
-            // 条件 3 つ（1 つは一時的に外した）・発生日で並べ替え
-            run: |_, cx| {
-                on_quality(cx, |t, cx| {
-                    let c = |column: &str, op: &str, value: &str, on: bool| quality::Cond {
-                        column: column.into(),
-                        op: op.into(),
-                        value: value.into(),
-                        key: String::new(),
-                        on,
-                    };
-                    t.sort = ("発生日".into(), -1);
-                    t.q_set_conds(
-                        |v| {
-                            *v = vec![
-                                c("発生日", "within_days", "30", true),
-                                c("不良名", "in", r#"["キズ","ヘゲ","押し疵"]"#, true),
-                                c("設備", "eq", "CR1", false),
-                            ]
-                        },
-                        cx,
-                    );
-                })
-            },
-            settle_ms: 2400,
-        },
-        Scene {
-            name: "quality-build",
-            run: |_, cx| on_quality(cx, |t, cx| t.q_build_for("不良名", point(px(900.), px(120.)), cx)),
-            settle_ms: 2000,
-        },
-        Scene {
-            name: "quality-values",
-            run: |_, cx| on_quality(cx, |t, cx| t.q_values_for("不良名", point(px(700.), px(150.)), cx)),
-            settle_ms: 2200,
-        },
+        Scene { name: "quality-filtered", run: |_, cx| on_quality(cx, |t, cx| t.q_demo("filtered", cx)), settle_ms: 2400 },
+        Scene { name: "quality-cond", run: |_, cx| on_quality(cx, |t, cx| t.q_demo("cond", cx)), settle_ms: 2400 },
+        Scene { name: "quality-build", run: |_, cx| on_quality(cx, |t, cx| t.q_demo("build", cx)), settle_ms: 2000 },
+        Scene { name: "quality-adhoc", run: |_, cx| on_quality(cx, |t, cx| t.q_demo("adhoc", cx)), settle_ms: 2200 },
+        Scene { name: "quality-values", run: |_, cx| on_quality(cx, |t, cx| t.q_demo("values", cx)), settle_ms: 2200 },
+        Scene { name: "quality-wild", run: |_, cx| on_quality(cx, |t, cx| t.q_demo("wild", cx)), settle_ms: 2200 },
+        Scene { name: "quality-preset", run: |_, cx| on_quality(cx, |t, cx| t.q_demo("preset", cx)), settle_ms: 2200 },
+        Scene { name: "quality-modal", run: |_, cx| on_quality(cx, |t, cx| t.q_demo("modal", cx)), settle_ms: 2200 },
+        Scene { name: "quality-empty", run: |_, cx| on_quality(cx, |t, cx| t.q_demo("empty", cx)), settle_ms: 2200 },
         Scene { name: "lot-table", run: |_, cx| to_table(cx), settle_ms: 1500 },
         Scene {
             name: "lot-table-full",
