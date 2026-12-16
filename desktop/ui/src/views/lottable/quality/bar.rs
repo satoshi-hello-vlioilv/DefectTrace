@@ -961,9 +961,13 @@ impl LotTable {
             Pop::Sorts => self.q_sorts_menu(cx),
             Pop::Values(_) => self.q_values_pop(window, cx),
         };
+        // ボタンの下に収まる高さまで（低い窓で上へずれてボタンや見出しを隠さないよう、溢れる分は小窓の中で送る）
+        // 値で絞るは中の一覧が送れ、下の OK を隠さないよう窓へ収める（anchored が上へずらす）
+        let room = kind.anchor().map(|_| (window.viewport_size().height - at.y - px(12.)).max(px(240.)));
         let card = div()
             .id("qPop")
             .occlude()
+            .when_some(room, |d, r| d.max_h(r).overflow_y_scroll())
             .flex()
             .flex_col()
             .bg(rgb(pal::PANE))

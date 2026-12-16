@@ -13,7 +13,8 @@ use crate::theme::{fs, pal, u};
 use crate::widgets::{btn, btn_mini, btn_primary, checkbox, close_x, seg, seg_btn, tip};
 use gpui::prelude::*;
 use gpui::{
-    div, px, rgb, AnyElement, ClickEvent, Context, Div, FontWeight, MouseButton, MouseDownEvent, Pixels, Point, SharedString, Window,
+    div, px, rgb, AnyElement, ClickEvent, Context, Div, Focusable, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Point,
+    SharedString, Window,
 };
 use gpui_component::input::Input;
 use serde_json::Value;
@@ -73,6 +74,51 @@ impl LotTable {
         } else {
             self.close_panel(false, cx);
         }
+        cx.notify();
+    }
+
+    /// 字を打つ欄にいるか
+    pub(super) fn typing(&self, window: &Window, cx: &App) -> bool {
+        self.inputs.values().any(|(i, _)| i.read(cx).focus_handle(cx).is_focused(window))
+    }
+
+    /// 一覧のキー（LotScope と同じ）: ↑↓ 選ぶ・Alt+↑↓ 並びを動かす・F2 表示名を直す・Delete 作った列を消す。
+    /// 字を打っている欄があるときは何もしない（欄の字の消し・動きを奪わない）
+    pub(super) fn panel_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.panel.is_none() || self.ask.is_some() || self.fx.is_some() {
+            return;
+        }
+        if self.typing(window, cx) {
+            return;
+        }
+        let Some(p) = &self.panel else { return };
+        let (focus, sel) = (p.focus.clone(), p.sel.clone());
+        let picked: Vec<String> = if sel.is_empty() { focus.iter().cloned().collect() } else { sel };
+        let k = &e.keystroke;
+        match (k.key.as_str(), k.modifiers.alt) {
+            ("up" | "down", true) => self.move_cols(&picked, if k.key == "up" { "up" } else { "down" }, cx),
+            ("up" | "down", false) => {
+                let list = self.list_cols();
+                let at = focus.as_ref().and_then(|c| list.iter().position(|x| x == c));
+                let next = match (at, k.key.as_str()) {
+                    (None, _) => 0,
+                    (Some(i), "up") => i.saturating_sub(1),
+                    (Some(i), _) => (i + 1).min(list.len().saturating_sub(1)),
+                };
+                if let (Some(c), Some(p)) = (list.get(next).cloned(), &mut self.panel) {
+                    p.focus = Some(c.clone());
+                    p.sel = vec![c];
+                }
+            }
+            ("f2", _) => {
+                if let Some((i, _)) = focus.and_then(|c| self.inputs.get(&format!("lc:inl:{c}"))) {
+                    i.update(cx, |s, cx| s.focus(window, cx));
+                }
+            }
+            ("delete", _) => self.remove_cols(&picked, cx),
+            _ => return,
+        }
+        cx.stop_propagation();
         cx.notify();
     }
 
@@ -218,6 +264,22 @@ impl LotTable {
     }
 
     /// 作った列を足す（名前が重なれば 2・3… を付ける）。after の右・無ければ末尾。足した列を選んで、作り方の窓を開く（式が空のとき）。
+    /// 「＋ 列を作る」: 名前を聞く（既定「計算列」）。選んでいる列のすぐ後ろに足す
+    fn ask_new_col(&mut self, cx: &mut Context<Self>) {
+        let after = self.panel.as_ref().and_then(|p| p.focus.clone());
+        let at = after
+            .as_ref()
+            .map(|c| format!("「{}」のすぐ後ろに足します", self.table().label(c)))
+            .unwrap_or_else(|| "一覧の最後に足します".into());
+        self.ask = Some(Ask {
+            title: "新しい列を作る".into(),
+            lines: vec![at, "作った後に「この列の作り方」で式やルールを決めます".into()],
+            input: None,
+            buttons: vec![("作る".into(), "列を足しました".into(), Act::NewCol(after), true)],
+        });
+        cx.notify();
+    }
+
     pub(super) fn add_calc(&mut self, name: &str, formula: &str, after: Option<&str>, copy_of: Option<&str>, cx: &mut Context<Self>) {
         let t = self.table();
         let taken = t.all_columns();
@@ -493,7 +555,7 @@ impl LotTable {
             .child(
                 btn("lcAddCol", "＋ 列を作る")
                     .tooltip(tip("元のデータの列から式で作る列を足します（見出しを押すと、式の答えで並べ替えられます）"))
-                    .on_click(cx.listener(|this, _, _, cx| this.add_calc("新しい列", "", None, None, cx))),
+                    .on_click(cx.listener(|this, _, _, cx| this.ask_new_col(cx))),
             )
             .child(
                 btn("lcFitAll", "幅を内容に合わせる").tooltip(tip("いま並んでいる列の手で決めた幅を外して、内容に合わせます")).on_click(
@@ -796,6 +858,15 @@ impl LotTable {
             vec![],
             close_x("lcClose").on_click(cx.listener(|this, _, _, cx| this.try_close_panel(cx))),
             body,
+        );
+        // 窓の空いた所を押したら、キー（↑↓・Delete など）を表で受ける（欄を押したときは欄のまま）
+        let card = card.on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this, _: &MouseDownEvent, w, cx| {
+                if !this.typing(w, cx) {
+                    w.focus(&this.focus, cx);
+                }
+            }),
         );
         let menu = self.render_row_menu(cx);
         Some(div().child(overlay("lcPanel", card, 1, window, cx)).children(menu).into_any_element())
@@ -1381,18 +1452,26 @@ impl LotTable {
                                 .child(mark.to_string()),
                         )
                     })
-                    .child(div().font_weight(FontWeight::BOLD).child(title.to_string()))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(u(fs::SM))
-                            .text_color(rgb(if set { pal::ACC } else { pal::FAINT }))
-                            .when(set, |d| d.font_weight(FontWeight::BOLD))
-                            .child(now.to_string()),
-                    )
-                    .child(div().text_color(rgb(pal::SUB)).child(if on { "▴" } else { "▾" })),
+                    .child(div().flex_none().font_weight(FontWeight::BOLD).child(title.to_string()))
+                    .child(div().flex_1())
+                    // 今の値は右の丸い札（変えていれば青の濃い字。LotScope の段の見出しと同じ置き場）
+                    .when(!now.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .flex_none()
+                                .max_w(u(260.))
+                                .truncate()
+                                .px(u(10.))
+                                .py(u(1.))
+                                .rounded(u(10.))
+                                .bg(rgb(if set { pal::ACCBG } else { pal::SURFACE_2 }))
+                                .text_size(u(fs::SM))
+                                .text_color(rgb(if set { pal::ACC } else { pal::SUB }))
+                                .when(set, |d| d.font_weight(FontWeight::BOLD))
+                                .child(now.to_string()),
+                        )
+                    })
+                    .child(div().flex_none().w(u(14.)).text_color(rgb(pal::SUB)).child(if on { "⌄" } else { "›" })),
             )
             .when(on, |d| d.child(div().px(u(12.)).pb(u(10.)).pt(u(2.)).child(body)))
             .into_any_element()

@@ -523,6 +523,40 @@ pub fn locate<'a>(rows: &'a mut [RuleRow], path: &str) -> Option<(&'a mut Vec<It
     (i < list.len()).then_some((list, i))
 }
 
+/// 「この列」を列 col に置き換える（保存したルールで別の列を作るとき。「この列」は作る列そのものになってしまうため）。
+/// 置き換えた所があれば true
+pub fn bind_self(rows: &mut [RuleRow], col: &str) -> bool {
+    fn side(s: &mut Option<Side>, col: &str) -> bool {
+        match s {
+            Some(x) if x.kind == "self" => {
+                *x = Side::column(col);
+                true
+            }
+            _ => false,
+        }
+    }
+    fn items(list: &mut [Item], col: &str) -> bool {
+        let mut hit = false;
+        for it in list {
+            hit |= match it {
+                Item::Group(g) => items(&mut g.items, col),
+                Item::Cond(c) => side(&mut c.left, col) | side(&mut c.right, col) | side(&mut c.right2, col),
+            };
+        }
+        hit
+    }
+    let mut hit = false;
+    for r in rows {
+        hit |= items(&mut r.conditions, col);
+    }
+    hit
+}
+
+/// 「この列」を見ているか
+pub fn uses_self(rows: &[RuleRow]) -> bool {
+    bind_self(&mut rows.to_vec(), "")
+}
+
 /// 行のすぐ下の深さを 0 とした、かっこの深さ。
 pub fn depth_of(path: &str) -> usize {
     path.split('.').count().saturating_sub(2)
@@ -543,6 +577,23 @@ pub fn prune(items: &mut Vec<Item>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bind_self_replaces_this_column_everywhere() {
+        let mut rows: Vec<RuleRow> = serde_json::from_value(serde_json::json!([
+            {"conditions": [{"left": {"kind": "self"}, "op": "eq", "right": {"kind": "value", "value": "A"}},
+                            {"join": "or", "items": [{"left": {"kind": "column", "column": "X"}, "op": "eq", "right": {"kind": "self"}}]}],
+             "text": "a"},
+            {"conditions": [], "text": "b"}
+        ]))
+        .unwrap();
+        assert!(uses_self(&rows));
+        assert!(bind_self(&mut rows, "材質"));
+        assert!(!uses_self(&rows));
+        let s = serde_json::to_string(&rows).unwrap();
+        assert!(!s.contains("\"self\""));
+        assert_eq!(s.matches("材質").count(), 2);
+    }
 
     fn row(k: &str) -> V {
         match k {

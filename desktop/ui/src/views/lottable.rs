@@ -144,6 +144,8 @@ pub(crate) enum Act {
     FxDiscard,
     RuleDelete(String),
     NewRule(String),
+    /// 表示列の窓の「＋ 列を作る」: 名前を聞いて、選んでいる列のすぐ後ろに足す（None: 最後）
+    NewCol(Option<String>),
     /// 品質異常: 固定の条件も外す（None: 全部）・外さない・見方を保存（既定の名前）・登録した条件か見方を削除（id・見方か）
     QDropLocked(Option<usize>),
     QKeepLocked(Option<usize>),
@@ -956,7 +958,7 @@ impl LotTable {
                         let w = self.measure(&s, h, window);
                         texts.insert((s, h), w);
                     }
-                    t.estimate(c, &rows, if self.qs.is_some() { 26. } else { 10. }, &|s, h| {
+                    t.estimate(c, &rows, if self.qs.is_some() { 34. } else { 10. }, &|s, h| {
                         texts.get(&(s.to_string(), h)).copied().unwrap_or(0.)
                     })
                 }
@@ -1301,6 +1303,10 @@ impl LotTable {
             }
             Act::RuleDelete(n) => self.rule_delete_now(&n, cx),
             Act::NewRule(c) => self.new_rule(&typed, &c, cx),
+            Act::NewCol(after) => {
+                let name = if typed.trim().is_empty() { "計算列".to_string() } else { typed.clone() };
+                self.add_calc(&name, "", after.as_deref(), None, cx)
+            }
             Act::QDropLocked(Some(i)) => self.q_remove_filter(i, true, cx),
             Act::QDropLocked(None) => self.q_drop_all(true, cx),
             Act::QKeepLocked(at) => self.q_keep_locked(at, cx),
@@ -2017,6 +2023,7 @@ impl LotTable {
         if let Some(a) = &mut self.ask {
             let named = a.buttons.iter().find_map(|b| match &b.2 {
                 Act::NewRule(_) => Some(("ルールの名前", String::new())),
+                Act::NewCol(_) => Some(("列の名前", "計算列".to_string())),
                 Act::QSaveView(init) => Some(("見方の名前", init.clone())),
                 _ => None,
             });
@@ -2174,6 +2181,7 @@ impl Render for LotTable {
         div()
             .id("lotTable")
             .track_focus(&self.focus)
+            .on_key_down(cx.listener(|this, e: &gpui::KeyDownEvent, w, cx| this.panel_key(e, w, cx)))
             .flex()
             .flex_col()
             .flex_1()
@@ -2305,6 +2313,24 @@ pub fn scenes() -> Vec<Scene> {
                             t.open_panel(cx);
                             t.add_calc("板厚×幅", "round([板厚] * [板幅], 1)", None, None, cx);
                             t.open_formula("板厚×幅", cx);
+                        })
+                    });
+                })
+                .detach();
+            },
+            settle_ms: 2200,
+        },
+        Scene {
+            name: "list-fx-saved",
+            // 作った列の作り方の窓（≡ 保存したルール）
+            run: |_, cx| {
+                to_table(cx);
+                cx.spawn(async move |cx| {
+                    cx.background_executor().timer(std::time::Duration::from_millis(700)).await;
+                    cx.update(|cx| {
+                        table(cx).update(cx, |t, cx| {
+                            t.open_panel(cx);
+                            t.demo_saved_rules(cx);
                         })
                     });
                 })
