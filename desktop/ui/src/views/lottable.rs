@@ -958,9 +958,18 @@ impl LotTable {
                         let w = self.measure(&s, h, window);
                         texts.insert((s, h), w);
                     }
-                    t.estimate(c, &rows, if self.qs.is_some() { 34. } else { 10. }, &|s, h| {
+                    let w = t.estimate(c, &rows, if self.qs.is_some() { 34. } else { 10. }, &|s, h| {
                         texts.get(&(s.to_string(), h)).copied().unwrap_or(0.)
-                    })
+                    });
+                    // 品質異常: 行が絞られても列を狭めない（日付などが途中で切れない・目の置き場が動かない）
+                    match self.qs.as_mut() {
+                        Some(q) => {
+                            let m = q.auto_w.entry(c.clone()).or_insert(0.);
+                            *m = m.max(w);
+                            *m
+                        }
+                        None => w,
+                    }
                 }
             };
             widths.push(w);

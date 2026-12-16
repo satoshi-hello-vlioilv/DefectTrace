@@ -6,7 +6,7 @@
 
 use super::super::vfilter::{self, is_text_op, no_value_op, op_group, op_label, rel_unit};
 use super::*;
-use crate::widgets::{select_box, select_list, select_opt, Tone};
+use crate::widgets::{checkbox, select_box, select_list, select_opt, Tone};
 use gpui::{canvas, ElementId, StyleRefinement};
 
 pub(super) use super::{TEAL, TEAL_BG, TEAL_LINE};
@@ -394,7 +394,7 @@ impl LotTable {
     /// 効いている条件の数（固定・列で絞り込むを含む）
     fn q_cond_count(&self) -> usize {
         let q = self.qs_ref();
-        q.filters.len() + q.adhoc_active(&self.cols) as usize
+        q.filters.iter().filter(|f| !f.off).count() + q.adhoc_active(&self.cols) as usize
     }
 
     fn q_cond_btn(&self, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -997,10 +997,18 @@ impl LotTable {
         let q = self.qs_ref();
         let rows = q.filters.clone();
         let adhoc = q.adhoc_active(&self.cols).then(|| q.adhoc_label());
-        let n = rows.len() + adhoc.is_some() as usize;
+        let n = rows.iter().filter(|f| !f.off).count() + adhoc.is_some() as usize;
+        let paused = rows.iter().filter(|f| f.off).count();
         let mut list = div().flex().flex_col().px(u(10.)).pt(u(10.)).gap(u(2.)).child(
-            div().px(u(2.)).pb(u(4.)).child(div().font_weight(FontWeight::BOLD).child("効いている条件")).child(sub(if n > 0 {
-                format!("{n}つ。この一覧に当てている絞り込みです")
+            div().px(u(2.)).pb(u(4.)).child(div().font_weight(FontWeight::BOLD).child("効いている条件")).child(sub(if n + paused > 0 {
+                format!(
+                    "{n}つ。この一覧に当てている絞り込みです{}",
+                    if paused > 0 {
+                        format!("（ほかに止めているのが {paused}つ。チェックで戻せます）")
+                    } else {
+                        String::new()
+                    }
+                )
             } else {
                 "まだありません。下のどれかで足せます".into()
             })),
@@ -1018,9 +1026,29 @@ impl LotTable {
                     .rounded(u(6.))
                     .border_1()
                     .border_color(rgb(if f.locked { pal::PIN_LINE } else { pal::LINE2 }))
-                    .bg(rgb(if f.locked { pal::PINBG } else { pal::PANE }))
+                    .bg(rgb(if f.locked {
+                        pal::PINBG
+                    } else if f.off {
+                        pal::SURFACE_2
+                    } else {
+                        pal::PANE
+                    }))
+                    .child(
+                        div()
+                            .id(("qOn", i))
+                            .flex_none()
+                            .cursor_pointer()
+                            .tooltip(tip(if f.off {
+                                "止めています（一覧に当てていません）。押すと戻します"
+                            } else {
+                                "効いています。押すと、外さずに止めます（もう 1 度押せば戻ります）"
+                            }))
+                            .on_click(cx.listener(move |this, _, _, cx| this.q_toggle_filter(i, cx)))
+                            .child(checkbox(("qOnBox", i), Some(!f.off))),
+                    )
                     .when(f.locked, |d| d.child(badge("🔒 固定", true)))
-                    .child(cond_text(f).flex_1())
+                    .child(cond_text(f).flex_1().when(f.off, |d| d.opacity(0.5).line_through()))
+                    .when(f.off, |d| d.child(badge("止めています", false)))
                     .when(!f.locked, |d| {
                         d.child(
                             tbtn(("qStar", i), if known { "★" } else { "☆" })
@@ -1189,7 +1217,7 @@ impl LotTable {
     /// 何が効いているか・「以内」の手がかり・条件を外して全件を見る
     pub(in crate::views::lottable) fn q_none_note(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let q = self.qs_ref();
-        let mut now: Vec<String> = q.filters.iter().map(Filt::label).collect();
+        let mut now: Vec<String> = q.filters.iter().filter(|f| !f.off).map(Filt::label).collect();
         if q.adhoc_active(&self.cols) {
             now.push(format!("列で絞り込み: {}", q.adhoc_label()));
         }

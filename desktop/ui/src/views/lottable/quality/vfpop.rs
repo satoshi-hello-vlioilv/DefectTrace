@@ -17,9 +17,11 @@ impl LotTable {
     /// 値で絞る段の 1 つ（▾ をいつも出す。絞っている列は何で絞っているかの短い字を青緑で）
     pub(in crate::views::lottable) fn q_frow_cell(&self, c: &str, w: f32, cx: &mut Context<Self>) -> AnyElement {
         let q = self.qs_ref();
-        let fs = q.col_filters(c);
-        let on = !fs.is_empty();
-        let txt = vfilter::col_text("", &fs.iter().map(|f| f.v()).collect::<Vec<_>>()).trim().to_string();
+        // 当てている物: この列の条件と、列で絞り込み（上の段）がこの列なら、それも
+        let vs: Vec<_> =
+            q.col_filters(c).iter().map(|f| f.v()).chain(q.adhoc_filter(&self.cols).filter(|f| f.column == c).map(|f| f.v())).collect();
+        let on = !vs.is_empty();
+        let txt = vfilter::col_text("", &vs).trim().to_string();
         let cc = c.to_string();
         div()
             .id(SharedString::from(format!("qf:{c}")))
@@ -176,7 +178,8 @@ impl LotTable {
                             .text_right()
                             .font_family(crate::theme::mono_font())
                             .text_size(u(fs::SM))
-                            .text_color(rgb(pal::SUB))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(rgb(pal::TXT))
                             .child(r.count.clone().unwrap_or_default()),
                     ),
             );

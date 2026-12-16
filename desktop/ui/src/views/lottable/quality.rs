@@ -67,11 +67,14 @@ pub struct Filt {
     pub key: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub locked: bool,
+    /// 止めている（一覧には当てない。条件 ▾ のチェックで 1 手で止める・戻す）
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub off: bool,
 }
 
 impl Filt {
     pub fn new(column: &str, op: &str, value: &str) -> Filt {
-        Filt { column: column.into(), op: op.into(), value: value.into(), key: String::new(), locked: false }
+        Filt { column: column.into(), op: op.into(), value: value.into(), key: String::new(), locked: false, off: false }
     }
 
     /// 中身へ渡す形（vfilter の言葉の材料にも）
@@ -95,12 +98,12 @@ impl Filt {
 
     /// condOf: 固定の印を外した写し
     fn plain(&self) -> Filt {
-        Filt { locked: false, ..self.clone() }
+        Filt { locked: false, off: false, ..self.clone() }
     }
 
     fn from_v(v: &Value) -> Filt {
         let s = |k: &str| v[k].as_str().map(String::from).unwrap_or_else(|| if v[k].is_null() { String::new() } else { v[k].to_string() });
-        Filt { column: s("column"), op: s("op"), value: s("value"), key: s("key"), locked: false }
+        Filt { column: s("column"), op: s("op"), value: s("value"), key: s("key"), locked: false, off: false }
     }
 }
 
@@ -154,7 +157,7 @@ impl SavedView {
     /// 入っている物の札（「条件 1」「並べ替え 2」「検索「…」」）
     pub fn tags(&self) -> Vec<String> {
         let n = |k: &str, x: usize| if x == 0 { format!("{k} なし") } else { format!("{k} {x}") };
-        let mut out = vec![n("条件", self.filters.len()), n("並べ替え", self.sorts.len())];
+        let mut out = vec![n("条件", self.filters.iter().filter(|f| !f.off).count()), n("並べ替え", self.sorts.len())];
         if !self.search.is_empty() {
             out.push(format!("検索「{}」", self.search));
         }
@@ -163,7 +166,7 @@ impl SavedView {
 
     /// 形の比べ（変更ありか）
     fn sig(&self) -> String {
-        let f: Vec<String> = self.filters.iter().map(Filt::sig).collect();
+        let f: Vec<String> = self.filters.iter().map(|f| format!("{}{}", f.sig(), if f.off { "\u{1f}off" } else { "" })).collect();
         let s: Vec<String> = self.sorts.iter().map(|x| format!("{}{}", x.column, x.dir)).collect();
         format!("{:?}|{:?}|{}", f, s, self.search)
     }
@@ -297,6 +300,8 @@ pub struct QState {
     adhoc_gen: u64,
     exporting: bool,
     anchors: Anchors,
+    /// 見積もった列の幅（表ごと。絞り込み・並べ替えで行が替わっても狭めない。表を替えたら忘れる）
+    pub auto_w: HashMap<String, f32>,
 }
 
 impl QState {
@@ -335,6 +340,15 @@ impl QState {
             adhoc_gen: 0,
             exporting: false,
             anchors: Anchors::default(),
+            auto_w: HashMap::new(),
+        }
+    }
+
+    /// 条件を足す。同じ条件があれば足さず、止めていれば戻す
+    fn put(&mut self, f: &Filt) {
+        match self.filters.iter_mut().find(|x| x.sig() == f.sig()) {
+            Some(x) => x.off = false,
+            None => self.filters.push(f.plain()),
         }
     }
 
@@ -459,7 +473,7 @@ impl QState {
                 empty: false,
             };
         }
-        let on: HashSet<String> = self.filters.iter().map(Filt::sig).collect();
+        let on: HashSet<String> = self.filters.iter().filter(|f| !f.off).map(Filt::sig).collect();
         let off = cur.conds.iter().filter(|f| !on.contains(&f.sig())).count();
         PresetState {
             name: cur.name.clone(),
@@ -521,11 +535,11 @@ impl QState {
     /// その列で絞っている（固定でない）条件
     /// この列で絞り込んでいるか（条件〈固定も〉・列で絞り込む。見出しを青緑にする）
     pub fn filters_column(&self, c: &str, cols: &[String]) -> bool {
-        self.filters.iter().any(|f| f.column == c) || (self.adhoc.column == c && self.adhoc_active(cols))
+        self.filters.iter().any(|f| f.column == c && !f.off) || (self.adhoc.column == c && self.adhoc_active(cols))
     }
 
     pub fn col_filters(&self, c: &str) -> Vec<&Filt> {
-        self.filters.iter().filter(|f| f.column == c && !f.locked).collect()
+        self.filters.iter().filter(|f| f.column == c && !f.locked && !f.off).collect()
     }
 }
 
@@ -553,7 +567,15 @@ impl LotTable {
     /// 当てる条件（効いている条件＋列で絞り込む）
     fn q_filters(&self) -> Vec<Value> {
         let q = self.qs_ref();
-        q.filters.iter().map(Filt::v).chain(q.adhoc_filter(&self.cols).map(|f| f.v())).collect()
+        q.filters.iter().filter(|f| !f.off).map(Filt::v).chain(q.adhoc_filter(&self.cols).map(|f| f.v())).collect()
+    }
+
+    /// 条件を止める・戻す（外さずに 1 手で。止めている条件は ▾ の中に薄く残る）
+    pub(super) fn q_toggle_filter(&mut self, i: usize, cx: &mut Context<Self>) {
+        if let Some(f) = self.qs_mut().filters.get_mut(i) {
+            f.off = !f.off;
+        }
+        self.q_reload(cx);
     }
 
     /// 中身へ渡す問い合わせ（検索・当てる条件・並び・計算列）
@@ -746,6 +768,7 @@ impl LotTable {
         set_pref(cx, P_TABLE, t);
         self.tgt = self.qs_ref().target();
         self.view = None;
+        self.qs_mut().auto_w.clear();
         self.q_reset(cx);
     }
 
@@ -856,10 +879,7 @@ impl LotTable {
 
     /// 条件を足す（同じ条件があれば足さない）
     pub(super) fn q_add_filter(&mut self, f: Filt, cx: &mut Context<Self>) {
-        let q = self.qs_mut();
-        if !q.filters.iter().any(|x| x.sig() == f.sig()) {
-            q.filters.push(f.plain());
-        }
+        self.qs_mut().put(&f);
         self.q_reload(cx);
     }
 
@@ -977,9 +997,7 @@ impl LotTable {
         }
         if let Some(n) = &next {
             for f in &n.conds {
-                if !q.filters.iter().any(|x| x.sig() == f.sig()) {
-                    q.filters.push(f.plain());
-                }
+                q.put(f);
             }
         }
         self.q_set_selected(if next.is_some() { key } else { PRESET_NONE }, cx);
@@ -1455,7 +1473,10 @@ impl LotTable {
         for f in fs {
             let still = q.always_has(&f);
             match q.filters.iter_mut().find(|x| x.sig() == f.sig()) {
-                Some(x) => x.locked = on || still,
+                Some(x) => {
+                    x.locked = on || still;
+                    x.off &= !on;
+                }
                 None if on => q.filters.push(Filt { locked: true, ..f }),
                 None => {}
             }
@@ -1468,9 +1489,7 @@ impl LotTable {
         let q = self.qs_mut();
         let fs = q.presets.iter().find(|p| p.id == id).map(|p| p.filters.clone()).unwrap_or_default();
         for f in fs {
-            if !q.filters.iter().any(|x| x.sig() == f.sig()) {
-                q.filters.push(f.plain());
-            }
+            q.put(&f);
         }
         self.q_reload(cx);
     }
@@ -1729,6 +1748,8 @@ impl LotTable {
             }
             "cond" => {
                 narrowed(self.qs_mut());
+                // 止めている条件（▾ の中に薄く残る）も 1 つ見せる
+                self.qs_mut().filters.push(Filt { off: true, ..Filt::new("処置", "contains", "保留") });
                 self.q_reload(cx);
                 self.q_open(Pop::Cond, at(456., 166.), cx);
             }
@@ -1845,6 +1866,7 @@ mod tests {
             adhoc_gen: 0,
             exporting: false,
             anchors: Anchors::default(),
+            auto_w: HashMap::new(),
         };
         q.presets = vec![
             Preset {
@@ -1883,6 +1905,24 @@ mod tests {
         assert_eq!(Filt::new("備考", "empty", "").label(), "備考 が空欄");
         assert_eq!(Filt::new("重量", "gte", "1000").label(), "重量 >= 1000");
         assert_eq!(Filt::new("不良名", "in", r#"["キズ","ヘゲ",""]"#).label(), "不良名 = キズ・ヘゲ ほか 1");
+    }
+
+    #[test]
+    fn paused_conditions_stay_listed_but_do_not_narrow() {
+        let mut q = st();
+        let cols = vec!["設備".to_string()];
+        q.filters = vec![Filt { off: true, ..Filt::new("設備", "eq", "L-1") }];
+        assert!(!q.filters_column("設備", &cols), "止めた条件で見出しを青緑にしない");
+        assert!(q.col_filters("設備").is_empty());
+        // 保存しても止めたことを覚えている（既定の false は書かない）
+        let j = serde_json::to_string(&q.filters[0]).unwrap();
+        assert!(j.contains("\"off\":true"));
+        assert!(!serde_json::to_string(&Filt::new("a", "eq", "b")).unwrap().contains("off"));
+        // 同じ条件を足し直すと、2 つにせず戻す
+        q.put(&Filt::new("設備", "eq", "L-1"));
+        assert_eq!(q.filters.len(), 1);
+        assert!(!q.filters[0].off);
+        assert!(q.filters_column("設備", &cols));
     }
 
     #[test]
