@@ -606,6 +606,7 @@ impl App {
             ("GET", "/img") => self.image(&a, false),
             ("GET", "/thumb") => self.image(&a, true),
             ("GET", "/api/pins") => Ok(Reply::json(&json!(self.pins.snapshot()))),
+            (m, p) if p == "/api/housekeep" || p.starts_with("/api/housekeep/") => self.housekeep_api(m, &b, p),
             ("POST", "/api/pins") => {
                 let shared = self.shared_dir();
                 let initial = crate::pins::Initial { home: &self.cfg.home, shared: shared.as_deref() }.pins();
@@ -1213,9 +1214,35 @@ impl App {
         }
     }
 
-    /// 縮小画像・展開した画像の置き場の片付け（古いロットから）。
-    pub fn prune(&self) {
-        self.images.prune();
+    /// 作業場所の片付け（量・日数を見て、使っていない古いロットから）。GET /api/housekeep は様子、POST は今すぐ片付ける。
+    /// POST /api/housekeep/limit {maxMb, maxDays} は利用者の決まり（作業場所の housekeep.json）を書いて、すぐ片付ける。
+    fn housekeep_api(&self, method: &str, b: &Value, path: &str) -> R {
+        match (method, path) {
+            ("GET", "/api/housekeep") => Ok(Reply::json(&self.images.housekeep_status())),
+            ("POST", "/api/housekeep") => {
+                let r = self.images.housekeep(true).map(|r| r.json()).unwrap_or(Value::Null);
+                Ok(Reply::json(&json!({"report": r, "status": self.images.housekeep_status()})))
+            }
+            ("POST", "/api/housekeep/limit") => {
+                let p = self.cfg.home.join(images::HOUSEKEEP_FILE);
+                let mut v = crate::update::read_json(&p).filter(Value::is_object).unwrap_or_else(|| json!({}));
+                if let Some(mb) = b["maxMb"].as_u64() {
+                    v["cache_max_mb"] = json!(mb.clamp(256, 1 << 20));
+                }
+                if let Some(d) = b["maxDays"].as_u64() {
+                    v["cache_max_days"] = json!(d.min(3650));
+                }
+                crate::update::write_json(&p, &v).map_err(|e| Reply::error(500, &e))?;
+                let r = self.images.housekeep(true).map(|r| r.json()).unwrap_or(Value::Null);
+                Ok(Reply::json(&json!({"report": r, "status": self.images.housekeep_status()})))
+            }
+            _ => Err(Reply::error(404, "not found")),
+        }
+    }
+
+    /// 決まった間に片付ける糸を回す（窓が開いたときに呼ぶ）
+    pub fn start_housekeeping(&self) {
+        self.images.start_housekeeping();
     }
 
     pub fn glob(&self, lot: &Path, pat: &str) -> Vec<PathBuf> {

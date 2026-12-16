@@ -9,6 +9,7 @@
 //! 頁ごとの中身は下位のファイル: fleet（使用状況・使用の履歴）・release（配布の頁と、この PC の版・更新・ショートカット）。
 
 mod fleet;
+mod housekeep;
 mod release;
 mod roles;
 
@@ -85,6 +86,11 @@ pub struct SettingsWindow {
     role_input: Entity<InputState>,
     scroll: ScrollHandle,
     _fleet_poll: Task<()>,
+    /// 作業場所の片付けの様子（/api/housekeep）と、片付けている間
+    hk: Option<Value>,
+    hk_busy: bool,
+    /// 撮影の場面: 作り物の様子のまま（読み直さない）
+    hk_demo: bool,
 }
 
 /// 見出しの「⚙ 設定」の横の数（要更新の PC の台数。開発者だけ）。
@@ -336,6 +342,9 @@ impl SettingsWindow {
             role_input,
             scroll: ScrollHandle::new(),
             _fleet_poll: poll,
+            hk: None,
+            hk_busy: false,
+            hk_demo: false,
         }
     }
 
@@ -416,6 +425,7 @@ impl SettingsWindow {
         match page {
             Page::Pc => {
                 self.load_desk(cx);
+                self.load_hk(cx);
                 model(cx).update(cx, |m, cx| m.load_pins_first(cx));
                 let key = s(&self.me["key"]);
                 if self.me["shared"] == true {
@@ -650,7 +660,9 @@ impl SettingsWindow {
                     )
                 }));
         }
-        two(div().flex().flex_col().gap(u(14.)).child(pc_card).child(ini), rec).into_any_element()
+        let hk = self.hk_card(cx);
+        two(div().flex().flex_col().gap(u(14.)).child(pc_card).child(ini), div().flex().flex_col().gap(u(14.)).child(hk).child(rec))
+            .into_any_element()
     }
 
     /// 表示の初期値の札: いまの初期値・この PC の表示の数・（開発者だけ）いまの表示を初期値にする／アプリの初期値に戻す。
@@ -867,6 +879,14 @@ pub fn scenes() -> Vec<Scene> {
     }
     vec![
         Scene { name: "settings", run: |_, cx| open_at(Page::Pc, cx), settle_ms: 900 },
+        Scene {
+            name: "settings-housekeep",
+            run: |_, cx| {
+                views(cx).settings.update(cx, |s, _| s.demo_hk());
+                open_at(Page::Pc, cx)
+            },
+            settle_ms: 900,
+        },
         Scene { name: "fleet", run: |_, cx| open_at(Page::Fleet, cx), settle_ms: 900 },
         Scene { name: "release", run: |_, cx| open_at(Page::Release, cx), settle_ms: 1200 },
         Scene { name: "settings-history", run: |_, cx| open_at(Page::History, cx), settle_ms: 900 },

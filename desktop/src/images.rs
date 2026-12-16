@@ -13,6 +13,7 @@
 
 use crate::cab::Cab;
 use crate::config::Config;
+use crate::housekeep;
 use crate::lot::{is_image, name_of};
 use crate::pool::Pool;
 use crate::pyfmt::natcmp;
@@ -194,6 +195,8 @@ pub struct Job {
     pub generation: AtomicU64,
     /// BMP の行をファイルに並んだ順（上から）として描く（設定 bmp_rows_as_stored。thumb::rows_as_stored）
     rows_as_stored: bool,
+    /// 最後に開いた時刻（秒）。片付けは、この 2 時間に開いたロットを消さない
+    opened: AtomicU64,
 }
 
 /// 優先度: いま開いたロット（世代）を先に、その中は画面の並びの順。画面が欲しがった CAB は最優先へ。
@@ -234,6 +237,16 @@ impl Job {
             started: Instant::now(),
             generation: AtomicU64::new(0),
             rows_as_stored,
+            opened: AtomicU64::new(0),
+        }
+    }
+
+    /// 使った印を付ける（片付けで消さない・古い物から消すための時刻と回数）。画像ごとに呼ばれるので、10 分に 1 度だけ書く
+    fn mark_open(&self) {
+        let now = housekeep::now_secs();
+        let was = self.opened.load(Ordering::SeqCst);
+        if now >= was + 600 && self.opened.compare_exchange(was, now, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
+            housekeep::touch(&self.cache, now);
         }
     }
 
@@ -469,7 +482,20 @@ pub struct Images {
     recent: Mutex<Recent>,
     /// 同じ CAB を 2 か所で同時に伸ばさない
     unpacking: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    /// 片付け（housekeep）: 最後の結果と、片付けを同時に 2 つ走らせない鍵
+    swept: Mutex<Option<housekeep::Report>>,
+    sweeping: Mutex<()>,
 }
+
+/// 片付けの間（秒）: 開いたときはこれより前に片付けていれば見送る
+const SWEEP_GAP: u64 = 600;
+/// 片付けで消さない、最近開いたロット（秒）
+const IN_USE: u64 = 2 * 3600;
+/// 決まった間の片付け（起動の後と、その後の間）
+const SWEEP_FIRST: Duration = Duration::from_secs(60);
+const SWEEP_EVERY: Duration = Duration::from_secs(3600);
+/// 利用者が設定の画面で選んだ片付けの決まり（作業場所の housekeep.json。設定 config.json より先に効く）
+pub const HOUSEKEEP_FILE: &str = "housekeep.json";
 
 impl Images {
     pub fn new(cfg: Arc<Config>) -> Arc<Images> {
@@ -483,6 +509,68 @@ impl Images {
             generation: AtomicU64::new(0),
             recent: Mutex::new(Recent { items: VecDeque::new(), budget }),
             unpacking: Mutex::default(),
+            swept: Mutex::default(),
+            sweeping: Mutex::default(),
+        })
+    }
+
+    /// 決まった間に片付ける糸を回す（窓が呼ぶ。試験・測る道具は呼ばない）
+    pub fn start_housekeeping(self: &Arc<Self>) {
+        let me = Arc::downgrade(self);
+        std::thread::spawn(move || {
+            std::thread::sleep(SWEEP_FIRST);
+            while let Some(i) = me.upgrade() {
+                i.housekeep(true);
+                drop(i);
+                std::thread::sleep(SWEEP_EVERY);
+            }
+        });
+    }
+
+    /// 片付けの決まり（設定 config.json に、利用者が選んだ housekeep.json を重ねる）
+    pub fn policy(&self) -> housekeep::Policy {
+        let mut v = self.cfg.v.clone();
+        if let Some(Value::Object(m)) = crate::update::read_json(&self.cfg.home.join(HOUSEKEEP_FILE)) {
+            for (k, x) in m {
+                v[k] = x;
+            }
+        }
+        housekeep::Policy::from_cfg(&v)
+    }
+
+    /// 片付ける（force でなければ、前の片付けから SWEEP_GAP 秒より前は見送る）。この 2 時間に開いたロットは消さない
+    pub fn housekeep(&self, force: bool) -> Option<housekeep::Report> {
+        let _g = self.sweeping.try_lock().ok()?;
+        let now = housekeep::now_secs();
+        if !force && self.swept.lock().unwrap().as_ref().is_some_and(|r| now < r.at + SWEEP_GAP) {
+            return None;
+        }
+        let busy: Vec<PathBuf> = self
+            .jobs
+            .lock()
+            .unwrap()
+            .values()
+            .filter(|j| now < j.opened.load(Ordering::SeqCst) + IN_USE)
+            .map(|j| j.cache.clone())
+            .collect();
+        let r = housekeep::sweep(&self.cfg.cache_dir(), &self.policy(), now, &|p| busy.iter().any(|b| b == p));
+        housekeep::sweep_temp(&std::env::temp_dir(), "dt-cab-", now);
+        *self.swept.lock().unwrap() = Some(r.clone());
+        Some(r)
+    }
+
+    /// 片付けの様子（設定の画面）: いまの量・ロットの数・決まり・最後の片付け
+    pub fn housekeep_status(&self) -> Value {
+        let items = housekeep::scan(&self.cfg.cache_dir());
+        let p = self.policy();
+        json!({
+            "dir": self.cfg.cache_dir().display().to_string(),
+            "bytes": items.iter().map(|x| x.bytes).sum::<u64>(),
+            "lots": items.len(),
+            "reused": items.iter().filter(|x| x.opens >= 2).count(),
+            "maxMb": p.max_bytes >> 20,
+            "maxDays": p.max_days,
+            "last": self.swept.lock().unwrap().as_ref().map(housekeep::Report::json),
         })
     }
 
@@ -504,6 +592,9 @@ impl Images {
             if start && j.generation.load(Ordering::SeqCst) == 0 {
                 self.start(j);
             }
+            if start {
+                j.mark_open();
+            }
             return Ok(j.clone());
         }
         if !lot.is_dir() {
@@ -517,6 +608,7 @@ impl Images {
         }
         if start {
             self.start(&j);
+            j.mark_open();
         }
         Ok(j)
     }
@@ -525,8 +617,9 @@ impl Images {
     pub fn open(self: &Arc<Self>, lot: &Path) -> Result<(), String> {
         let j = self.job(lot, false)?;
         self.start(&j);
+        j.mark_open();
         let me = self.clone();
-        std::thread::spawn(move || me.prune());
+        std::thread::spawn(move || me.housekeep(false));
         Ok(())
     }
 
@@ -756,24 +849,6 @@ impl Images {
             }
         }
         out
-    }
-
-    /// 作業場所の縮小画像を、新しいロットから cache_keep_lots 個だけ残す（開いている仕事のロットは消さない）。
-    pub fn prune(&self) {
-        let keep = self.cfg.v["cache_keep_lots"].as_u64().unwrap_or(30) as usize;
-        let Ok(rd) = std::fs::read_dir(self.cfg.cache_dir()) else { return };
-        let mut dirs: Vec<(std::time::SystemTime, PathBuf)> = rd
-            .flatten()
-            .filter(|e| e.path().is_dir())
-            .map(|e| (e.metadata().and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH), e.path()))
-            .collect();
-        dirs.sort_by_key(|d| std::cmp::Reverse(d.0));
-        let active: Vec<PathBuf> = self.jobs.lock().unwrap().values().map(|j| j.cache.clone()).collect();
-        for (_, d) in dirs.into_iter().skip(keep) {
-            if !active.contains(&d) {
-                let _ = std::fs::remove_dir_all(d);
-            }
-        }
     }
 }
 
