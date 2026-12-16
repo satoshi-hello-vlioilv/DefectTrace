@@ -358,7 +358,7 @@ impl LotTable {
                 .right_0()
                 .child(div().absolute().top_0().bottom_0().left(px(x - 1.)).w(px(2.)).bg(rgb(SORTED)))
                 .children(auto.filter(|a| (a - widths[i]).abs() > 0.5).map(|a| {
-                    div().absolute().top_0().bottom_0().left(px(left + a - 1.)).w(px(0.)).border_l_1().border_dashed().border_color(rgb(pal::ACC))
+                    div().absolute().top_0().bottom_0().left(px(left + a - 1.)).w(px(1.)).bg(rgb(pal::ACC))
                 }))
                 .into_any_element(),
         )
@@ -378,10 +378,10 @@ impl LotTable {
     }
 
     /// 引いている列の見出しに出す、いまの幅（案 I は内容に合わせた幅に吸い付いたら「＝内容」）。
-    pub(super) fn drag_label(&self, c: &str, w: f32) -> Option<String> {
-        let r = self.resize.as_ref().filter(|r| r.col == c)?;
+    pub(super) fn drag_label(&self, c: &str, label: &str, w: f32) -> Option<String> {
+        self.resize.as_ref().filter(|r| r.col == c)?;
         let snapped = VARIANT == b'I' && self.auto_width_of(c).is_some_and(|a| (a - w).abs() < 0.5);
-        Some(format!("{}px{}", w, if snapped { "＝内容" } else if w > r.w0 { "↔" } else { "" }))
+        Some(format!("{label} {w}px{}", if snapped { "（内容）" } else { "" }))
     }
 
     /// 案 G: 表が枠より狭いとき、余りを内容に合わせた列へ幅の割合で配る（手で決めた列はそのまま）。
@@ -476,7 +476,7 @@ impl LotTable {
                         }
                     })
                     // 絵の高さは型ごとに違うので、絵の場所をいちばん高い型の高さに取って名前の段を揃える
-                    .child(div().h(px(Look { gap: 4, ..l }.row_h(1) * 3.0 + 2.)).overflow_hidden().child(pic))
+                    .child(div().h(px(Look { gap: 4, ..l }.row_h(1) * 2.4 + 2.)).overflow_hidden().child(pic))
                     .child(
                         div()
                             .flex()

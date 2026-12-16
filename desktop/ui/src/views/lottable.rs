@@ -1751,7 +1751,7 @@ impl LotTable {
             .flex_1()
             .min_w_0()
             .items_center()
-            .child(match self.drag_label(c, w) {
+            .child(match self.drag_label(c, &label, w) {
                 // 幅を引いているあいだは、列名の代わりにいまの幅（行に重ねない）
                 Some(t) => div().min_w_0().truncate().font_weight(FontWeight::BOLD).text_color(rgb(SORTED)).child(t),
                 None => div().min_w_0().truncate().when(calc, |d| d.italic()).child(label.clone()),
