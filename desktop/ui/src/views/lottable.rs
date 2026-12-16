@@ -14,6 +14,7 @@ pub mod builder;
 pub mod columns;
 pub mod formula;
 mod fxwin;
+mod look;
 mod panel;
 pub mod quality;
 pub mod rules;
@@ -255,6 +256,12 @@ pub struct LotTable {
     resize: Option<Resize>,
     /// 表の見せ方（列と文字。描くたびに覚えから読む）
     look: Look,
+    /// 「表の見せ方」のボタンの場所と、開いている小窓
+    look_at: Rc<std::cell::Cell<Bounds<Pixels>>>,
+    look_pop: Option<look::LookPop>,
+    look_open: bool,
+    /// 表の枠の場所（見える行の数を出す）
+    grid_at: Rc<std::cell::Cell<Bounds<Pixels>>>,
     /// 見出しの左上（画面の上の位置。列の取っ手の場所を外から確かめる `grip_probe` が使う）
     head_at: Rc<std::cell::Cell<Point<Pixels>>>,
     menu: Option<HeadMenu>,
@@ -364,6 +371,10 @@ impl LotTable {
             list,
             resize: None,
             look: Look::default(),
+            look_at: Rc::default(),
+            look_pop: None,
+            look_open: false,
+            grid_at: Rc::default(),
             head_at: Rc::default(),
             menu: None,
             ask: None,
@@ -1350,7 +1361,7 @@ impl LotTable {
         cx.notify();
     }
 
-    /// Esc: いちばん上の窓から閉じる（尋ねる窓 → 作り方の窓 → 表示列の窓 → メニュー）。
+    /// Esc: いちばん上の窓から閉じる（尋ねる窓 → 作り方の窓 → 表示列の窓 → メニュー → 表の見せ方）。
     fn close_overlay(&mut self, _: &CloseOverlay, window: &mut Window, cx: &mut Context<Self>) {
         if self.ask.is_some() {
             self.ask = None;
@@ -1360,6 +1371,9 @@ impl LotTable {
             self.try_close_panel(cx);
         } else if self.menu.is_some() {
             self.menu = None;
+        } else if self.look_open {
+            self.look_open = false;
+            self.look_pop = None;
         } else if self.q_close_pop() || self.q_close_rows(cx) {
         } else {
             cx.propagate();
@@ -1455,6 +1469,15 @@ impl LotTable {
                             .tooltip(tip("出す列・並び・表示名・幅・値の整え方・計算で作る列・読み替え（LotScope と同じ表示列の設定）"))
                             .on_click(cx.listener(|this, _, _, cx| this.open_cols(cx))),
                     )
+                    .when(self.look_in_bar(), |d| {
+                        d.child(
+                            dis(btn("lvLook", self.look_label()))
+                                .relative()
+                                .child(self.look_anchor())
+                                .tooltip(tip("列と文字: 詰め具合・セルの余白・入り切らない字・左に固定・行間（この PC で、ロット表と品質異常で同じ）"))
+                                .on_click(cx.listener(|this, _, _, cx| this.toggle_look(cx))),
+                        )
+                    })
                     .child(
                         dis(btn("lvCsv", "CSV"))
                             .tooltip(tip("いまの検索・並びの全件を、表示列の見え方のまま CSV で保存"))
@@ -1647,9 +1670,14 @@ impl LotTable {
                     cx.notify();
                 }
             }))
+            .child({
+                let at = self.grid_at.clone();
+                canvas(move |b, _, _| at.set(b), |_, _, _, _| {}).absolute().size_full()
+            })
             .child(head)
             .children(frow)
             .child(list)
+            .children(self.drag_guide(&cols, &widths, f, sx))
             .children(none)
             // 送りの棒は止まっていても出す（右の列・下の行が隠れていると分かるように。木・ブロックと同じ widgets の棒）
             .child(crate::widgets::vbar(&self.list))
@@ -1946,6 +1974,8 @@ impl LotTable {
     }
 
     fn render_menu(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let col = self.menu.as_ref()?.col.clone();
+        let look_menu = self.look_menu(&col, cx);
         let t = self.table();
         let m = self.menu.as_ref()?;
         let c = m.col.clone();
@@ -2027,6 +2057,7 @@ impl LotTable {
                 true,
                 cx,
             ))
+            .children(look_menu)
             .child(cap(format!(
                 "色: {}　この端末だけ・一時的（列を動かすときの目印）",
                 cur.as_ref().and_then(|k| TINTS.iter().find(|x| x.0 == k)).map(|x| x.1).unwrap_or("なし")
@@ -2242,6 +2273,7 @@ impl Render for LotTable {
         let ask = self.render_ask(window, cx);
         let bar = if self.qs.is_some() { self.q_bar(window, cx).into_any_element() } else { self.render_bar(cx).into_any_element() };
         let qpop = self.q_pops(window, cx);
+        let lpop = self.render_look(window, cx);
         div()
             .id("lotTable")
             .track_focus(&self.focus)
@@ -2272,6 +2304,7 @@ impl Render for LotTable {
             .children(fx)
             .children(ask)
             .children(qpop)
+            .children(lpop)
     }
 }
 
@@ -2330,6 +2363,48 @@ fn on_quality(cx: &mut App, f: fn(&mut LotTable, &mut Context<LotTable>)) {
 pub fn scenes() -> Vec<Scene> {
     vec![
         Scene { name: "quality", run: |_, cx| on_quality(cx, |_, _| {}), settle_ms: 1800 },
+        Scene { name: "quality-look", run: |_, cx| on_quality(cx, |t, cx| t.toggle_look(cx)), settle_ms: 2000 },
+        Scene {
+            name: "quality-tight",
+            // 最も詰める（余白 1・記号なしで切る）＋ いちばん詰める行間
+            run: |_, cx| {
+                on_quality(cx, |t, cx| t.put_look(Look { pad: 1., overflow: Overflow::Clip, freeze: 1, gap: 1 }, cx));
+            },
+            settle_ms: 2000,
+        },
+        Scene {
+            name: "quality-tight-look",
+            run: |_, cx| {
+                on_quality(cx, |t, cx| {
+                    t.put_look(Look { pad: 4., overflow: Overflow::Ellipsis, freeze: 2, gap: 2 }, cx);
+                    t.toggle_look(cx);
+                });
+            },
+            settle_ms: 2200,
+        },
+        Scene {
+            name: "quality-drag",
+            // 3 列目（品種）の幅の取っ手を掴んで右へ 60px 引いている途中
+            run: |_, cx| {
+                on_quality(cx, |t, cx| {
+                    let Some((c, w)) = t.view.as_ref().and_then(|v| Some((v.cols.get(2)?.clone(), *v.widths.get(2)?))) else { return };
+                    t.start_resize(&c, 0., w, cx);
+                    t.move_resize(60., cx);
+                });
+            },
+            settle_ms: 2000,
+        },
+        Scene {
+            name: "quality-headmenu",
+            run: |_, cx| {
+                on_quality(cx, |t, cx| {
+                    let Some(c) = t.view.as_ref().and_then(|v| v.cols.get(2).cloned()) else { return };
+                    t.menu = Some(HeadMenu { col: c, at: point(px(190.), px(230.)) });
+                    cx.notify();
+                });
+            },
+            settle_ms: 2000,
+        },
         Scene { name: "quality-filtered", run: |_, cx| on_quality(cx, |t, cx| t.q_demo("filtered", cx)), settle_ms: 2400 },
         Scene { name: "quality-cond", run: |_, cx| on_quality(cx, |t, cx| t.q_demo("cond", cx)), settle_ms: 2400 },
         Scene { name: "quality-build", run: |_, cx| on_quality(cx, |t, cx| t.q_demo("build", cx)), settle_ms: 2000 },

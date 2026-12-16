@@ -561,6 +561,17 @@ impl LotTable {
                     .tooltip(tip("この一覧に出す列・並び・幅・書式・読み替え・計算で作る列をまとめて設定します"))
                     .on_click(cx.listener(|this, _, _, cx| this.open_cols(cx))),
             )
+            .when(self.look_in_bar(), |d| {
+                d.child(
+                    gate("lvLook", self.look_label())
+                        .relative()
+                        .child(self.look_anchor())
+                        .tooltip(tip(
+                            "列と文字: 詰め具合・セルの余白・入り切らない字・左に固定・行間（この PC で、ロット表と品質異常で同じ）",
+                        ))
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_look(cx))),
+                )
+            })
             .child(
                 xlsx.tooltip(tip("いまの検索・条件・並びに当たる全件を、表示列の見え方のまま Excel（.xlsx）に出します"))
                     .on_click(cx.listener(|this, _, w, cx| this.export("xlsx", w, cx))),
@@ -829,6 +840,7 @@ impl LotTable {
             .tooltip(tip(format!("{src_tip}\n押すと、元が変わっていないか今すぐ確かめて読み直します（ふだんは 1 分ごと）")))
             .on_click(cx.listener(|this, _, _, cx| this.reload(cx)))
             .child(if src.is_empty() { "元データ —".to_string() } else { src });
+        let quick = self.look_quick(cx);
         let sort_chip = (!sorts.is_empty()).then(|| {
             let text = sorts.iter().map(|s| format!("{}{}", t.label(&s.column), s.arrow())).collect::<Vec<_>>().join(" › ");
             div()
@@ -916,6 +928,7 @@ impl LotTable {
                     .child("ロット番号を押すと計算へ取り込み"),
             )
             .children(sort_chip)
+            .children(quick)
     }
 
     /// 元データの様子（写した時刻・古い・届かない）
