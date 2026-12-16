@@ -857,8 +857,23 @@ impl LotTable {
             .children(pick.map(|p| div().pt(u(6.)).child(p)))
             .child(sub("見せ方", "押すと、すぐ一覧がこの形になります"))
             .child(looks)
-            .child(sub("その中の並び", ""))
-            .child(inner_row)
+            // その中の並び: 名前と中身（いまの並べ替え・その決め方）を 1 行に（節の見出しにしない: 押す物はここに無く、見出しで決める）
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(u(10.))
+                    .pt(u(8.))
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_size(u(fs::SM))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(rgb(pal::SUB))
+                            .child("その中の並び"),
+                    )
+                    .child(inner_row.flex_1().min_w_0()),
+            )
             .into_any_element()
     }
 }

@@ -1460,8 +1460,6 @@ impl LotTable {
             .border_color(rgb(pal::LINE))
             .child(scope)
             .child(div().min_w_0().truncate().text_color(rgb(pal::SUB)).text_size(u(fs::SM)).child(count))
-            // まとめているときの段の札（件数の横。その場で向きを替える・外す・足す）
-            .children(gbar)
             // 検索とボタンは 1 まとまり（狭いときは、まとめて次の段へ）
             .child(
                 div()
@@ -1506,6 +1504,8 @@ impl LotTable {
                             .on_click(cx.listener(|this, _, w, cx| this.export("xlsx", w, cx))),
                     ),
             )
+            // まとめているときの段の札は、帯の下に 1 行で（品質異常と同じく表のすぐ上。検索とボタンの置き場を動かさない）
+            .children(gbar.map(|g| div().w_full().flex().items_center().child(g)))
     }
 
     /// 読み込みの進み（画像の読み込みと同じ帯の形: いまの段階・数・棒・残り時間）。
