@@ -570,6 +570,7 @@ impl Images {
             "reused": items.iter().filter(|x| x.opens >= 2).count(),
             "maxMb": p.max_bytes >> 20,
             "maxDays": p.max_days,
+            "maxLots": p.max_lots,
             "last": self.swept.lock().unwrap().as_ref().map(housekeep::Report::json),
         })
     }
