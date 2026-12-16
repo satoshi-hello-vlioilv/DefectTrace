@@ -104,7 +104,11 @@ fn run_all(fx: &Value, mut each: impl FnMut(&Value, &Value, Result<Value, String
 fn answers_match_lotscope() {
     let fx: Value = serde_json::from_slice(&std::fs::read(manifest().join(FIXTURE)).unwrap()).unwrap();
     let (mut n, mut same, mut errs, mut bad) = (0, 0, 0, vec![]);
-    run_all(&fx, |sc, c, r| match c["want"].as_str() {
+    // Windows の pow は最後の桁が glibc と違う歩がある（2 乗は C の pow のまま: LotScope と同じ決め）。その歩は Windows の答え want_nt と比べる
+    let want_of = |c: &Value| c.get("want_nt").filter(|_| cfg!(windows)).unwrap_or(&c["want"]).as_str().map(str::to_string);
+    let nt = fx["cases"].as_array().unwrap().iter().filter(|c| c.get("want_nt").is_some()).count();
+    assert!(nt > 0, "Windows の上書き（want_nt）が無い。extract を流し直す");
+    run_all(&fx, |sc, c, r| match want_of(c) {
         Some(want) => {
             n += 1;
             match r {
@@ -402,6 +406,8 @@ fn extract() {
     let parts = t["parts"].as_object().cloned().unwrap_or_default();
     let (oracle, answers) = (unpack(&t["oracle"], &parts), unpack(&t["answers"], &parts));
     let scene = &t["scene"];
+    // Windows の上書き（LotScope の tests/baked/nt/calc.json）: Windows の pow が最後の桁で違う歩の、Windows の答え
+    let nt: Value = serde_json::from_slice(&std::fs::read(root.join("desktop/tests/baked/nt/calc.json")).unwrap()).unwrap();
     let version = std::fs::read_to_string(root.join("desktop/Cargo.toml"))
         .unwrap()
         .lines()
@@ -455,7 +461,12 @@ fn extract() {
             }
             let h = print(&body);
             bodies.insert(h.clone(), body);
-            cases.push(json!({"s": si, "name": c["name"], "body": h, "want": if ok { json!(print(&a["json"])) } else { Value::Null }}));
+            let mut case = json!({"s": si, "name": c["name"], "body": h, "want": if ok { json!(print(&a["json"])) } else { Value::Null }});
+            if let Some(w) = nt["answers"].get(&key) {
+                assert_eq!(w["status"], a["status"], "{key}: Windows の上書きの状態が違う");
+                case["want_nt"] = json!(print(&w["json"]));
+            }
+            cases.push(case);
         }
     }
     let fx = json!({
