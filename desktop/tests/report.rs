@@ -1,6 +1,6 @@
 //! 印刷・PDF（dt_core::report）の試験。試験のロット（xtask の fixture。画像 16 枚・表裏の画像）で、
 //! 紙面（ページ数・置き場が紙からはみ出さない・重ならない・字が枠に入る・画面と同じ項目）と、PDF（壊れていない・字が部分だけ埋まっている・
-//! ToUnicode・画像の数）を確かめる。poppler（pdftotext・pdftoppm・pdffonts）があれば、PDF を字と絵にして確かめる（無い箱では飛ばす）。
+//! ToUnicode・画像の数）を確かめる。poppler（pdftotext・pdftoppm・pdffonts）があれば、PDF を字と絵にして確かめる（道具ごとに、無い箱では飛ばす）。
 //! 環境変数 DT_REPORT_SAMPLE に場所を書くと、見本の PDF と絵（PNG）をそこへ置く（目で見て確かめる用）。
 
 use dt_core::app::App;
@@ -298,34 +298,46 @@ fn the_pdf_embeds_a_subset_font_and_the_images() {
     many.push(json!("0001/none.bmp"));
     let b12 = json!({"lot": lot, "images": many, "landscape": true, "per_page": 12, "info": false});
     std::fs::write(out.join("report-12up.pdf"), post(&app, "/api/report/pdf", &b12).body).unwrap();
-    if !has("pdftotext") {
-        eprintln!("poppler が無い箱なので、PDF を字と絵にする確かめは飛ばす");
-        let _ = std::fs::remove_dir_all(&root);
-        return;
+    // poppler の道具は箱によって揃わない（Windows の箱には Git に付く pdftotext だけがある）。道具ごとに、無ければその確かめだけ飛ばす
+    let missing: Vec<&str> = ["pdftotext", "pdffonts", "pdftoppm"].into_iter().filter(|c| !has(c)).collect();
+    if !missing.is_empty() {
+        eprintln!("{} が無い箱なので、その道具の確かめは飛ばす", missing.join("・"));
     }
-    // 字を写せる（ToUnicode）・ページ数
-    let t = Command::new("pdftotext").args(["-layout", "-enc", "UTF-8"]).arg(&file).arg("-").output().unwrap();
-    assert!(t.status.success());
-    let t = String::from_utf8_lossy(&t.stdout);
-    // ロットは、フォルダの名前でなくロットNo（紙の右上と下の帯）
-    let info: Value = serde_json::from_slice(&app.handle("GET", "/api/info", &format!("lot={}", enc(&lot)), &[]).unwrap().body).unwrap();
-    let lotno = report::lot_no(&info).expect("ロットNo");
-    for s in ["欠陥画像の記録", "ロールの端の線状の欠陥を確かめる", "ロットNo", "検査長(m)", "欠陥No:", "1 / 3", "3 / 3", lotno.as_str()]
-    {
-        assert!(t.contains(s), "PDF の字に {s:?} が無い:\n{t}");
+    // 字を写せる（ToUnicode）・ページ数（Windows の pdftotext は既定が Latin-1 なので UTF-8 と言う）
+    if has("pdftotext") {
+        let t = Command::new("pdftotext").args(["-layout", "-enc", "UTF-8"]).arg(&file).arg("-").output().unwrap();
+        assert!(t.status.success());
+        let t = String::from_utf8_lossy(&t.stdout);
+        // ロットは、フォルダの名前でなくロットNo（紙の右上と下の帯）
+        let info: Value =
+            serde_json::from_slice(&app.handle("GET", "/api/info", &format!("lot={}", enc(&lot)), &[]).unwrap().body).unwrap();
+        let lotno = report::lot_no(&info).expect("ロットNo");
+        for s in
+            ["欠陥画像の記録", "ロールの端の線状の欠陥を確かめる", "ロットNo", "検査長(m)", "欠陥No:", "1 / 3", "3 / 3", lotno.as_str()]
+        {
+            assert!(t.contains(s), "PDF の字に {s:?} が無い:\n{t}");
+        }
     }
-    let f = Command::new("pdffonts").arg(&file).output().unwrap();
-    let f = String::from_utf8_lossy(&f.stdout);
-    let row = f.lines().find(|l| l.contains('+')).unwrap_or_else(|| panic!("{f}"));
-    let cols: Vec<&str> = row.split_whitespace().collect();
-    assert_eq!(cols[cols.len() - 5..cols.len() - 2], ["yes", "yes", "yes"], "埋めた・部分・ToUnicode: {f}");
+    if has("pdffonts") {
+        let f = Command::new("pdffonts").arg(&file).output().unwrap();
+        let f = String::from_utf8_lossy(&f.stdout);
+        let row = f.lines().find(|l| l.contains('+')).unwrap_or_else(|| panic!("{f}"));
+        let cols: Vec<&str> = row.split_whitespace().collect();
+        assert_eq!(cols[cols.len() - 5..cols.len() - 2], ["yes", "yes", "yes"], "埋めた・部分・ToUnicode: {f}");
+    }
     // 絵にできる（壊れていない）
-    for name in ["report-a4", "report-a3", "report-1up", "report-12up"] {
-        let st =
-            Command::new("pdftoppm").args(["-png", "-r", "110"]).arg(out.join(format!("{name}.pdf"))).arg(out.join(name)).status().unwrap();
-        assert!(st.success(), "{name} を絵にできない");
+    if has("pdftoppm") {
+        for name in ["report-a4", "report-a3", "report-1up", "report-12up"] {
+            let st = Command::new("pdftoppm")
+                .args(["-png", "-r", "110"])
+                .arg(out.join(format!("{name}.pdf")))
+                .arg(out.join(name))
+                .status()
+                .unwrap();
+            assert!(st.success(), "{name} を絵にできない");
+        }
+        let pngs = std::fs::read_dir(&out).unwrap().filter(|e| e.as_ref().unwrap().path().extension().is_some_and(|x| x == "png")).count();
+        assert!(pngs >= 7, "絵が {pngs} 枚");
     }
-    let pngs = std::fs::read_dir(&out).unwrap().filter(|e| e.as_ref().unwrap().path().extension().is_some_and(|x| x == "png")).count();
-    assert!(pngs >= 7, "絵が {pngs} 枚");
     let _ = std::fs::remove_dir_all(&root);
 }
