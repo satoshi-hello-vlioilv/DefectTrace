@@ -479,7 +479,8 @@ impl LotTable {
                             d.border_1().border_color(rgb(pal::LINE)).hover(|s| s.border_color(rgb(pal::ACC)))
                         }
                     })
-                    .child(pic)
+                    // 絵の高さは型ごとに違うので、絵の場所をいちばん高い型の高さに取って名前の段を揃える
+                    .child(div().h(px(Look { gap: 4, ..l }.row_h(1) * 1.5 + 2.)).child(pic))
                     .child(
                         div()
                             .flex()
