@@ -602,7 +602,7 @@ impl SettingsWindow {
                 )
             })
             .when(!problems.is_empty(), |d| d.child(err_text(format!("読めない物: {}", problems.join(" / ")))))
-            .when(!can, |d| d.child(note("版を置く・配るのは、config.json の release_users に名前がある人だけです。")))
+            .when(!can, |d| d.child(note("版を置く・配るのは開発者だけです（開発者は設定の窓の「権限」の頁で決めます）。")))
             .when(v["cached"] == true, |d| {
                 d.child(note(format!("{} にたどった結果を出しています（確かめ直しています）", when(&s(&v["checkedAt"])))))
             })

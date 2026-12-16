@@ -214,6 +214,19 @@ impl PairsView {
         self.data.as_ref().filter(|d| d.ok).map(|d| d.pairs.len())
     }
 
+    /// 画像ありのみか（転写・ピッチ計算の下部の転写候補も、この 1 つに従う）。
+    pub fn img_only(&self) -> bool {
+        self.img_only
+    }
+
+    /// 画像ありのみを切り替える（この PC に覚える。転写・ピッチ計算の帯からも）。
+    pub fn set_img_only(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.img_only = on;
+        set_pref(cx, "pImgOnly", if on { "1" } else { "0" });
+        self.pshow = PAGE;
+        self.rebuild(cx);
+    }
+
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.bind_keys([
             KeyBinding::new("left", PairPrev, Some("DtPairs")),
@@ -575,14 +588,12 @@ impl PairsView {
                     })
                 }),
             ))
-            .child(fld().child(check_label("pImgOnly", self.img_only, "画像ありのみ").on_click(move |_, _, cx| {
-                m2.update(cx, |me, cx| {
-                    me.img_only = !me.img_only;
-                    set_pref(cx, "pImgOnly", if me.img_only { "1" } else { "0" });
-                    me.pshow = PAGE;
-                    me.rebuild(cx);
-                })
-            })))
+            .child(
+                fld().child(
+                    check_label("pImgOnly", self.img_only, "画像ありのみ")
+                        .on_click(move |_, _, cx| m2.update(cx, |me, cx| me.set_img_only(!me.img_only, cx))),
+                ),
+            )
             .child(fld().child("並び").child({
                 let (e1, e2, e3) = (me.clone(), me.clone(), me.clone());
                 super::map::parts::pick_field(

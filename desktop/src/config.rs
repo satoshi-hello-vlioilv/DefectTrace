@@ -140,6 +140,11 @@ impl Config {
     /// だれが・どの PC で使っているか。ログイン名は USERNAME → USER → LOGNAME の順、PC の名前は 設定の pc_name →
     /// COMPUTERNAME → HOSTNAME → /etc/hostname の順に、使える最初の物（localhost・unknown などは飛ばす。80 字まで）。
     pub fn who(&self) -> Who {
+        self.who_with(&[])
+    }
+
+    /// `who` に、共有の開発者の名簿 shared（src/roles.rs）を合わせて決める（どちらかに名前があれば開発者。両方空ならだれでも）。
+    pub fn who_with(&self, shared: &[String]) -> Who {
         let env = |k: &str| std::env::var(k).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
         let login = ["USERNAME", "USER", "LOGNAME"].iter().find_map(|k| env(k)).unwrap_or_default();
         let usable = |s: &str| {
@@ -155,7 +160,9 @@ impl Config {
         .into_iter()
         .find_map(|(v, src)| v.filter(|v| usable(v)).map(|v| (v.chars().take(80).collect::<String>(), src)))
         .unwrap_or_default();
-        let users = self.strs("release_users");
+        let mut all = self.strs("release_users");
+        all.extend(shared.iter().cloned());
+        let users = crate::roles::clean(&all);
         let developer = users.is_empty() || users.iter().any(|u| u.eq_ignore_ascii_case(&login));
         Who { login, pc, pc_source, developer, users }
     }
