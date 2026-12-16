@@ -5,7 +5,7 @@ use super::{data, CalcMode, CalcView};
 use crate::theme::{fs, mono_font, pal, u};
 use crate::widgets::{btn_link, flag, select_box, select_field, select_opt, tip, Tone};
 use gpui::prelude::*;
-use gpui::{div, rgb, AnyElement, Context, Div, Entity, FontWeight, Window};
+use gpui::{div, rgb, AnyElement, App, Context, Div, Entity, FontWeight, Window};
 use gpui_component::input::InputState;
 use serde_json::Value;
 
@@ -271,8 +271,8 @@ impl CalcView {
     }
 
     /// 結果の中身（引いている間は、前のロットの値と分かる札を上に置き、値を薄くする）。
-    pub(super) fn result_body(&mut self, _cx: &mut Context<Self>) -> Div {
-        let body = self.result_inner();
+    pub(super) fn result_body(&mut self, cx: &mut Context<Self>) -> Div {
+        let body = self.result_inner(cx);
         match self.stale_lot() {
             Some(no) => div()
                 .flex()
@@ -283,7 +283,7 @@ impl CalcView {
         }
     }
 
-    fn result_inner(&mut self) -> Div {
+    fn result_inner(&mut self, cx: &App) -> Div {
         let tile = |label: &'static str, value: String, unit: &'static str, big: bool| {
             div()
                 .flex()
@@ -339,13 +339,9 @@ impl CalcView {
                 "工程",
                 false,
             )));
-            if !ready {
-                body = body.child(
-                    div()
-                        .text_size(u(fs::SM))
-                        .text_color(rgb(pal::WARN_INK))
-                        .child("汚れ位置 A・B を入れると、実転写距離と比べて一致する工程を出します"),
-                );
+            if let Some(hint) = self.soil_hint(ready, "汚れ位置 A・B を入れると、実転写距離と比べて一致する工程を出します", cx)
+            {
+                body = body.child(div().text_size(u(fs::SM)).text_color(rgb(pal::WARN_INK)).child(hint));
             } else if let Some(o) = likely_origin(r) {
                 body = body.child(
                     div()

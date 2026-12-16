@@ -595,6 +595,13 @@ impl CalcView {
         data::parse_input(data::Kind::Num, &e.read(cx).value()).ok().and_then(|v| v.as_f64())
     }
 
+    /// 答えに汚れ位置がまだ効いていないときの案内（効いていれば None）。引いている間は前のロットの答え（計算を止めている）なので、
+    /// 欄に A・B が揃っていれば「入れると…」ではなく「引き終えると計算します」と言う（欄と言葉を食い違わせない）。
+    pub(crate) fn soil_hint(&self, ready: bool, unset: &'static str, cx: &App) -> Option<&'static str> {
+        let both = self.input_num(&self.soil_a, cx).is_some() && self.input_num(&self.soil_b, cx).is_some();
+        soil_hint_text(ready, both, self.busy(), unset)
+    }
+
     /// いまの入力で計算する（応答は頼んだ順の最新だけを使う）。
     pub fn recalc(&mut self, cx: &mut Context<Self>) {
         // 引いている間は計算しない（表と結果は前のロットの値のまま「前のロット」と示す。引き終えると新しいロットで計算する）
@@ -1115,4 +1122,27 @@ pub fn scenes() -> Vec<Scene> {
             settle_ms: 1500,
         },
     ]
+}
+
+/// 汚れ位置の案内の言葉（ready: 答えに汚れ位置が効いている・both: 欄に A と B が揃っている・busy: 引いている間）。
+fn soil_hint_text(ready: bool, both: bool, busy: bool, unset: &'static str) -> Option<&'static str> {
+    match (ready, both && busy) {
+        (true, _) => None,
+        (false, true) => Some("引き終えると、入れた汚れ位置 A・B で計算します"),
+        (false, false) => Some(unset),
+    }
+}
+
+#[cfg(test)]
+mod soil_hint_tests {
+    use super::soil_hint_text;
+
+    #[test]
+    fn the_hint_follows_the_inputs_while_fetching() {
+        let unset = "汚れ位置 A・B を入れると…";
+        assert_eq!(soil_hint_text(true, true, true, unset), None, "答えに効いていれば出さない");
+        assert_eq!(soil_hint_text(false, true, true, unset), Some("引き終えると、入れた汚れ位置 A・B で計算します"));
+        assert_eq!(soil_hint_text(false, false, true, unset), Some(unset), "欄が空なら入れるよう案内する");
+        assert_eq!(soil_hint_text(false, true, false, unset), Some(unset));
+    }
 }

@@ -72,13 +72,9 @@ impl CalcView {
             "起点ごとの転写距離",
             "汚れが出た工程（起点）から発見設備まで、工程を左から右へ。値は各工程での汚れの間隔（m）。右端が予測の転写距離",
         );
-        if !ready {
-            sec = sec.child(
-                div()
-                    .text_size(u(fs::SM))
-                    .text_color(rgb(pal::WARN_INK))
-                    .child("汚れ位置 A・B を入れると、予測と実転写距離の一致率を比べます"),
-            );
+        if let Some(hint) = self.soil_hint(ready, "汚れ位置 A・B を入れると、予測と実転写距離の一致率を比べます", _cx)
+        {
+            sec = sec.child(div().text_size(u(fs::SM)).text_color(rgb(pal::WARN_INK)).child(hint));
         }
         for (oi, o) in list.into_iter().enumerate() {
             let no = data::text(o.get("no"));

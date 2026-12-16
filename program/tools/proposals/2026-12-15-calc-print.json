@@ -286,5 +286,27 @@
     }
    }
   }
- ]
+ ],
+ "built": {
+  "name": "作った後（案 G の作り込み〈e8c57dd〉。G に 6 つを足した物）",
+  "images": "/tmp/claude-0/s/563643501172/scratchpad/score-built/after/（作った後 e8c57dd・21 場面 × 1728・1536・1280＝63 枚）。比べた物: /tmp/claude-0/s/563643501172/scratchpad/score-built/g/（G 7224438・57 枚）・/tmp/claude-0/s/563643501172/scratchpad/score-built/before/（作る前 38b82e9・42 枚）。並べた画像は /tmp/claude-0/s/563643501172/scratchpad/score-built/mont、切り抜きは /tmp/claude-0/s/563643501172/scratchpad/score-built/crop",
+  "self_check": "作った者が直す前（built/before）と直した後（built/after）を 1728・1536・1280 で撮り、自分で開いて確かめた。calc-transfer-1280 で ✓ の札が段の名前に触れていた → 内側へ寄せた。calc-from-pair-1280 で出どころの字が『500.00 → 5…』で切れた → 字下げを外し全部見えるのを確認、④ の最有力の行も窓の中。calc-empty・calc-login の 3 大きさで琥珀のボタンが消え番号の字だけになったのを確認。calc-from-pair-busy・calc-searching の 1280 で表の値が読める濃さ（本文のコントラスト 5.9）と琥珀の札を確認。pairs-calc-used の 3 大きさで札が 2 行で欄に収まるのを確認。grid-unselect・pairs-calc-used・print-ctrl-p の 1280 で下の案内の行が切れず、print-ctrl-p で小窓が開くのを確認。",
+  "result": {
+   "score": {
+    "order": 9,
+    "chunk": 9,
+    "hierarchy": 9,
+    "visual": 9,
+    "steps": 9,
+    "effortless": 9,
+    "intuitive": 9,
+    "form": 9,
+    "place": 8,
+    "layout": 9,
+    "tone": 8
+   },
+   "minus": [],
+   "seen": "採点の係（案を作っていない・作り込んでいない）が、3 つの作業ツリー（/home/user/dt-built/before〈38b82e9〉・g〈7224438〉・after〈e8c57dd〉）を、ビルドの場所を物ごとに分けて（/home/user/dt-built-target-<名>。撮り終えて消した）xvfb-run -a cargo run -p defecttrace-ui --example shoot -- <出力> --scenes …（calc-empty・calc-transfer・calc-pitch・calc-searching・calc-login・calc-from-pair・calc-from-pair-busy・calc-steps-open・calc-same・report-a4-4・report-noprint・report-pages・grid-select・grid-unselect・view-pairs・pairs-list・pair-viewer・view-pitch・lot・print-ctrl-p・pairs-calc-used。無い場面は飛んだ）--sizes 1728x1152,1536x864,1280x720 で自分で撮った。作った後の物であることは、段の番号と緑の ✓ の札が両方ある（after/calc-transfer）・転写候補の『✓ 計算に使った組／起点 No.7 CAL ▸』（after/pairs-calc-used）・下の案内の『Ctrl+P 印刷・PDF / Ctrl+K 計算』で確かめた。1280 は calc-transfer・calc-from-pair・calc-empty・calc-from-pair-busy・calc-searching・calc-same・calc-steps-open・calc-login・pairs-calc-used・print-ctrl-p・grid-select・grid-unselect・pairs-list を等倍で、1536・1728 と残りの 1280 は 4 枚ずつ並べた画像で、G と作った後は同じ場面を左右に並べて見た。✓ の札・組の札は切り抜いて拡大した。足した 6 つ: (1) 琥珀の『⟳ 開いているロット L2610-0042 で計算する』は、別のロットのとき（calc-transfer・calc-from-pair・calc-steps-open）だけ ① の中に出て、まだ引いていない calc-empty・calc-login（3 大きさ）では消え、① は『▣ 開いているロット L2610-0042』の字と検索だけになった。同じロットの calc-same は『開いているロット L2610-0042 と同じ ✓』。G の『琥珀は別のロットの色なのに別のロットが無いときにも出て、検索と同じボタンが 2 つ並ぶ』が直り、琥珀＝別のロットに揃った（形と色 8→9）。(2) 済んだ段は番号を残し、円の右上に小さな緑の ✓ の札（after/calc-transfer-1280・1728 の切り抜き）。全部済んでも ①〜④ の順が読め、✓ は段の名前に触れていない。(3) 引いている間（calc-from-pair-busy・calc-searching の 3 大きさ）は、表の字が普段に近い濃さで読め（G は薄く灰色で読みにくかった）、琥珀の帯『⟳ 前のロット L7150C0 の値 引き終えると…』と ④ の琥珀の札で状態は見える。(4) 転写候補で計算に使った組の『この組で転写計算 ▸』が、青い札『✓ 計算に使った組』と『起点 No.7 CAL ▸』の 2 行に替わる（after/pairs-calc-used-1280・1536・1728。どれも欄の中に収まる）。どの組で計算したかを覚えておかなくてよい（考えさせない 8→9・視覚化 8→9）。(5) Ctrl+P で選んだ 3 枚の印刷・PDF の小窓が開き（after/print-ctrl-p の 3 大きさ。①画像 ②紙 ③出す の段は G と同じ）、下の案内の行の先頭に『Ctrl+P 印刷・PDF / Ctrl+K 計算』（画像を見る）・『Ctrl+K 画像を見るへ』（計算）。慣れた型のキーで、案内の行は 1280 でも切れない（直感的 8→9）。入れるため『表示する項目は右上の「データ項目」から』の字が案内の行から消えたが、データ項目のボタンは上の帯にあり、機能は消えていない。(6) 組から移ると汚れ位置 B の下に『← 転写候補の組 500.00 → 502.50 m』（after/calc-from-pair の 3 大きさ。1280 でも切れず、④ の『最有力 No.7 CAL 一致率 92.43 %』まで窓の中）。A/B がどこから来たかが見える。G より下がった所は見つからなかった: 段・小窓・選びの帯・絞りの帯の『⎙ 印刷』は G と同じ置き場と言葉。calc-from-pair-1280 では出どころの 1 行の分だけ左の欄に送りの棒が出るが、④ は欄の中に全部見え、二重のスクロールではないので減点しない。気になった所（減点しない）: 引いている間の ④ の下と起点の欄の『汚れ位置 A・B を入れると…』の琥珀の字は、A/B が入っていても出る（G と同じ）。見出しの枠は計算の画面では計算しているロット、ほかの窓では開いているロットの道筋に替わる（G と同じ。置き場 8 のまま）。✓ の札は小さい印だが形（✓）と色の両方で示し、色だけの区別ではない。作る前（38b82e9）と比べると、計算の左は ロット検索→知らせ→解析条件→結果 の並びで 1280 では結果が欄の下に半分だけ（before/calc-transfer-1280）、計算しているロットは見出しに出ず、転写候補から計算へ渡す口も無かった（7 手）。印刷は道具帯の『印刷・PDF 選んだ 3 枚』だけ。流れの手の数（画像を選ぶ手は除く）: (1) 選んだ画像を PDF にする＝3 手（選びの帯の ⎙ 印刷・PDF、または Ctrl+P → PDF に保存… → 保存。作る前・G も 3 手）。(2) 表示中の全部を PDF にする＝3 手（絞りの帯の ⎙ 印刷、または選んでいなければ Ctrl+P → PDF に保存… → 保存。作る前は 1 枚選ぶ手が要り 4 手、G は 3 手）。(3) 転写候補の組から開いているロットの転写を計算して答えを見る＝2 手（転写候補 → この組で転写計算 ▸。開いているロットを引くのも A/B を入れるのも自動。答えは ④ 結果。作る前は 7 手、G は 2 手）。加点 88.1（G 84.3・作る前 71.6 から）。減点なし。"
+  }
+ }
 }
