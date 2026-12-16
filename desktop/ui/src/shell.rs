@@ -124,7 +124,19 @@ impl MainView {
                     .tooltip(tip(format!("開いているロットは {open}。計算しているロットとは別です")))
             }))
         });
-        let crumb = m.read(cx).lot.clone().filter(|_| calc_crumb.is_none()).map(|l| {
+        // 品質異常は開いているロットと関わらない（見ている表を出す）
+        let q_crumb = (m.read(cx).mode == Mode::Quality).then(|| {
+            let t = self.views.quality.read(cx).quality_table().unwrap_or_default();
+            div()
+                .flex()
+                .gap(u(8.))
+                .text_color(rgb(pal::HEAD_TXT))
+                .whitespace_nowrap()
+                .child("品質異常")
+                .child("›")
+                .child(div().text_color(rgb(pal::PANE)).font_weight(FontWeight::BOLD).child(t))
+        });
+        let crumb = m.read(cx).lot.clone().filter(|_| calc_crumb.is_none() && q_crumb.is_none()).map(|l| {
             div()
                 .flex()
                 .gap(u(8.))
@@ -153,6 +165,7 @@ impl MainView {
                 div().font_weight(FontWeight::BOLD).text_size(u(fs::LG)).id("logo").tooltip(tip("検査計画像ビュワー")).child("DefectTrace"),
             )
             .children(crumb)
+            .children(q_crumb)
             .children(calc_crumb)
             .child(div().flex_1())
             .child(v.version_box.clone())

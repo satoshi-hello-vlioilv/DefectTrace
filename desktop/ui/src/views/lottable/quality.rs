@@ -983,7 +983,13 @@ impl LotTable {
             div().text_size(u(fs::SM)).text_color(rgb(pal::SUB)).child("値は要りません").into_any_element()
         };
         let ok = !d.column.is_empty() && (!needs_value(&d.op) || !d.value.trim().is_empty());
-        let preview = if d.column.is_empty() { "列を選んでください".to_string() } else { d.text(t.label(&d.column)) };
+        let preview = if d.column.is_empty() {
+            "列を選んでください".to_string()
+        } else if needs_value(&d.op) && d.value.trim().is_empty() {
+            "値を入れてください".to_string()
+        } else {
+            d.text(t.label(&d.column))
+        };
         let apply = |b: Stateful<Div>| if ok { b } else { b.opacity(0.45).cursor_default() };
         let right = div()
             .flex()
@@ -1116,6 +1122,7 @@ impl LotTable {
             }));
         }
         let n_pick = p.picked.len();
+        let had = self.qs_ref().conds.iter().any(|x| x.column == p.column && x.op == "in");
         div()
             .flex()
             .flex_col()
@@ -1146,10 +1153,14 @@ impl LotTable {
                         cx.notify();
                     })))
                     .child(div().flex_1())
-                    .child(
-                        btn_primary("qValApply", if n_pick > 0 { format!("{n_pick} 個で絞る") } else { "絞りを外す".into() })
-                            .on_click(cx.listener(|this, _, _, cx| this.q_apply_values(cx))),
-                    ),
+                    .child(if n_pick > 0 {
+                        btn_primary("qValApply", format!("{n_pick} 個で絞る"))
+                            .on_click(cx.listener(|this, _, _, cx| this.q_apply_values(cx)))
+                    } else if had {
+                        btn("qValApply", "この列の絞りを外す").on_click(cx.listener(|this, _, _, cx| this.q_apply_values(cx)))
+                    } else {
+                        crate::widgets::btn_off("qValApply", "値を選んでください")
+                    }),
             )
             .into_any_element()
     }

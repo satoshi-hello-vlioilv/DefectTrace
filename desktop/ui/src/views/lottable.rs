@@ -269,6 +269,11 @@ impl LotTable {
         Self::build(window, cx, Some(Box::new(qs)))
     }
 
+    /// 品質異常で見ている表（品質異常でなければ None）。
+    pub fn quality_table(&self) -> Option<String> {
+        self.qs.as_ref().map(|q| q.table.clone())
+    }
+
     /// 品質異常の窓か。
     pub fn is_quality(&self) -> bool {
         self.qs.is_some()
