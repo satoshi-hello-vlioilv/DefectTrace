@@ -256,8 +256,9 @@ impl LotTable {
         let pad = self.look.pad;
         let ind = (lv.len() as f32) * IND + 4.;
         let most = |w: f32| w.min(columns::W_MAX);
-        if t.l.width(&cols[0]).is_none() {
-            let mut need = widths[0] + ind;
+        // 先頭の列は、手で幅を決めていても見出し行の札（▾・段の名前・値・件数）が切れない幅まで広げる（まとめている間だけ）
+        {
+            let mut need = if t.l.width(&cols[0]).is_none() { widths[0] + ind } else { widths[0] };
             if self.arr.heads {
                 for e in ents.iter().take(400) {
                     let Kind::Head { depth: d, start, end } = e.kind else { continue };
@@ -265,12 +266,33 @@ impl LotTable {
                     let lc = &lv[d];
                     let chip = self.measure(t.label(lc), true, window) * 0.9 + 12. + 6.;
                     let v = t.cell(lc, r).text;
-                    let val = self.measure(if v.trim().is_empty() { "（空欄）" } else { v.as_str() }, true, window);
+                    // 値は 13px の極太で描く（測るのは 12.5px の太字）。字の大きさと太さの差を見込む
+                    let val =
+                        self.measure(if v.trim().is_empty() { "（空欄）" } else { v.as_str() }, true, window) * (13. / 12.5) * 1.08 + 4.;
                     let pill = self.measure(&format!("{}件", end - start), true, window) * 0.9 + 14. + 8.;
                     need = need.max(pad * 2. + d as f32 * IND + 4. + 18. + chip + val + pill);
                 }
             }
-            widths[0] = most(need.ceil());
+            widths[0] = most(need.ceil()).max(widths[0]);
+        }
+        // ほかの列の見出し行には「n通り」が出る。内容に合わせる列は、いちばん大きいまとまりの「n通り」が入る幅にする
+        if self.arr.heads {
+            let big = ents
+                .iter()
+                .filter_map(|e| match e.kind {
+                    Kind::Head { start, end, .. } => Some(end - start),
+                    _ => None,
+                })
+                .max()
+                .unwrap_or(0);
+            if big > 1 {
+                let w = (self.measure(&format!("{big}通り"), false, window) + pad * 2. + 2.).ceil();
+                for (j, c) in cols.iter().enumerate().skip(1) {
+                    if t.l.width(c).is_none() {
+                        widths[j] = most(widths[j].max(w));
+                    }
+                }
+            }
         }
         if self.arr.suppress && !self.arr.heads {
             for (j, c) in cols.iter().enumerate() {

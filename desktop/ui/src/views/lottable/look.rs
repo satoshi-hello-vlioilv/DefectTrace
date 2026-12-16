@@ -295,10 +295,14 @@ impl LotTable {
             .child(row("行間", None, gap_row.into_any_element()))
             .children(visible.map(|v| div().pl(u(106.)).pb(u(4.)).text_size(u(fs::SM)).text_color(rgb(pal::SUB)).child(v)))
             .child(bottom);
+        // 窓が低くても下の縁まで見せる（はみ出す分は小窓の中を縦に送る）
+        let room = (window.viewport_size().height - at.y - px(12.)).max(px(200.));
         let card = div()
             .id("lookPop")
             .occlude()
             .w(u(POP_W))
+            .max_h(room)
+            .overflow_y_scroll()
             .p(u(14.))
             .bg(rgb(pal::PANE))
             .border_1()
