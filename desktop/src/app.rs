@@ -71,6 +71,8 @@ pub struct App {
     calc: crate::calc::MasterCache,
     /// ロット検索（LotDsp。src/lotdsp）
     pub lotdsp: Arc<crate::lotdsp::LotDsp>,
+    /// 品質異常（品質データの写しと SQL。src/quality）
+    pub quality: crate::quality::Quality,
 }
 
 /// ロット・画像の組（覚えの鍵）
@@ -207,6 +209,7 @@ impl App {
             o.remove("equipments");
         }
         let lotdsp = crate::lotdsp::LotDsp::new(&cfg.home, crate::masters::lotscope_homes());
+        let quality = crate::quality::Quality::new(&cfg.home);
         let lotstore = crate::lotstore::LotStore::open(&cfg.home, &format!("{}|{how}", env!("CARGO_PKG_VERSION")));
         Arc::new(App {
             cfg,
@@ -223,6 +226,7 @@ impl App {
             feats: Default::default(),
             calc: Default::default(),
             lotdsp,
+            quality,
         })
     }
 
@@ -553,6 +557,10 @@ impl App {
     pub fn handle(&self, method: &str, path: &str, query: &str, body: &[u8]) -> Option<Reply> {
         if path.starts_with("/api/lotdsp/") {
             return self.lotdsp.handle(method, path, query, body, &self.cfg, self.program.as_deref());
+        }
+        if path == "/api/quality" || path.starts_with("/api/quality/") {
+            let b: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
+            return self.quality.handle(method, path, &b, &self.cfg);
         }
         let a = Args(parse_query(query));
         let b: Value = serde_json::from_slice(body).unwrap_or(Value::Null);

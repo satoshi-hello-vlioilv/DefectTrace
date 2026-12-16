@@ -12,7 +12,7 @@ use super::columns::RuleRef;
 use super::formula::{self, Suggestion};
 use super::panel::{chip_code, unsaved_ask};
 use super::rules::{self, Cond, Group, Item, Rule, RuleRow, Side, COLORS, OPS, PAREN_MAX, SELF_KEY};
-use super::{overlay, Act, Ask, LotTable, TARGET};
+use super::{overlay, Act, Ask, LotTable};
 use crate::theme::{fs, pal, u};
 use crate::widgets::{btn, btn_mini, btn_primary, close_x, seg, seg_btn, tip};
 use gpui::prelude::*;
@@ -224,7 +224,7 @@ impl LotTable {
     /// 列 c の作り方を下書きに入れる（build は組み立ての行・書いた式なら None）。元の列で式が空なら式を外す。
     pub(super) fn set_formula(&mut self, c: &str, formula: &str, build: Option<Vec<RuleRow>>, cx: &mut Context<Self>) {
         let calc = self.table().is_computed(c);
-        self.st.stage(TARGET, &["formulas", "builds"], |l| {
+        self.st.stage(&self.tgt, &["formulas", "builds"], |l| {
             if !formula.trim().is_empty() || calc {
                 l.formulas.insert(c.into(), formula.into());
             } else {
@@ -249,7 +249,7 @@ impl LotTable {
             let (name, col, rule) = (w.rule_name.clone(), w.column.clone(), Rule { rows: w.draft.clone(), mode: w.mode.clone() });
             let n = rule.rows.len();
             self.put_rule(&name, rule, cx);
-            self.st.stage(TARGET, &["rules"], |l| {
+            self.st.stage(&self.tgt, &["rules"], |l| {
                 l.rules.insert(col, name.clone());
             });
             crate::model::model(cx).update(cx, |m, cx| m.set_status(format!("表示ルール「{name}」を保存しました（{n}行）"), false, cx));
@@ -299,7 +299,7 @@ impl LotTable {
     pub(super) fn rule_delete_now(&mut self, name: &str, cx: &mut Context<Self>) {
         self.st.rules.remove(name);
         self.save_rules(cx);
-        self.st.stage(TARGET, &["rules"], |l| l.rules.retain(|_, v| v != name));
+        self.st.stage(&self.tgt, &["rules"], |l| l.rules.retain(|_, v| v != name));
         self.close_fx(cx);
         self.rerender(cx);
     }

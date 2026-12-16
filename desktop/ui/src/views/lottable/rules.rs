@@ -15,8 +15,8 @@ use super::formula::{self, cmp, truthy, V};
 use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::BTreeMap;
 
-/// 式で「この列」の値を指す名前。
-pub const SELF_KEY: &str = "この列";
+/// 式で「この列」の値を指す名前（中身の式と同じ字）。
+pub use super::formula::SELF_KEY;
 /// かっこの入れ子は 3 段まで（読み取れる深さ）。
 pub const PAREN_MAX: usize = 3;
 

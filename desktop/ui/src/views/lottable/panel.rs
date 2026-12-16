@@ -7,7 +7,7 @@
 
 use super::columns::{self, Format, Layout, Preset, Table, DATE_PRESETS, WIDTH_MODE_NOTE, W_MAX, W_MIN};
 use super::rules::Rule;
-use super::{overlay, Act, Ask, DragCol, DragLabel, LotTable, PREF_PRESETS, PREF_RULES, TARGET};
+use super::{overlay, Act, Ask, DragCol, DragLabel, LotTable};
 use crate::prefs::{pref, set_pref};
 use crate::theme::{fs, pal, u};
 use crate::widgets::{btn, btn_mini, btn_primary, checkbox, close_x, seg, seg_btn, tip};
@@ -59,7 +59,7 @@ impl LotTable {
         self.fx = None;
         self.drop_inputs("fx:");
         if !keep {
-            self.st.discard(TARGET);
+            self.st.discard(&self.tgt);
         }
         self.panel = None;
         self.drop_inputs("lc:");
@@ -68,7 +68,7 @@ impl LotTable {
 
     /// × ・Esc・道具の行のボタン: 直していれば聞く（作り方の窓の下書きも一緒に聞く）。
     pub(super) fn try_close_panel(&mut self, cx: &mut Context<Self>) {
-        if self.st.changed_from(TARGET) || self.fx_dirty(cx) {
+        if self.st.changed_from(&self.tgt) || self.fx_dirty(cx) {
             self.ask = Some(unsaved_ask("表示列の窓を閉じる", vec!["表示列の設定".into()], Act::PanelSave, Act::PanelDiscard));
         } else {
             self.close_panel(false, cx);
@@ -99,7 +99,7 @@ impl LotTable {
     }
 
     fn stage(&mut self, keys: &[&'static str], f: impl FnOnce(&mut Layout), cx: &mut Context<Self>) {
-        self.st.stage(TARGET, keys, f);
+        self.st.stage(&self.tgt, keys, f);
         self.rerender(cx);
     }
 
@@ -289,7 +289,7 @@ impl LotTable {
     /// 列 c の表示名を v にする（空・元の名前と同じなら外す）。
     fn set_name(&mut self, c: &str, v: &str, cx: &mut Context<Self>) {
         let name: String = v.trim().chars().take(40).collect();
-        let cur = self.st.get(TARGET).names.get(c).cloned().unwrap_or_default();
+        let cur = self.st.get(&self.tgt).names.get(c).cloned().unwrap_or_default();
         let want = if name == c { String::new() } else { name };
         if cur == want {
             return;
@@ -352,12 +352,21 @@ impl LotTable {
 
     // ---------------------------------------------------------------- 保存した設定・書き出し・読み込み
 
+    /// 保存した設定の表の名前（ロット表は版 4.14 と同じ "lots"。品質異常は "quality"）。
+    fn preset_tag(&self) -> &'static str {
+        if self.qs.is_some() {
+            "quality"
+        } else {
+            "lots"
+        }
+    }
+
     fn presets(&self, cx: &App) -> Vec<Preset> {
-        pref::<Vec<Preset>>(cx, PREF_PRESETS).unwrap_or_default()
+        pref::<Vec<Preset>>(cx, self.keys.presets).unwrap_or_default()
     }
 
     fn load_preset(&mut self, name: &str, cx: &mut Context<Self>) {
-        let Some(p) = self.presets(cx).into_iter().find(|p| p.table == "lots" && p.name == name) else { return };
+        let Some(p) = self.presets(cx).into_iter().find(|p| p.table == self.preset_tag() && p.name == name) else { return };
         let skipped = self.apply_body(&p.body, cx);
         self.note(format!(
             "「{}」を読み込みました{}",
@@ -371,17 +380,17 @@ impl LotTable {
         if name.is_empty() {
             return;
         }
-        let body = serde_json::to_value(&*self.st.get(TARGET)).unwrap_or(Value::Null);
-        let mut list: Vec<Preset> = self.presets(cx).into_iter().filter(|x| !(x.table == "lots" && x.name == name)).collect();
-        list.push(Preset { table: "lots".into(), name: name.clone(), body, saved_at: chrono::Utc::now().to_rfc3339() });
-        set_pref(cx, PREF_PRESETS, list);
+        let body = serde_json::to_value(&*self.st.get(&self.tgt)).unwrap_or(Value::Null);
+        let mut list: Vec<Preset> = self.presets(cx).into_iter().filter(|x| !(x.table == self.preset_tag() && x.name == name)).collect();
+        list.push(Preset { table: self.preset_tag().into(), name: name.clone(), body, saved_at: chrono::Utc::now().to_rfc3339() });
+        set_pref(cx, self.keys.presets, list);
         self.note(format!("「{name}」として登録しました"));
         cx.notify();
     }
 
     pub(super) fn del_preset(&mut self, name: &str, cx: &mut Context<Self>) {
-        let list: Vec<Preset> = self.presets(cx).into_iter().filter(|x| !(x.table == "lots" && x.name == name)).collect();
-        set_pref(cx, PREF_PRESETS, list);
+        let list: Vec<Preset> = self.presets(cx).into_iter().filter(|x| !(x.table == self.preset_tag() && x.name == name)).collect();
+        set_pref(cx, self.keys.presets, list);
         cx.notify();
     }
 
@@ -389,7 +398,7 @@ impl LotTable {
         let items: Vec<(String, Value)> = if all {
             self.st.saved.iter().map(|(t, b)| (t.clone(), b.clone())).collect()
         } else {
-            vec![(TARGET.to_string(), serde_json::to_value(&*self.st.get(TARGET)).unwrap_or(Value::Null))]
+            vec![(self.tgt.clone(), serde_json::to_value(&*self.st.get(&self.tgt)).unwrap_or(Value::Null))]
         };
         let v = columns::export_json(items);
         let name = format!("ロット表_表示列_{}.json", if all { "すべて" } else { "ロット表" });
@@ -413,9 +422,9 @@ impl LotTable {
                 match items {
                     Err(e) => me.note(format!("読み込めませんでした: {e}")),
                     Ok(items) => {
-                        let mine = items.iter().position(|x| x.0 == TARGET).or(if items.len() == 1 { Some(0) } else { None });
+                        let mine = items.iter().position(|x| x.0 == me.tgt).or(if items.len() == 1 { Some(0) } else { None });
                         for (i, (t, b)) in items.iter().enumerate() {
-                            if Some(i) != mine && !t.is_empty() && t != TARGET {
+                            if Some(i) != mine && !t.is_empty() && *t != me.tgt {
                                 me.st.saved.insert(t.clone(), serde_json::to_value(columns::norm(b)).unwrap_or(Value::Null));
                                 me.st.saved_changed = true;
                             }
@@ -620,8 +629,8 @@ impl LotTable {
         // ---- 下: 保存した設定・書き出し・保存
         let p = self.panel.as_ref()?;
         let (more, note) = (p.more, p.note.clone());
-        let presets: Vec<String> = self.presets(cx).into_iter().filter(|x| x.table == "lots").map(|x| x.name).collect();
-        let dirty = self.st.is_dirty(TARGET);
+        let presets: Vec<String> = self.presets(cx).into_iter().filter(|x| x.table == self.preset_tag()).map(|x| x.name).collect();
+        let dirty = self.st.is_dirty(&self.tgt);
         let count = format!(
             "{n_shown} / {} 列{}",
             all.len(),
@@ -679,7 +688,7 @@ impl LotTable {
                     })),
             )
             .child(btn_primary("lcSave", "保存").on_click(cx.listener(|this, _, _, cx| {
-                this.st.save(TARGET);
+                this.st.save(&this.tgt);
                 this.close_panel(true, cx);
                 crate::model::model(cx).update(cx, |m, cx| m.set_status("列の設定を保存しました", false, cx));
             })));
@@ -1635,7 +1644,7 @@ impl LotTable {
 
     /// 窓を閉じる前に、保存していない読み替えルールの窓が無いか（作り方の窓も同じ）。
     pub(super) fn save_rules(&mut self, cx: &mut Context<Self>) {
-        set_pref(cx, PREF_RULES, &self.st.rules);
+        set_pref(cx, self.keys.rules, &self.st.rules);
         self.st.touch();
     }
 

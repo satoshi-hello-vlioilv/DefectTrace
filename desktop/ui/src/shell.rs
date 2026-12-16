@@ -184,6 +184,7 @@ impl MainView {
         let m = model(cx);
         let mode = m.read(cx).mode;
         let n = self.views.lot_table.read(cx).tab_count();
+        let qn = self.views.quality.read(cx).tab_count();
         let tab =
             |id: &'static str, icon: &'static str, label: &'static str, on: bool, badge: Option<usize>, to: Mode, tipx: &'static str| {
                 let m = m.clone();
@@ -237,6 +238,15 @@ impl MainView {
                 "左の木で選んだ設備・年・月・日の下のロットを表にし、ロット単位の値を全件書き出す",
             ))
             .child(tab(
+                "mode-quality",
+                "▤",
+                "品質異常",
+                mode == Mode::Quality,
+                qn,
+                Mode::Quality,
+                "品質データ（共有の品質の台帳を手元へ写した物）を一覧にし、条件で絞って書き出す。ロット番号をダブルクリックで計算へ",
+            ))
+            .child(tab(
                 "mode-calc",
                 "⇔",
                 "転写・ピッチ計算",
@@ -246,7 +256,7 @@ impl MainView {
                 "LotDsp からロットの工程を取り込み、転写距離とロールのピッチを計算する（Ctrl+K。もう一度で画像を見るへ戻る）",
             ))
             .child(div().flex_1())
-            .when(mode != Mode::Calc, |d| {
+            .when(!mode.full(), |d| {
                 d.child(
                     crate::widgets::btn("layBtn", "▥ 画面の配置 ▾")
                         .text_color(rgb(pal::ACC))
@@ -265,7 +275,7 @@ impl MainView {
     /// 欄に出すブロック。ロット表のときは画像の見方のブロック（画像情報・MAP・ロット情報）を出さない（版 4.14 の layout-view.js の render）。
     fn live_ids(&self, col: &str, cx: &App) -> Vec<String> {
         // 転写・ピッチ計算は、窓いっぱいに自分の欄（検索・条件・結果）と表を並べる
-        if model(cx).read(cx).mode == Mode::Calc {
+        if model(cx).read(cx).mode.full() {
             return vec![];
         }
         let table = model(cx).read(cx).mode == Mode::Table;
@@ -453,6 +463,9 @@ impl MainView {
         if mode == Mode::Calc {
             return div().flex().flex_col().flex_1().min_w_0().min_h_0().child(v.calc.clone());
         }
+        if mode == Mode::Quality {
+            return div().flex().flex_col().flex_1().min_w_0().min_h_0().child(v.quality.clone());
+        }
         let body: AnyElement = match view {
             View::Grid => v.grid.clone().into_any_element(),
             View::Map => v.big_map.clone().into_any_element(),
@@ -504,6 +517,8 @@ impl MainView {
             .child(div().flex_1())
             .child(div().text_color(rgb(pal::SUB)).whitespace_nowrap().overflow_hidden().child(if m.mode == Mode::Calc {
                 "Ctrl+K 画像を見るへ / 黄色の欄は押すと直せます（Enter で下の行へ）/ 直すと少し待って計算し直します / 列は「列表示」・書き出しは「CSV 出力」"
+            } else if m.mode == Mode::Quality {
+                "見出しを押す 並べ替え / 見出しを右押し 値で絞る・条件を作る・列の操作 / ダブルクリック そのロットの計算へ / Esc 閉じる"
             } else {
                 "Ctrl+P 印刷・PDF / Ctrl+K 計算 / クリック 選択 / ダブルクリック・Enter 拡大・比較 / ← → 送り（ピッチ：↑↓ 候補切替）/ Esc 閉じる"
             }))

@@ -62,7 +62,14 @@ fn prepare(work: &Path) -> (Config, PathBuf, PathBuf) {
     let home = work.join("home");
     let shared = work.join("shared");
     seed_presence(&shared.join("presence"));
+    // 品質異常の見本（共有の品質データに当たる .sqlite3。手元へ写して引く流れも本物と同じ）
+    let quality = shared.join("quality.sqlite3");
+    if !quality.exists() {
+        let _ = std::fs::create_dir_all(&shared);
+        dt_core::quality::sample::write(&quality, 320, chrono::Local::now().date_naive()).expect("品質データの見本");
+    }
     let cfg = json!({
+        "quality": {"source": quality},
         "equipments": [{"name": "LS3", "path": fx.join("LS3")}, {"name": "DL2", "path": fx.join("DL2")}],
         "filters_shared_dir": shared,
     });

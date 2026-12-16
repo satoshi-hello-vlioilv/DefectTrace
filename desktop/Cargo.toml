@@ -33,6 +33,8 @@ unicode-normalization = "0.1"
 pdf-writer = "0.16"
 subsetter = { version = "0.2", default-features = false }
 ttf-parser = "0.25"
+# 品質データ（共有の .sqlite3 を手元へ写して読む。src/quality。LotScope と同じ版・同じ作り: SQLite を exe に組み込み、SQL の中で使う関数を足す）
+rusqlite = { version = "0.37", features = ["bundled", "functions"] }
 
 # Windows だけ: 印刷の小窓・GDI で描く（src/report/print.rs）と、ロット検索で直に読むブラウザを
 # アプリと一緒に終わる仕事（job object）に入れる（src/lotdsp/edge.rs）

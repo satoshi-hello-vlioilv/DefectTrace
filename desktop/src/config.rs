@@ -43,6 +43,8 @@ pub fn defaults() -> Value {
         },
         // ロット検索（LotDsp からロットの工程を取り込む。src/lotdsp）
         "lotdsp": crate::lotdsp::default_settings(),
+        // 品質異常（品質データの共有の .sqlite3 を手元へ写して一覧にする。src/quality。LotScope の lot_list と同じ元・同じ鍵の意味）
+        "quality": crate::quality::default_settings(),
     })
 }
 

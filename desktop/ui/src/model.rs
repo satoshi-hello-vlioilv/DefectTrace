@@ -74,6 +74,15 @@ pub enum Mode {
     Table,
     /// 転写・ピッチ計算（LotDsp からロットの工程を取り込んで計算する。views/calc）
     Calc,
+    /// 品質異常（品質データの一覧。LotScope の「品質異常」。views/lottable/quality.rs）
+    Quality,
+}
+
+impl Mode {
+    /// 窓いっぱいに自分の中身を出す窓か（左右の欄〈木・ブロック〉を出さない）
+    pub fn full(self) -> bool {
+        matches!(self, Mode::Calc | Mode::Quality)
+    }
 }
 
 /// 読み込みの段階の状態。

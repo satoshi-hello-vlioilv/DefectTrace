@@ -45,6 +45,8 @@ pub struct Views {
     pub lot_info: Entity<info::LotInfo>,
     pub data_items: Entity<pins::DataItems>,
     pub lot_table: Entity<lottable::LotTable>,
+    /// 品質異常（ロット表と同じ部品。出どころが品質データ）
+    pub quality: Entity<lottable::LotTable>,
     pub filter_bar: Entity<filters::FilterBar>,
     pub filter_window: Entity<filters::FilterWindow>,
     pub settings: Entity<settings::SettingsWindow>,
@@ -82,6 +84,7 @@ impl Views {
             lot_info: cx.new(|cx| info::LotInfo::new(window, cx)),
             data_items: cx.new(|cx| pins::DataItems::new(window, cx)),
             lot_table: cx.new(|cx| lottable::LotTable::new(window, cx)),
+            quality: cx.new(|cx| lottable::LotTable::new_quality(window, cx)),
             filter_bar: cx.new(|cx| filters::FilterBar::new(window, cx)),
             filter_window: cx.new(|cx| filters::FilterWindow::new(window, cx)),
             settings: cx.new(|cx| settings::SettingsWindow::new(window, cx)),
