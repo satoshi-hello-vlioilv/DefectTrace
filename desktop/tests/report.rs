@@ -304,7 +304,7 @@ fn the_pdf_embeds_a_subset_font_and_the_images() {
         return;
     }
     // 字を写せる（ToUnicode）・ページ数
-    let t = Command::new("pdftotext").args(["-layout"]).arg(&file).arg("-").output().unwrap();
+    let t = Command::new("pdftotext").args(["-layout", "-enc", "UTF-8"]).arg(&file).arg("-").output().unwrap();
     assert!(t.status.success());
     let t = String::from_utf8_lossy(&t.stdout);
     // ロットは、フォルダの名前でなくロットNo（紙の右上と下の帯）
