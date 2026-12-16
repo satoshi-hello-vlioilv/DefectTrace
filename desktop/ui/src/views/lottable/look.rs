@@ -5,7 +5,7 @@
 
 use super::columns::{Look, Overflow, FREEZE_MAX, GAPS, LINE_H, OVERFLOWS, PACKS, PAD_DEFAULT, PAD_MAX};
 use super::*;
-use gpui::{Anchor, Subscription};
+use gpui::{Anchor, ScrollHandle, Subscription};
 use gpui_component::slider::{SliderEvent, SliderState};
 
 /// 小窓の名前（帯のボタンと同じ。LotScope と同じ言葉）
@@ -19,6 +19,8 @@ const POP_W: f32 = 520.;
 pub(super) struct LookPop {
     pad: Entity<SliderState>,
     gap: Entity<SliderState>,
+    /// 窓が低くて入り切らないときの縦の送り（棒を出して、下に続きがあると見せる）
+    scroll: ScrollHandle,
     _subs: [Subscription; 2],
 }
 
@@ -59,7 +61,7 @@ impl LotTable {
                 me.put_look(look, cx);
             }
         });
-        self.look_pop = Some(LookPop { pad, gap, _subs: [s1, s2] });
+        self.look_pop = Some(LookPop { pad, gap, scroll: ScrollHandle::new(), _subs: [s1, s2] });
     }
 
     /// 見せ方を変える（覚えて、両方の表を描き直す）。
@@ -119,7 +121,7 @@ impl LotTable {
             self.make_sliders(window, cx);
         }
         let p = self.look_pop.as_ref()?;
-        let (pad_s, gap_s) = (p.pad.clone(), p.gap.clone());
+        let (pad_s, gap_s, scroll) = (p.pad.clone(), p.gap.clone(), p.scroll.clone());
         let l = self.look;
         let b = self.look_at.get();
         let at = point(b.right(), b.bottom() + px(4.));
@@ -295,15 +297,14 @@ impl LotTable {
             .child(row("行間", None, gap_row.into_any_element()))
             .children(visible.map(|v| div().pl(u(106.)).pb(u(4.)).text_size(u(fs::SM)).text_color(rgb(pal::SUB)).child(v)))
             .child(bottom);
-        // 窓が低くても下の縁まで見せる（はみ出す分は小窓の中を縦に送る）
-        let room = (window.viewport_size().height - at.y - px(12.)).max(px(200.));
+        // 窓の高さまでは送らずに全部見せる（入り切らなければ上へずらす: snap_to_window）。窓より高いときだけ中を縦に送り、棒で続きを見せる
+        let room = (window.viewport_size().height - px(16.)).max(px(200.));
+        let (gutter, bars) = crate::widgets::vbar_auto(&scroll);
         let card = div()
             .id("lookPop")
             .occlude()
+            .relative()
             .w(u(POP_W))
-            .max_h(room)
-            .overflow_y_scroll()
-            .p(u(14.))
             .bg(rgb(pal::PANE))
             .border_1()
             .border_color(rgb(pal::LINE))
@@ -319,7 +320,8 @@ impl LotTable {
                     cx.notify();
                 }
             }))
-            .child(body);
+            .child(div().id("lookPopBody").max_h(room).overflow_y_scroll().track_scroll(&scroll).p(u(14.)).pr(u(14.) + gutter).child(body))
+            .children(bars);
         Some(
             deferred(anchored().anchor(Anchor::TopRight).position(at).snap_to_window_with_margin(px(8.)).child(card))
                 .with_priority(2)
