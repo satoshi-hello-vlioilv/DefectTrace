@@ -1746,16 +1746,11 @@ impl LotTable {
         });
         let head = v.aligns[i].1.clone();
         let (cc, cc2, cc3, cc4, cc5) = (c.to_string(), c.to_string(), c.to_string(), c.to_string(), c.to_string());
-        let mut inner = div()
-            .flex()
-            .flex_1()
-            .min_w_0()
-            .items_center()
-            .child(match self.drag_label(c, &label, w) {
-                // 幅を引いているあいだは、列名の代わりにいまの幅（行に重ねない）
-                Some(t) => div().min_w_0().truncate().font_weight(FontWeight::BOLD).text_color(rgb(SORTED)).child(t),
-                None => div().min_w_0().truncate().when(calc, |d| d.italic()).child(label.clone()),
-            });
+        let mut inner = div().flex().flex_1().min_w_0().items_center().child(match self.drag_label(c, &label, w) {
+            // 幅を引いているあいだは、列名の代わりにいまの幅（行に重ねない）
+            Some(t) => div().min_w_0().truncate().font_weight(FontWeight::BOLD).text_color(rgb(SORTED)).child(t),
+            None => div().min_w_0().truncate().when(calc, |d| d.italic()).child(label.clone()),
+        });
         inner = match head.as_str() {
             "center" => inner.justify_center(),
             "right" => inner.justify_end(),

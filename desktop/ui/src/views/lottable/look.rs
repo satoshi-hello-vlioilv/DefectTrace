@@ -357,9 +357,10 @@ impl LotTable {
                 .left_0()
                 .right_0()
                 .child(div().absolute().top_0().bottom_0().left(px(x - 1.)).w(px(2.)).bg(rgb(SORTED)))
-                .children(auto.filter(|a| (a - widths[i]).abs() > 0.5).map(|a| {
-                    div().absolute().top_0().bottom_0().left(px(left + a - 1.)).w(px(1.)).bg(rgb(pal::ACC))
-                }))
+                .children(
+                    auto.filter(|a| (a - widths[i]).abs() > 0.5)
+                        .map(|a| div().absolute().top_0().bottom_0().left(px(left + a - 1.)).w(px(1.)).bg(rgb(pal::ACC))),
+                )
                 .into_any_element(),
         )
     }
@@ -515,9 +516,16 @@ impl LotTable {
                 .border_color(rgb(pal::LINE2))
                 .child(div().w(u(96.)).flex_none().text_color(rgb(pal::SUB)).font_weight(FontWeight::BOLD).child("列の幅"))
                 .child(
-                    crate::widgets::btn("lkAutoAll", if n > 0 { format!("すべての列を内容に合わせる（手で決めた {n} 列）") } else { "すべての列を内容に合わせる".to_string() })
-                        .tooltip(tip("見出しの取っ手で決めた幅を外し、見出しと値に合わせて詰め直します（固定した列はそのまま）"))
-                        .on_click(cx.listener(|me, _, _, cx| me.auto_all(cx))),
+                    crate::widgets::btn(
+                        "lkAutoAll",
+                        if n > 0 {
+                            format!("すべての列を内容に合わせる（手で決めた {n} 列）")
+                        } else {
+                            "すべての列を内容に合わせる".to_string()
+                        },
+                    )
+                    .tooltip(tip("見出しの取っ手で決めた幅を外し、見出しと値に合わせて詰め直します（固定した列はそのまま）"))
+                    .on_click(cx.listener(|me, _, _, cx| me.auto_all(cx))),
                 )
                 .into_any_element(),
         )
