@@ -1,0 +1,234 @@
+{
+  "title": "版 5.4.0: 作業場所（縮小画像の置き場）の片付けを、量と日数と使った印で自動にする（自己最適化）",
+  "rule": "2026-10-17",
+  "evaluator": "採点の係（別のエージェント。案を作っていない）。作業ツリー（未コミット・案 G を組んだ物）の /home/user/DefectTrace/desktop で xvfb-run -a cargo run -q -p defecttrace-ui --example shoot -- /tmp/claude-0/s/800132266201/scratchpad/score-hk-after --scenes settings,settings-housekeep --sizes 1728x1152,1536x864,1280x720 で撮った 6 枚のうち 4 枚（settings-housekeep-1728・1280、settings-1536・1280）を Read で直接見た。作る前は git worktree で 8703da5 を出し、同じ shoot を --scenes settings で /tmp/claude-0/s/800132266201/scratchpad/score-hk-before に撮った 3 枚のうち settings-1280 を見た（worktree は片付けた）。画面に出ない改良なので、測る道具 desktop/examples/cachebench.rs（本物の dt_core::housekeep を真似た作業場所に当てる）を自分で cargo run -q --release --example cachebench（seed 7）と -- --seed 11 で流し、数が安定していることを確かめた。道具の作りも読んだ: 120 日・平日 8〜17 時・1 日に新しいロット 4〜9 個（40〜260MB）・14 日内の開き直し 1〜3 個・基準のロットを 2 日に 1 度。今の作りは prune の代わりに housekeep::sweep の max_lots 30・印を書き直さない（作った時刻のまま）で真似ている。開いているロットの守りは道具ではその日に開いた物（本物は 2 時間以内）で、どの案にも同じに当てるので比べる上の偏りは小さい。ただし流れは 14 日内に 10GB ほどを開き直し得るので、2GB の上限の案ではどれも『14 日内の誤消し』が多く出る（量と作り直しの釣り合いを見る数として読んだ）。画面に出ない案（A〜F・H）は今と同じ画面のまま（score-hk-before）なので、わかりやすさと美しさは今の画面の点を元に、量・状態を見せない所を視覚化と置き場で低く付けた。ソースは書き換えていない。",
+  "rounds": [
+    {
+      "name": "1 回目",
+      "images": "/tmp/claude-0/s/800132266201/scratchpad/score-hk-after（作業ツリー＝案 G: settings・settings-housekeep × 1728/1536/1280）・/tmp/claude-0/s/800132266201/scratchpad/score-hk-before（8703da5: settings × 3 幅）。数は cachebench の出力 /tmp/claude-0/s/800132266201/scratchpad/cb7.txt（seed 7）・/tmp/claude-0/s/800132266201/scratchpad/cb11.txt（seed 11）",
+      "self_check": "作った者が cachebench（120 日・seed 7）を流して、今の作りが最大 5.2GB まで溜まり作り直し 145 回、量 2GB の案は 2.3GB に収まるが作り直しが 187〜193 回に増えることを確かめた。案 G は作業ツリーに組み、設定の画面を 1728・1536・1280 で撮って見た。直したこと: 最初は札を左の列の『この PC』の下に置いたが、1280 で窓の下に隠れてスクロールしないと見えなかった → 右の列の上（使用の記録の上）へ移し、3 幅とも最初の画面に入ることを確かめた。試験の環境では量が 70KB しかなく上限に近い見え方を確かめられなかった → 作り物の様子の場面 settings-housekeep（1.7GB／2GB・琥珀）を足して撮った。棒の色は字（余裕があります・上限に近づいています・上限を超えています）と組にして、色だけで区別しない。",
+      "proposals": {
+        "A 量だけ 2GB（使った印・開いたとき）": {
+          "score": {
+            "order": 5,
+            "chunk": 5,
+            "hierarchy": 5,
+            "visual": 1,
+            "steps": 3,
+            "effortless": 6,
+            "intuitive": 5,
+            "form": 6,
+            "place": 3,
+            "layout": 7,
+            "tone": 7
+          },
+          "minus": [
+            {
+              "kind": "hidden_state",
+              "where": "score-hk-before/settings-1280.png と同じ画面のまま（この PC の頁に作業場所の量・上限・最後に片付けた時が無い）。利用者は置き場がどれだけ溜まっているか・片付けが効いているかを見られない"
+            }
+          ],
+          "seen": "cachebench seed 7: 最大 2.29GB・最後 1.71GB・作り直し 193 回（31.0GB）・14 日内の誤消し 178。seed 11: 2.00GB・183 回。量は今（5.19GB）の 4 割ほどに収まるが、作り直しは今（145・135）より 33%・36% 増える。片付けはロットを開いたときだけなので、開かない日は動かない。画面に何も出ず上限も変えられない"
+        },
+        "B 日数だけ 14 日（印・起動のとき）": {
+          "score": {
+            "order": 5,
+            "chunk": 5,
+            "hierarchy": 5,
+            "visual": 1,
+            "steps": 2,
+            "effortless": 2,
+            "intuitive": 4,
+            "form": 6,
+            "place": 3,
+            "layout": 7,
+            "tone": 7
+          },
+          "minus": [
+            {
+              "kind": "hidden_state",
+              "where": "score-hk-before/settings-1280.png と同じ画面のまま（この PC の頁に作業場所の量・上限・最後に片付けた時が無い）。利用者は置き場がどれだけ溜まっているか・片付けが効いているかを見られない"
+            }
+          ],
+          "seen": "cachebench seed 7: 最大 15.04GB・最後 13.71GB（今の 3 倍）。seed 11: 13.00GB。作り直しは 2・5 回と少ないが、毎日 4〜9 ロット（40〜260MB）を開く流れでは 14 日分が十数 GB になり、頼み（何 GB も溜まる）を解かないどころか今より悪い。画面に何も出ない"
+        },
+        "C 量 2GB＋30 日＋30 ロット＋起動・開く・毎時": {
+          "score": {
+            "order": 5,
+            "chunk": 5,
+            "hierarchy": 5,
+            "visual": 1,
+            "steps": 3,
+            "effortless": 7,
+            "intuitive": 5,
+            "form": 6,
+            "place": 3,
+            "layout": 7,
+            "tone": 7
+          },
+          "minus": [
+            {
+              "kind": "hidden_state",
+              "where": "score-hk-before/settings-1280.png と同じ画面のまま（この PC の頁に作業場所の量・上限・最後に片付けた時が無い）。利用者は置き場がどれだけ溜まっているか・片付けが効いているかを見られない"
+            }
+          ],
+          "seen": "cachebench seed 7: 最大 2.29GB・p95 1.97GB・作り直し 192 回（30.9GB）。seed 11: 2.33GB・183 回。起動・毎時にも動くので開かない日も上限を守る（片付け 1323 回、1 回 49〜65ms でファイル 6 万個）。量は A と同じに収まる。画面に何も出ない"
+        },
+        "D C の決まりで縮小画像を 0.6 倍に小さく作る（数の上の案）": {
+          "score": {
+            "order": 5,
+            "chunk": 5,
+            "hierarchy": 5,
+            "visual": 1,
+            "steps": 3,
+            "effortless": 6,
+            "intuitive": 4,
+            "form": 6,
+            "place": 3,
+            "layout": 7,
+            "tone": 7
+          },
+          "minus": [
+            {
+              "kind": "hidden_state",
+              "where": "score-hk-before/settings-1280.png と同じ画面のまま（この PC の頁に作業場所の量・上限・最後に片付けた時が無い）。利用者は置き場がどれだけ溜まっているか・片付けが効いているかを見られない"
+            }
+          ],
+          "seen": "cachebench seed 7: 最大 2.20GB・作り直し 164 回（15.9GB）。seed 11: 2.12GB・154 回（12.3GB）。作り直しの量は半分になるが、縮小画像の画質が落ちる（欠陥の見え方が変わる。数では測れていない）。片付けの悩み（量が見えない）は残る。画面に何も出ない"
+        },
+        "E 溜めない（窓を閉じたら全部消す）": {
+          "score": {
+            "order": 5,
+            "chunk": 5,
+            "hierarchy": 5,
+            "visual": 1,
+            "steps": 4,
+            "effortless": 3,
+            "intuitive": 4,
+            "form": 6,
+            "place": 3,
+            "layout": 7,
+            "tone": 7
+          },
+          "minus": [
+            {
+              "kind": "lost",
+              "where": "cachebench seed 7: 作り直し 210 回（33.1GB）・seed 11: 201 回。前の日に開いたロット・基準のロットも毎朝作り直しになり、作業場所に縮小画像を残して次から速く開く働きが消える"
+            },
+            {
+              "kind": "hidden_state",
+              "where": "score-hk-before/settings-1280.png と同じ画面のまま（この PC の頁に作業場所の量・上限・最後に片付けた時が無い）。利用者は置き場がどれだけ溜まっているか・片付けが効いているかを見られない"
+            }
+          ],
+          "seen": "cachebench seed 7: 最大 2.29GB・最後 0.00GB。量は残らないが 1 日の内は上限が無く（日によっては 2GB を超える）、作り直しが全案でいちばん多い。画面に何も出ない"
+        },
+        "F 数 30 のまま、並べ方だけ使った印に直す": {
+          "score": {
+            "order": 5,
+            "chunk": 5,
+            "hierarchy": 5,
+            "visual": 1,
+            "steps": 2,
+            "effortless": 2,
+            "intuitive": 4,
+            "form": 6,
+            "place": 3,
+            "layout": 7,
+            "tone": 7
+          },
+          "minus": [
+            {
+              "kind": "hidden_state",
+              "where": "score-hk-before/settings-1280.png と同じ画面のまま（この PC の頁に作業場所の量・上限・最後に片付けた時が無い）。利用者は置き場がどれだけ溜まっているか・片付けが効いているかを見られない"
+            }
+          ],
+          "seen": "cachebench seed 7: 最大 5.20GB・作り直し 142 回。seed 11: 5.07GB・135 回。今（5.19GB・145）とほぼ同じ。並べ方の誤り（何度も開くロットを消す）は直るが、量を見ないので頼み（何 GB も溜まる）を解かない。ロットが大きい日が続けばもっと溜まる。画面に何も出ない"
+        },
+        "G C＋使い回すロットを後回し＋設定の札（量の棒・上限 1/2/5/10GB・今すぐ片付ける・最後に片付けた時）＋記録の回し・一時フォルダ掃除": {
+          "score": {
+            "order": 9,
+            "chunk": 9,
+            "hierarchy": 9,
+            "visual": 9,
+            "steps": 9,
+            "effortless": 8,
+            "intuitive": 9,
+            "form": 8,
+            "place": 9,
+            "layout": 8,
+            "tone": 9
+          },
+          "minus": [],
+          "seen": "cachebench seed 7: 最大 2.29GB・p95 1.97GB・最後 1.71GB・作り直し 187 回（30.1GB。C の 192 より 5 回少ない）。seed 11: 2.33GB・183 回（C と同じ。後回しの効きは流れによって 0〜3%）。今より作り直しは 29〜36% 増える（2GB の上限の代わり。上限を 5・10GB に上げれば減らせる）。片付け 1 回 49〜65ms。画面: score-hk-after/settings-housekeep-1728・1280: この PC の頁の右の列の上に『作業場所の片付け 縮小画像の写し。元の画像は消えません』の札。大きな字の『1.7 GB ／ 上限 2.0 GB』→ 琥珀の棒（85%）と右の『上限に近づいています』（色と字の組。色だけで区別していない）→『ロット 14 個（2 度以上開いた物 3 個）』→ 何をいつ消すかの説明 2 行 →『最後に片付けた: 25 分前（4 ロット・584 MB を空けました）』→ 下の段に上限の 4 つの切り替え（2 GB が濃い青）と右端の『今すぐ片付ける』。上から読む順に並び、最初に目に入るのは量の大きな字。1280 でも札全体と使用の記録が最初の画面に入り、切れ・重なり・折り返しの崩れは無い（説明の 2 行は文で折り返すだけ）。score-hk-after/settings-1280/1536: 試験の環境の 70 KB では棒はほぼ空・緑の字『余裕があります』・『最後に片付けた: いま（消す物はありませんでした）』。左の列の『この PC』『表示の初期値』は作る前（score-hk-before/settings-1280）と同じ位置で、右の列の使用の記録が札の下へ下がっただけ。惜しい所: ①量の字は『上限 2.0 GB』、切り替えは『2 GB』と書き方が揃っていない ②説明は『30 日』『上限』を言うが、設定に残る数の上限（30 ロット）を言わないので、ロットが 31 個目で消えたときに理由が分からない ③上限の切り替えは 1/2/5/10 だけで、設定ファイルでほかの値（例 3000MB）を入れるとどれも選ばれていない見え方になる ④作り直しが増える代わり（開き直したときに縮小画像を作り直して待つ）は画面で分からない ⑤説明の 2 行は少し長く、札の中で字の量が多い"
+        },
+        "H G の決まりで上限 3GB・数の上限なし（画面は無し）": {
+          "score": {
+            "order": 5,
+            "chunk": 5,
+            "hierarchy": 5,
+            "visual": 1,
+            "steps": 3,
+            "effortless": 7,
+            "intuitive": 5,
+            "form": 6,
+            "place": 3,
+            "layout": 7,
+            "tone": 7
+          },
+          "minus": [
+            {
+              "kind": "hidden_state",
+              "where": "score-hk-before/settings-1280.png と同じ画面のまま（この PC の頁に作業場所の量・上限・最後に片付けた時が無い）。利用者は置き場がどれだけ溜まっているか・片付けが効いているかを見られない"
+            }
+          ],
+          "seen": "cachebench seed 7: 最大 3.29GB・作り直し 175 回（28.3GB）。seed 11: 3.24GB・159 回。量を 1GB 多く許す代わりに作り直しは G より 12〜24 回少ない。決まりは良いが、画面に何も出ず上限も変えられない"
+        }
+      },
+      "baseline": {
+        "今（8703da5）": {
+          "score": {
+            "order": 5,
+            "chunk": 5,
+            "hierarchy": 5,
+            "visual": 1,
+            "steps": 2,
+            "effortless": 2,
+            "intuitive": 3,
+            "form": 6,
+            "place": 3,
+            "layout": 7,
+            "tone": 7
+          },
+          "minus": [
+            {
+              "kind": "hidden_state",
+              "where": "score-hk-before/settings-1280.png・1536・1728: この PC の頁は『この PC』『表示の初期値』『この PC の使用の記録』だけで、作業場所の量・片付けの様子がどこにも無い"
+            }
+          ],
+          "seen": "cachebench seed 7: 最大 5.19GB・最後 4.47GB・作り直し 145 回（23.5GB）。seed 11: 5.07GB・135 回。量を見ないので、大きなロット（〜260MB）が続けば 30 ロット × 260MB ≈ 7.6GB まで溜まる。フォルダの更新時刻は中にファイルが増えても変わらないので実際は作った順で消し、何度も開くロットも消える。ロットを開いたときだけ動く。利用者が空けるには %LOCALAPPDATA%\\DefectTrace の cache を自分で探して消すしかない（手が多く、消してよい物か推測させる）"
+        }
+      }
+    }
+  ],
+  "built": {
+    "name": "作った後（直し後・版 5.4.0）",
+    "images": "/tmp/claude-0/s/800132266201/scratchpad/score-hk-built（作業ツリー＝4bdb66a＋未コミットの直し: settings・settings-housekeep × 1728/1536/1280 の 6 枚を全部 Read で見た）・作る前 /tmp/claude-0/s/800132266201/scratchpad/score-hk-before（8703da5: settings × 3 幅）。数は採点役が自分で流した cargo run -q --release --example cachebench -- --variant now,G（seed 7）。cargo test -q -p defecttrace-desktop --lib housekeep は 5 passed・0 failed（終了コード 0）",
+    "result": {
+      "score": {
+        "order": 9,
+        "chunk": 9,
+        "hierarchy": 9,
+        "visual": 9,
+        "steps": 9,
+        "effortless": 9,
+        "intuitive": 9,
+        "form": 9,
+        "place": 9,
+        "layout": 8,
+        "tone": 9
+      },
+      "minus": [],
+      "seen": "画面: settings-housekeep-1728/1536/1280 で、この PC の頁の右の列の上に『作業場所の片付け 縮小画像の写し。元の画像は消えません』→ 大きな『1.7 GB』と『／ 上限 2 GB』（直し 1: 切り替えの『2 GB』と同じ書き方にそろった）→ 琥珀の棒と右の『上限に近づいています』（色と字の組）→『ロット 14 個（2 度以上開いた物 3 個）』→ 説明 1 行『30 日使っていない物と、上限・30 ロットを超えた分を、古く使った順に自動で消します ⓘ』（直し 2・4: 30 ロットの上限が入り、2 行から 1 行に縮んだ。3 幅とも 1 行で折り返さない）→『最後に片付けた: 25 分前（4 ロット・584 MB を空けました）』→ 上限 1/2/5/10 GB（2 GB が濃い青）と右端の『今すぐ片付ける』。settings-1728/1536/1280（試験の環境 70 KB）は緑の『余裕があります』・『最後に片付けた: いま（消す物はありませんでした）』。1280 でも札と使用の記録が最初の画面に入り、左の列は作る前（score-hk-before/settings-1280）と同じ位置。切れ・重なり・折り返し・読みにくい字は見つからなかった。札の字の量が減り、量の大きな字から読む順が前より素直になった。直し 3（設定ファイルで 3000MB などのとき、その値を選ばれた形で並べる）は撮る場面が無く画像では見ていない。コード（ui/src/views/settings/housekeep.rs の custom）で、選びに無い maxMb のとき filter_btn(\"hk-limit-x\", size_text(limit), true) を足すことを確かめた（3000MB は『2.9 GB』と出る。量の字と同じ書き方）。直し 4 の ⓘ の説明（1 時間ごと・開いたとき・8 割まで下げる・2 度以上開いた物を後回し・開いている物は消さない・上限を上げると作り直しが減る）もコードで読んだ（指を置かないと出ないので画像には写らない）。中身: images.rs の start_housekeeping は起動の 60 秒後と 3600 秒ごとに housekeep(true)、open は housekeep(false)（前から 600 秒内は見送る）を別の糸で呼び、exe の main.rs が起動で start_housekeeping を呼ぶ。開いているロットは jobs のうち 2 時間内に開いた・画像を出した物（mark_open が 10 分ごとに opened を進める）を keep に渡し、plan の日数・数・量のどの段でも消さない（試験 keeps_open_lots_and_honours_days_and_count が確かめる）。数: cachebench seed 7 で今 最大 5.19GB・作り直し 145 回 → G 最大 2.29GB・p95 1.97GB・作り直し 187 回（30.1GB）・片付け 1 回 60〜61ms（ロット 30・ファイル 6 万）。採点の回の数（187 回・2.29GB）と同じ。惜しい所: ① いつ片付けるか・作り直しが増える代わりは ⓘ に指を置かないと分からない ②『上限・30 ロットを超えた分』は量と数の 2 つの上限を 1 語に詰めていて少し読み取りにくい ③ 選び以外の上限の見え方は撮る場面が無い ④ 1728 では右の列の下が大きく空き、左右の釣り合いが少し悪い（作る前からの配置）⑤ 70 KB のとき棒の地が薄く、空であることが見えにくい"
+    }
+  }
+}
