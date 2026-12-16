@@ -262,6 +262,8 @@ pub struct LotTable {
     look_open: bool,
     /// 表の枠の場所（見える行の数を出す）
     grid_at: Rc<std::cell::Cell<Bounds<Pixels>>>,
+    /// 内容に合わせたときの幅（見積もった列の覚え。幅を引くときの目安）
+    auto_est: HashMap<String, f32>,
     /// 見出しの左上（画面の上の位置。列の取っ手の場所を外から確かめる `grip_probe` が使う）
     head_at: Rc<std::cell::Cell<Point<Pixels>>>,
     menu: Option<HeadMenu>,
@@ -375,6 +377,7 @@ impl LotTable {
             look_pop: None,
             look_open: false,
             grid_at: Rc::default(),
+            auto_est: HashMap::new(),
             head_at: Rc::default(),
             menu: None,
             ask: None,
@@ -979,6 +982,7 @@ impl LotTable {
                     }
                     // 見出しの印（並べ替え・絞り込み）は列名の幅を取らない（LotScope と同じ +10）
                     let w = t.estimate(c, &rows, look.pad, 10., &|s, h| texts.get(&(s.to_string(), h)).copied().unwrap_or(0.));
+                    self.auto_est.insert(c.clone(), w);
                     // 品質異常: 行が絞られても列を狭めない（日付などが途中で切れない・目の置き場が動かない）
                     match self.qs.as_mut() {
                         Some(q) => {
@@ -1179,6 +1183,7 @@ impl LotTable {
         let Some(r) = &self.resize else { return };
         let w = (r.w0 + x - r.x0).clamp(W_MIN, W_MAX).round();
         let c = r.col.clone();
+        let w = self.snap_width(&c, w);
         self.st.hold(&self.tgt, &["widths"], |l| l.set_width(&c, w));
         cx.notify();
     }
@@ -1469,7 +1474,7 @@ impl LotTable {
                             .tooltip(tip("出す列・並び・表示名・幅・値の整え方・計算で作る列・読み替え（LotScope と同じ表示列の設定）"))
                             .on_click(cx.listener(|this, _, _, cx| this.open_cols(cx))),
                     )
-                    .when(self.look_in_bar(), |d| {
+                    .map(|d| {
                         d.child(
                             dis(btn("lvLook", self.look_label()))
                                 .relative()
@@ -1551,8 +1556,12 @@ impl LotTable {
         self.ensure_view(window);
         let Some(v) = &self.view else { return div().into_any_element() };
         let (cols, widths) = (v.cols.clone(), v.widths.clone());
-        let total: f32 = widths.iter().sum();
         let n = v.rows.len();
+        let widths = self.fill_widths(&cols, widths);
+        if let Some(v) = self.view.as_mut() {
+            v.widths.clone_from(&widths);
+        }
+        let total: f32 = widths.iter().sum();
         let f = self.look.freeze.min(cols.len());
         let fw: f32 = widths[..f].iter().sum();
         // 右端の列が縦の棒の下に隠れないよう、棒の分だけ先まで送れるようにする
@@ -1649,6 +1658,7 @@ impl LotTable {
             .flex_col()
             .flex_1()
             .min_h_0()
+            .when_some(self.frame_w(total), |d, w| d.max_w(px(w)))
             .mx(u(16.))
             .mb(u(14.))
             .border_1()
@@ -1741,7 +1751,11 @@ impl LotTable {
             .flex_1()
             .min_w_0()
             .items_center()
-            .child(div().min_w_0().truncate().when(calc, |d| d.italic()).child(label.clone()));
+            .child(match self.drag_label(c, w) {
+                // 幅を引いているあいだは、列名の代わりにいまの幅（行に重ねない）
+                Some(t) => div().min_w_0().truncate().font_weight(FontWeight::BOLD).text_color(rgb(SORTED)).child(t),
+                None => div().min_w_0().truncate().when(calc, |d| d.italic()).child(label.clone()),
+            });
         inner = match head.as_str() {
             "center" => inner.justify_center(),
             "right" => inner.justify_end(),
@@ -1974,8 +1988,6 @@ impl LotTable {
     }
 
     fn render_menu(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let col = self.menu.as_ref()?.col.clone();
-        let look_menu = self.look_menu(&col, cx);
         let t = self.table();
         let m = self.menu.as_ref()?;
         let c = m.col.clone();
@@ -2057,7 +2069,6 @@ impl LotTable {
                 true,
                 cx,
             ))
-            .children(look_menu)
             .child(cap(format!(
                 "色: {}　この端末だけ・一時的（列を動かすときの目印）",
                 cur.as_ref().and_then(|k| TINTS.iter().find(|x| x.0 == k)).map(|x| x.1).unwrap_or("なし")

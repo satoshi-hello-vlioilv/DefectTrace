@@ -9,7 +9,7 @@ use gpui::{Anchor, Subscription};
 use gpui_component::slider::{SliderEvent, SliderState};
 
 /// 案（採点の回）。決めた後は、決めた案の物だけを残す。
-pub(super) const VARIANT: u8 = b'A';
+pub(super) const VARIANT: u8 = b'F';
 
 /// 見本の列の幅（LotScope の SAMPLE_W）。
 const SAMPLE_W: f32 = 124.;
@@ -274,8 +274,14 @@ impl LotTable {
             .child(div().text_size(u(fs::SM)).text_color(rgb(pal::SUB)).child("列を狭めても読めるように詰め方を決めます"));
         let top = self.look_extra_top(cx);
         let bottom = self.look_extra_bottom(cx);
-        let e = VARIANT == b'E';
-        let visible = (VARIANT == b'C').then(|| format!("いま {} 行見えています", self.rows_visible(&l)));
+        let e = false;
+        let base = self.rows_visible(&Look::default());
+        let now = self.rows_visible(&l);
+        let visible = Some(if now == base {
+            format!("いま {now} 行見えています")
+        } else {
+            format!("いま {now} 行見えています（ふつうより {}{} 行）", if now > base { "+" } else { "−" }, now.abs_diff(base))
+        });
         let body = div()
             .flex()
             .flex_col()
@@ -321,100 +327,90 @@ impl LotTable {
 
 // ================================================================ 案ごとの足し（採点の回。決めた後は決めた案の物だけを残す）
 
-/// 案 E の密度の型: [名前, 余白, 入り切らない字, 行間]。
+/// 案 H の型: [名前, 余白, 入り切らない字, 行間]。
 const DENSITIES: [(&str, f32, Overflow, usize); 4] = [
     ("ゆったり", 12., Overflow::Ellipsis, 4),
     ("ふつう", 10., Overflow::Ellipsis, 3),
     ("詰める", 4., Overflow::Ellipsis, 2),
     ("最も詰める", 1., Overflow::Clip, 1),
 ];
+/// 案 I: 引いているとき、内容に合わせた幅にこの px 以内で吸い付く。
+const SNAP: f32 = 6.;
 
 impl LotTable {
-    /// 帯に「表の見せ方」のボタンを出すか（案 D は見出しの右クリックだけ）。
-    pub(super) fn look_in_bar(&self) -> bool {
-        VARIANT != b'D'
-    }
-
-    /// 帯のボタンの字（案 E は「表示密度」）。
     pub(super) fn look_title(&self) -> &'static str {
-        if VARIANT == b'E' {
-            "表示密度"
-        } else {
-            "表の見せ方"
-        }
+        "表の見せ方"
     }
 
-    /// 案 B: 件数の行の右に、いつも出す行間の切り替え（1 押しで行を増やす）と、見えている行の数。
-    pub(super) fn look_quick(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if VARIANT != b'B' {
-            return None;
-        }
-        let l = self.look;
-        let mut sg = crate::widgets::seg();
-        for (i, g) in [2usize, 3, 4].into_iter().enumerate() {
-            sg = sg.child(
-                crate::widgets::seg_btn(SharedString::from(format!("lkQ{i}")), GAPS[g - 1].0, l.gap == g)
-                    .tooltip(tip(format!("行の上下の余白 {}px（表の見せ方の行間と同じ）", GAPS[g - 1].1)))
-                    .on_click(cx.listener(move |me, _, _, cx| {
-                        let look = Look { gap: g, ..me.look };
-                        me.put_look(look, cx);
-                    })),
-            );
-        }
-        Some(
-            div()
-                .ml_auto()
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap(u(8.))
-                .child(div().text_size(u(fs::SM)).text_color(rgb(pal::SUB)).child("行間"))
-                .child(sg)
-                .child(div().text_size(u(fs::SM)).text_color(rgb(pal::SUB)).child(format!("{} 行見えています", self.rows_visible(&l))))
-                .into_any_element(),
-        )
-    }
-
-    /// 案 C: 幅を引いているあいだ、列の右端に縦の線と「幅 n px」の札（離すと決まる・ダブルクリックで自動）。
+    /// 幅を引いているあいだ、列の右端に縦の線（離すまで。幅の数は見出しに出す）。案 I は内容に合わせた幅に点線。
     pub(super) fn drag_guide(&self, cols: &[String], widths: &[f32], f: usize, sx: f32) -> Option<AnyElement> {
-        if VARIANT != b'C' {
-            return None;
-        }
         let r = self.resize.as_ref()?;
         let i = cols.iter().position(|c| *c == r.col)?;
-        let w = widths[i];
-        let mut x: f32 = widths[..i].iter().sum::<f32>() + w;
-        if i >= f {
-            x -= sx;
-        }
+        let left: f32 = widths[..i].iter().sum::<f32>() - if i >= f { sx } else { 0. };
+        let x = left + widths[i];
+        let auto = (VARIANT == b'I').then(|| self.auto_width_of(&r.col)).flatten();
         Some(
             div()
                 .absolute()
                 .top_0()
                 .bottom_0()
-                .left(px(x - 1.))
-                .child(div().absolute().top_0().bottom_0().left_0().w(px(2.)).bg(rgb(SORTED)))
-                .child(
-                    div()
-                        .absolute()
-                        .top(px(self.look.head_h() + 6.))
-                        .left(px(8.))
-                        .px(u(8.))
-                        .py(u(4.))
-                        .rounded(u(6.))
-                        .bg(rgb(pal::META))
-                        .text_color(rgb(pal::PANE))
-                        .text_size(u(fs::SM))
-                        .whitespace_nowrap()
-                        .shadow_md()
-                        .child(div().font_weight(FontWeight::BOLD).child(format!("幅 {} px（引く前 {} px）", w, r.w0)))
-                        .child(div().text_size(u(fs::XS)).child("離すと決まります・取っ手のダブルクリックで内容に合わせる")),
-                )
+                .left_0()
+                .right_0()
+                .child(div().absolute().top_0().bottom_0().left(px(x - 1.)).w(px(2.)).bg(rgb(SORTED)))
+                .children(auto.filter(|a| (a - widths[i]).abs() > 0.5).map(|a| {
+                    div().absolute().top_0().bottom_0().left(px(left + a - 1.)).w(px(0.)).border_l_1().border_dashed().border_color(rgb(pal::ACC))
+                }))
                 .into_any_element(),
         )
     }
 
-    /// 案 C: すべての列の手で決めた幅を外して、内容に合わせる（固定した列はそのまま）。
+    /// 案 I: 内容に合わせたときの幅（見積もりの覚え。まだ見積もっていなければ None）。
+    pub(super) fn auto_width_of(&self, c: &str) -> Option<f32> {
+        self.auto_est.get(c).copied()
+    }
+
+    /// 案 I: 引いた幅を、内容に合わせた幅の近くなら吸い付かせる。
+    pub(super) fn snap_width(&self, c: &str, w: f32) -> f32 {
+        match (VARIANT == b'I').then(|| self.auto_width_of(c)).flatten() {
+            Some(a) if (a - w).abs() <= SNAP => a,
+            _ => w,
+        }
+    }
+
+    /// 引いている列の見出しに出す、いまの幅（案 I は内容に合わせた幅に吸い付いたら「＝内容」）。
+    pub(super) fn drag_label(&self, c: &str, w: f32) -> Option<String> {
+        let r = self.resize.as_ref().filter(|r| r.col == c)?;
+        let snapped = VARIANT == b'I' && self.auto_width_of(c).is_some_and(|a| (a - w).abs() < 0.5);
+        Some(format!("{}px{}", w, if snapped { "＝内容" } else if w > r.w0 { "↔" } else { "" }))
+    }
+
+    /// 案 G: 表が枠より狭いとき、余りを内容に合わせた列へ幅の割合で配る（手で決めた列はそのまま）。
+    pub(super) fn fill_widths(&mut self, cols: &[String], mut widths: Vec<f32>) -> Vec<f32> {
+        if VARIANT != b'G' {
+            return widths;
+        }
+        let avail = f32::from(self.grid_at.get().size.width) - crate::widgets::BAR_GUTTER - 2.;
+        let total: f32 = widths.iter().sum();
+        let l = self.st.get(&self.tgt);
+        let auto: f32 = cols.iter().zip(&widths).filter(|(c, _)| l.width(c).is_none()).map(|(_, w)| w).sum();
+        if avail <= total || auto <= 0. {
+            return widths;
+        }
+        let k = (avail - total) / auto;
+        for (c, w) in cols.iter().zip(widths.iter_mut()) {
+            if l.width(c).is_none() {
+                *w = (*w * (1. + k)).floor();
+            }
+        }
+        widths
+    }
+
+    /// 案 J: 表の枠を表の幅までに縮める（右に空の箱を残さない）。
+    pub(super) fn frame_w(&self, total: f32) -> Option<f32> {
+        (VARIANT == b'J').then_some(total + crate::widgets::BAR_GUTTER + 2.)
+    }
+
+    /// すべての列の手で決めた幅を外して、内容に合わせる（固定した列はそのまま）。
     fn auto_all(&mut self, cx: &mut Context<Self>) {
         self.st.patch(&self.tgt, &["widths"], |l| {
             let locks = l.locks.clone();
@@ -423,9 +419,9 @@ impl LotTable {
         self.rerender(cx);
     }
 
-    /// 案 C・E の小窓の足し（案 C: 全部の列を内容に合わせる・見えている行。案 E: 密度の型）。
+    /// 案 H: 小窓の頭に、詰め具合と行間をまとめた型の札（絵・見える行の数）。
     fn look_extra_top(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if VARIANT != b'E' {
+        if VARIANT != b'H' {
             return None;
         }
         let l = self.look;
@@ -436,7 +432,7 @@ impl LotTable {
             let on = l.pad == pad && l.overflow == ov && l.gap == gap;
             let n = self.rows_visible(&lk);
             // 絵: 行の高さと余白を縮めて描いた 3 行
-            let rh = lk.row_h(1) * 0.5;
+            let rh = lk.row_h(1) * 0.75;
             let mut pic = div()
                 .w_full()
                 .flex()
@@ -446,7 +442,7 @@ impl LotTable {
                 .border_color(rgb(pal::LINE2))
                 .rounded(u(4.))
                 .overflow_hidden();
-            for k in 0..3 {
+            for k in 0..4 {
                 pic = pic.child(
                     div()
                         .h(px(rh))
@@ -480,7 +476,7 @@ impl LotTable {
                         }
                     })
                     // 絵の高さは型ごとに違うので、絵の場所をいちばん高い型の高さに取って名前の段を揃える
-                    .child(div().h(px(Look { gap: 4, ..l }.row_h(1) * 1.5 + 2.)).child(pic))
+                    .child(div().h(px(Look { gap: 4, ..l }.row_h(1) * 3.0 + 2.)).overflow_hidden().child(pic))
                     .child(
                         div()
                             .flex()
@@ -503,10 +499,8 @@ impl LotTable {
         Some(cards.into_any_element())
     }
 
+    /// 小窓の下: 見えている行の数と、列の幅をまとめて内容に合わせる。
     fn look_extra_bottom(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if VARIANT != b'C' {
-            return None;
-        }
         let n = {
             let l = self.st.get(&self.tgt);
             l.widths.keys().filter(|c| !l.locks.contains(c)).count()
@@ -521,73 +515,10 @@ impl LotTable {
                 .border_color(rgb(pal::LINE2))
                 .child(div().w(u(96.)).flex_none().text_color(rgb(pal::SUB)).font_weight(FontWeight::BOLD).child("列の幅"))
                 .child(
-                    crate::widgets::btn("lkAutoAll", format!("すべての列を内容に合わせる（手で決めた {n} 列）"))
+                    crate::widgets::btn("lkAutoAll", if n > 0 { format!("すべての列を内容に合わせる（手で決めた {n} 列）") } else { "すべての列を内容に合わせる".to_string() })
                         .tooltip(tip("見出しの取っ手で決めた幅を外し、見出しと値に合わせて詰め直します（固定した列はそのまま）"))
                         .on_click(cx.listener(|me, _, _, cx| me.auto_all(cx))),
                 )
-                .into_any_element(),
-        )
-    }
-
-    /// 案 D: 見出しの右クリックに「表の見せ方」の段（詰め具合・行間・ここまで左に固定）。
-    pub(super) fn look_menu(&mut self, col: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if VARIANT != b'D' {
-            return None;
-        }
-        let l = self.look;
-        let cap = |s: &str| {
-            div()
-                .px(u(12.))
-                .pt(u(6.))
-                .pb(u(2.))
-                .text_size(u(fs::XS))
-                .text_color(rgb(pal::SUB))
-                .font_weight(FontWeight::BOLD)
-                .child(s.to_string())
-        };
-        let mut packs = crate::widgets::seg();
-        for (i, (name, pad, ov)) in PACKS.iter().enumerate() {
-            let (pad, ov) = (*pad, *ov);
-            packs = packs.child(crate::widgets::seg_btn(SharedString::from(format!("lkMP{i}")), *name, l.pack() == Some(i)).on_click(
-                cx.listener(move |me, _, _, cx| {
-                    let look = Look { pad, overflow: ov, ..me.look };
-                    me.put_look(look, cx);
-                }),
-            ));
-        }
-        let mut gaps = crate::widgets::seg();
-        for (i, (name, _)) in GAPS.iter().enumerate() {
-            let g = i + 1;
-            let short = ["最小", "詰", "ふつう", "広", "最大"][i];
-            gaps = gaps.child(
-                crate::widgets::seg_btn(SharedString::from(format!("lkMG{i}")), short, l.gap == g).tooltip(tip(*name)).on_click(
-                    cx.listener(move |me, _, _, cx| {
-                        let look = Look { gap: g, ..me.look };
-                        me.put_look(look, cx);
-                    }),
-                ),
-            );
-        }
-        let i = self.view.as_ref().and_then(|v| v.cols.iter().position(|c| c == col)).unwrap_or(0);
-        let n = (i + 1).min(FREEZE_MAX);
-        let fz = if l.freeze == n { "左の固定を外す".to_string() } else { format!("ここまで（{}列）を左に固定", n) };
-        let to = if l.freeze == n { 0 } else { n };
-        Some(
-            div()
-                .flex()
-                .flex_col()
-                .child(div().h(px(1.)).my(u(4.)).bg(rgb(pal::LINE2)))
-                .child(cap("表の見せ方: 詰め具合（この PC・どの表も）"))
-                .child(div().px(u(12.)).py(u(3.)).child(packs))
-                .child(cap("行間"))
-                .child(div().px(u(12.)).py(u(3.)).child(gaps))
-                .child(div().id("lkMFz").px(u(12.)).py(u(5.)).cursor_pointer().hover(|s| s.bg(rgb(pal::ACCBG))).child(fz).on_click(
-                    cx.listener(move |me, _, _, cx| {
-                        let look = Look { freeze: to, ..me.look };
-                        me.menu = None;
-                        me.put_look(look, cx);
-                    }),
-                ))
                 .into_any_element(),
         )
     }
