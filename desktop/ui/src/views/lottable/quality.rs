@@ -722,18 +722,20 @@ impl LotTable {
         }
     }
 
-    /// 帯（表・数・検索・条件・元の様子・読み直す・表示列・書き出し）と、条件の札の段
-    pub(super) fn q_bar(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let ready = !self.cols.is_empty();
-        let t = self.table();
+    /// 当たる件数の字（読んである行が少なければ添える）
+    fn q_count_text(&self) -> String {
         let q = self.qs_ref();
-        let dis = |b: Stateful<Div>| if ready { b } else { b.opacity(0.45).cursor_default() };
-        let count = match q.count {
+        match q.count {
             Some(n) if q.rows.len() < n => format!("{} 件（{} 件を表示）", fmt_n(n as u64), fmt_n(q.rows.len() as u64)),
             Some(n) => format!("{} 件", fmt_n(n as u64)),
             None => String::new(),
-        };
-        let table = div()
+        }
+    }
+
+    /// 帯の部品: 見ている表（表が 2 つ以上なら押して選べる）
+    fn q_table_pick(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let q = self.qs_ref();
+        div()
             .id("qTable")
             .flex()
             .flex_none()
@@ -750,17 +752,140 @@ impl LotTable {
                     .cursor_pointer()
                     .tooltip(tip("ほかの表を選ぶ"))
                     .on_click(cx.listener(|this, e: &ClickEvent, _, cx| this.q_open(PopKind::Tables, e.position(), cx)))
-            });
+            })
+    }
+
+    /// 帯の部品: 元データの札（無ければ None）
+    fn q_source(&self) -> Option<Stateful<Div>> {
         let (src, tone, src_tip) = self.q_source_flag();
-        let n_on = q.conds.iter().filter(|c| c.on).count();
+        (!src.is_empty()).then(|| div().id("qSrc").flex_none().child(crate::widgets::flag(src, tone)).tooltip(tip(src_tip)))
+    }
+
+    /// 帯の部品: 「＋ 条件」（条件を作るの小窓）
+    fn q_cond_btn(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let n_on = self.qs_ref().conds.iter().filter(|c| c.on).count();
+        let b = btn("qCond", if n_on > 0 { format!("＋ 条件（{n_on}）") } else { "＋ 条件".into() });
+        self.q_ready(b)
+            .tooltip(tip("列・比べ方・値で絞る（登録した条件もここから）。列の見出しを右押しすると、その列の値で絞れます"))
+            .on_click(cx.listener(|this, e: &ClickEvent, _, cx| this.q_open(PopKind::Build, e.position(), cx)))
+    }
+
+    /// 読めるまでは押せない見た目
+    fn q_ready(&self, b: Stateful<Div>) -> Stateful<Div> {
+        if self.cols.is_empty() {
+            b.opacity(0.45).cursor_default()
+        } else {
+            b
+        }
+    }
+
+    /// 帯の部品: 読み直す・表示列・CSV・Excel
+    fn q_actions(&self, cx: &mut Context<Self>) -> Div {
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(u(8.))
+            .child(
+                self.q_ready(btn("qReload", "↻ 読み直す"))
+                    .tooltip(tip(
+                        "元の品質データが変わっていないか今すぐ確かめ、変わっていれば写し直して読み直す（ふだんは 1 分ごとに確かめます）",
+                    ))
+                    .on_click(cx.listener(|this, _, _, cx| this.reload(cx))),
+            )
+            .child(
+                self.q_ready(btn("lvCols", "表示列…"))
+                    .tooltip(tip("出す列・並び・表示名・幅・値の整え方・計算で作る列・読み替え（ロット表と同じ表示列の設定）"))
+                    .on_click(cx.listener(|this, _, _, cx| this.open_cols(cx))),
+            )
+            .child(
+                self.q_ready(btn("lvCsv", "CSV"))
+                    .tooltip(tip("いまの検索・条件・並びに当たる全件を、表示列の見え方のまま CSV で保存"))
+                    .on_click(cx.listener(|this, _, w, cx| this.export("csv", w, cx))),
+            )
+            .child(
+                self.q_ready(btn_primary("lvXlsx", "Excel に出力"))
+                    .tooltip(tip("いまの検索・条件・並びに当たる全件を、表示列の見え方のまま Excel（.xlsx）で保存"))
+                    .on_click(cx.listener(|this, _, w, cx| this.export("xlsx", w, cx))),
+            )
+    }
+
+    /// 条件の札 1 つ（押すと一時的に外す／効かせる・× で消す。外した札は ○ と取り消し線〈色だけで分けない〉）
+    fn q_chip(&self, i: usize, c: &Cond, t: &Table, cx: &mut Context<Self>) -> Stateful<Div> {
+        let label = c.text(t.label(&c.column));
+        let on = c.on;
+        div()
+            .id(("qChip", i))
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(u(4.))
+            .pl(u(8.))
+            .pr(u(2.))
+            .py(u(1.))
+            .rounded(u(12.))
+            .border_1()
+            .border_color(rgb(if on { pal::ACC } else { pal::LINE }))
+            .bg(rgb(if on { pal::ACCBG } else { pal::PANE }))
+            .text_size(u(fs::SM))
+            .whitespace_nowrap()
+            .cursor_pointer()
+            .tooltip(tip(if on {
+                "押すと一時的に外す（消さない）"
+            } else {
+                "外している条件。押すと効かせる"
+            }))
+            .on_click(cx.listener(move |this, _, _, cx| this.q_set_conds(|v| v[i].on = !v[i].on, cx)))
+            .child(div().text_color(rgb(if on { pal::ACC } else { pal::FAINT })).child(if on { "✓" } else { "○" }))
+            .child(div().text_color(rgb(if on { pal::TXT } else { pal::FAINT })).when(!on, |d| d.line_through()).child(label))
+            .child(
+                div()
+                    .id(("qChipX", i))
+                    .px(u(5.))
+                    .rounded(u(9.))
+                    .text_color(rgb(pal::SUB))
+                    .hover(|s| s.bg(rgb(pal::DANGER_BG)).text_color(rgb(pal::DANGER)))
+                    .tooltip(tip("この条件を消す"))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.q_set_conds(
+                            |v| {
+                                v.remove(i);
+                            },
+                            cx,
+                        )
+                    }))
+                    .child("×"),
+            )
+    }
+
+    /// 条件の札をすべて（と「すべて外す」）
+    fn q_chips(&self, t: &Table, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let conds = self.qs_ref().conds.clone();
+        let mut out: Vec<AnyElement> = conds.iter().enumerate().map(|(i, c)| self.q_chip(i, c, t, cx).into_any_element()).collect();
+        if !conds.is_empty() {
+            out.push(
+                crate::widgets::btn_link("qClear", "すべて外す")
+                    .on_click(cx.listener(|this, _, _, cx| this.q_set_conds(|v| v.clear(), cx)))
+                    .into_any_element(),
+            );
+        }
+        out
+    }
+
+    /// 帯（表・数・検索・条件・元の様子・読み直す・表示列・書き出し）と、条件の札の段
+    pub(super) fn q_bar(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.table();
+        let loading = self.qs_ref().loading;
+        let has = !self.qs_ref().conds.is_empty();
         let row1 = div()
             .flex()
             .flex_wrap()
             .items_center()
             .gap(u(8.))
-            .child(table)
-            .child(div().min_w_0().truncate().text_color(rgb(pal::SUB)).text_size(u(fs::SM)).child(count))
-            .when(q.loading, |d| d.child(div().text_size(u(fs::SM)).text_color(rgb(pal::ACC)).child("読んでいます…")))
+            .child(self.q_table_pick(cx))
+            .child(div().min_w_0().truncate().text_color(rgb(pal::SUB)).text_size(u(fs::SM)).child(self.q_count_text()))
+            .when(loading, |d| d.child(div().text_size(u(fs::SM)).text_color(rgb(pal::ACC)).child("読んでいます…")))
             .child(
                 div()
                     .flex()
@@ -769,90 +894,12 @@ impl LotTable {
                     .items_center()
                     .gap(u(8.))
                     .min_w(u(640.))
-                    .when(!src.is_empty(), |d| d.child(div().id("qSrc").child(crate::widgets::flag(src, tone)).tooltip(tip(src_tip))))
+                    .children(self.q_source())
                     .child(div().flex_1().min_w(u(120.)).max_w(u(300.)).child(Input::new(&self.search)))
-                    .child(
-                        dis(btn("qCond", if n_on > 0 { format!("＋ 条件（{n_on}）") } else { "＋ 条件".into() }))
-                            .tooltip(tip("列・比べ方・値で絞る（登録した条件もここから）。列の見出しを右押しすると、その列の値で絞れます"))
-                            .on_click(cx.listener(|this, e: &ClickEvent, _, cx| this.q_open(PopKind::Build, e.position(), cx))),
-                    )
-                    .child(
-                        dis(btn("qReload", "↻ 読み直す"))
-                            .tooltip(tip("元の品質データが変わっていないか今すぐ確かめ、変わっていれば写し直して読み直す（ふだんは 1 分ごとに確かめます）"))
-                            .on_click(cx.listener(|this, _, _, cx| this.reload(cx))),
-                    )
-                    .child(
-                        dis(btn("lvCols", "表示列…"))
-                            .tooltip(tip("出す列・並び・表示名・幅・値の整え方・計算で作る列・読み替え（ロット表と同じ表示列の設定）"))
-                            .on_click(cx.listener(|this, _, _, cx| this.open_cols(cx))),
-                    )
-                    .child(
-                        dis(btn("lvCsv", "CSV"))
-                            .tooltip(tip("いまの検索・条件・並びに当たる全件を、表示列の見え方のまま CSV で保存"))
-                            .on_click(cx.listener(|this, _, w, cx| this.export("csv", w, cx))),
-                    )
-                    .child(
-                        dis(btn_primary("lvXlsx", "Excel に出力"))
-                            .tooltip(tip("いまの検索・条件・並びに当たる全件を、表示列の見え方のまま Excel（.xlsx）で保存"))
-                            .on_click(cx.listener(|this, _, w, cx| this.export("xlsx", w, cx))),
-                    ),
+                    .child(self.q_cond_btn(cx))
+                    .child(self.q_actions(cx)),
             );
-        // 条件の札（押すと一時的に外す／効かせる・× で消す）
-        let mut chips = div().flex().flex_wrap().items_center().gap(u(6.));
-        for (i, c) in q.conds.iter().enumerate() {
-            let label = c.text(t.label(&c.column));
-            let on = c.on;
-            chips = chips.child(
-                div()
-                    .id(("qChip", i))
-                    .flex()
-                    .items_center()
-                    .gap(u(4.))
-                    .pl(u(8.))
-                    .pr(u(2.))
-                    .py(u(1.))
-                    .rounded(u(12.))
-                    .border_1()
-                    .border_color(rgb(if on { pal::ACC } else { pal::LINE }))
-                    .bg(rgb(if on { pal::ACCBG } else { pal::PANE }))
-                    .text_size(u(fs::SM))
-                    .whitespace_nowrap()
-                    .cursor_pointer()
-                    .tooltip(tip(if on {
-                        "押すと一時的に外す（消さない）"
-                    } else {
-                        "外している条件。押すと効かせる"
-                    }))
-                    .on_click(cx.listener(move |this, _, _, cx| this.q_set_conds(|v| v[i].on = !v[i].on, cx)))
-                    .child(div().text_color(rgb(if on { pal::ACC } else { pal::FAINT })).child(if on { "✓" } else { "○" }))
-                    .child(div().text_color(rgb(if on { pal::TXT } else { pal::FAINT })).when(!on, |d| d.line_through()).child(label))
-                    .child(
-                        div()
-                            .id(("qChipX", i))
-                            .px(u(5.))
-                            .rounded(u(9.))
-                            .text_color(rgb(pal::SUB))
-                            .hover(|s| s.bg(rgb(pal::DANGER_BG)).text_color(rgb(pal::DANGER)))
-                            .tooltip(tip("この条件を消す"))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.q_set_conds(
-                                    |v| {
-                                        v.remove(i);
-                                    },
-                                    cx,
-                                )
-                            }))
-                            .child("×"),
-                    ),
-            );
-        }
-        if !q.conds.is_empty() {
-            chips = chips.child(
-                crate::widgets::btn_link("qClear", "すべて外す")
-                    .on_click(cx.listener(|this, _, _, cx| this.q_set_conds(|v| v.clear(), cx))),
-            );
-        }
+        let chips = self.q_chips(&t, cx);
         div()
             .flex()
             .flex_col()
@@ -863,7 +910,7 @@ impl LotTable {
             .border_b_1()
             .border_color(rgb(pal::LINE))
             .child(row1)
-            .when(!q.conds.is_empty(), |d| d.child(chips))
+            .when(has, |d| d.child(div().flex().flex_wrap().items_center().gap(u(6.)).children(chips)))
             .into_any_element()
     }
 
