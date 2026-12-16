@@ -11,7 +11,9 @@
 //! ① ロットを引く → ② 何のロットか → ③ 解析条件 → ④ 結果（steps.rs）、
 //! 右に 表の帯 → 表 → 起点（見る順）。
 
+mod cands;
 pub mod data;
+pub mod link;
 mod origins;
 mod panels;
 mod search;
@@ -19,6 +21,7 @@ mod steps;
 mod table;
 
 pub use data::CalcMode;
+pub use link::{go_calc, go_calc_open, InspLot, Link, SoilCand};
 pub use search::{guide, Act, Guide};
 pub use steps::TITLES as STEP_TITLES;
 
@@ -86,6 +89,15 @@ pub struct CalcView {
     soil_src: Option<(String, String, String)>,
     /// /api/calc/masters の答え
     masters: Option<Value>,
+    // ---- 検査データとの結び付け（link.rs）
+    link: Link,
+    /// 結び付けたロットの汚れ位置の候補（検査計の転写候補）
+    cands: Vec<SoilCand>,
+    link_task: Option<Task<()>>,
+    cands_task: Option<Task<()>>,
+    /// 下部の帯の頁（0 から）・帯の幅（入る枚数を決める。測る）
+    dock_page: usize,
+    dock_w: std::rc::Rc<std::cell::Cell<f32>>,
     // ---- 答え
     result: Option<Value>,
     calc_err: Option<String>,
@@ -159,6 +171,10 @@ impl CalcView {
         .detach();
         // 窓を開いたとき、検索欄が空で、開いているロットがあれば、そのロット番号を入れておく（思い出させない）
         cx.subscribe_in(&model(cx), window, |me, _, e: &ModelEvent, window, cx| {
+            if matches!(e, ModelEvent::LotInfo) {
+                // 開いているロットが、計算しているロットと同じロット番号になったら結び付ける
+                me.relink(false, cx);
+            }
             if matches!(e, ModelEvent::ViewChanged | ModelEvent::LotInfo) {
                 if model(cx).read(cx).mode == Mode::Calc && me.query.read(cx).value().trim().is_empty() && me.lot.is_none() {
                     if let Some(no) = open_lot_no(cx) {
@@ -192,6 +208,12 @@ impl CalcView {
             soil_src: None,
             tol,
             masters: None,
+            link: Link::None,
+            cands: vec![],
+            link_task: None,
+            cands_task: None,
+            dock_page: 0,
+            dock_w: Default::default(),
             result: None,
             calc_err: None,
             calc_seq: 0,
@@ -372,6 +394,8 @@ impl CalcView {
             route: String::new(),
             cancelling: false,
         };
+        // 引くのと並べて、検査データのロットを逆引きする（汚れ位置の候補を早く出す）
+        self.relink(false, cx);
         let t = api(cx).send(cx, "POST", "/api/lotdsp/search", json!({"lot_no": lot, "login_window": login_window}));
         let via = if login_window { "LotDsp の窓" } else { "LotDsp" };
         self.search_task = Some(cx.spawn(async move |this, cx| {
@@ -450,6 +474,8 @@ impl CalcView {
                 self.schedule_recalc(cx);
             }
         }
+        // 読めなかったら、結び付けを計算しているロット（前のロット）に戻す（引こうとしたロットの候補を、別のロットに入れない）
+        self.relink(false, cx);
         cx.notify();
     }
 
@@ -469,6 +495,8 @@ impl CalcView {
         self.report = Some((report, via, chrono::Local::now().format("%H:%M").to_string()));
         self.report_open = false;
         self.steps_open = [false; 5];
+        // 作業日の範囲が分かったので、見つかっていなければその範囲で探し直す
+        self.relink(true, cx);
         self.default_found(cx);
     }
 
@@ -860,32 +888,42 @@ impl Render for CalcView {
             .children(lbar);
         let (bg, bbar) = crate::widgets::vbar_auto(&self.body_y);
         let stale = self.stale_lot();
-        let right = div().flex().flex_col().flex_1().min_w_0().min_h_0().bg(rgb(pal::PANE)).child(self.toolbar_el(window, cx)).child(
-            div()
-                .relative()
-                .flex_1()
-                .min_h_0()
-                .child(
-                    div()
-                        .id("calcBody")
-                        .flex()
-                        .flex_col()
-                        .size_full()
-                        .pr(bg)
-                        .overflow_y_scroll()
-                        .track_scroll(&self.body_y)
-                        .children(stale.clone().map(|no| stale_note(&no, true)))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .when(stale.is_some(), |d| d.opacity(STALE_OPACITY))
-                                .child(self.table_el(window, cx))
-                                .child(self.origins_el(cx)),
-                        ),
-                )
-                .children(bbar),
-        );
+        let right = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .bg(rgb(pal::PANE))
+            .child(self.toolbar_el(window, cx))
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .child(
+                        div()
+                            .id("calcBody")
+                            .flex()
+                            .flex_col()
+                            .size_full()
+                            .pr(bg)
+                            .overflow_y_scroll()
+                            .track_scroll(&self.body_y)
+                            .children(stale.clone().map(|no| stale_note(&no, true)))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .when(stale.is_some(), |d| d.opacity(STALE_OPACITY))
+                                    .child(self.table_el(window, cx))
+                                    .child(self.origins_el(cx)),
+                            ),
+                    )
+                    .children(bbar),
+            )
+            // 下部: 検査計の転写候補（画像つき。押すと汚れ位置 A・B に入る）。表と起点を送っても下に留まる
+            .children(self.cands_dock(f32::from(window.viewport_size().height) < cands::LOW_H, cx));
         div().id("calcView").flex().size_full().min_h_0().text_size(u(fs::MD)).child(left).child(right)
     }
 }
@@ -960,6 +998,7 @@ pub(crate) fn shoot_busy(lot: &str, secs: u64, window: &mut Window, cx: &mut App
             route: "direct".into(),
             cancelling: false,
         };
+        c.relink(false, cx);
         cx.notify();
     });
 }
@@ -970,6 +1009,7 @@ pub(crate) fn shoot_rename_lot(no: &str, cx: &mut App) {
         if let Some(l) = c.lot.as_mut() {
             l.insert("lot_no".into(), serde_json::json!(no));
         }
+        c.relink(true, cx);
         cx.notify();
     });
 }
@@ -1063,6 +1103,7 @@ pub fn scenes() -> Vec<Scene> {
                             if let Some(l) = c.lot.as_mut() {
                                 l.insert("lot_no".into(), serde_json::json!(open));
                             }
+                            c.relink(false, cx);
                             c.set_soil(Some(100.0), Some(112.9), w, cx);
                         })
                     });
@@ -1070,6 +1111,73 @@ pub fn scenes() -> Vec<Scene> {
                 .detach();
             },
             settle_ms: 1500,
+        },
+        // 画像を見るでロット番号を押して計算へ入った直後（開いているロットを LotDsp から引いている間。検査計の転写候補はもう出る）
+        Scene {
+            name: "calc-lotno",
+            run: |w, cx| {
+                open_calc(cx);
+                crate::views::views(cx).pairs.update(cx, |p, cx| p.set_img_only(false, cx));
+                let open = open_lot_no(cx).unwrap_or_else(|| "L2610-0042".into());
+                shoot_busy(&open, 3, w, cx);
+            },
+            settle_ms: 1500,
+        },
+        // 開いているロットと同じロットを計算している（検査計の転写候補から汚れ位置 A・B を入れた）
+        Scene {
+            name: "calc-linked",
+            run: |w, cx| {
+                open_calc(cx);
+                // 試験のロットは画像のある組が少ないので、転写候補の場面と同じく画像ありのみを外す
+                crate::views::views(cx).pairs.update(cx, |p, cx| p.set_img_only(false, cx));
+                import_fixture(w, cx);
+                let h = w.window_handle();
+                cx.spawn(async move |cx| {
+                    cx.background_executor().timer(std::time::Duration::from_millis(700)).await;
+                    let _ = h.update(cx, |_, _, cx| {
+                        let open = open_lot_no(cx).unwrap_or_else(|| "L2610-0042".into());
+                        shoot_rename_lot(&open, cx);
+                    });
+                    cx.background_executor().timer(std::time::Duration::from_millis(900)).await;
+                    let _ = h.update(cx, |_, w, cx| {
+                        crate::views::views(cx).calc.update(cx, |c, cx| c.pick_cand(1, w, cx));
+                    });
+                })
+                .detach();
+            },
+            settle_ms: 2600,
+        },
+        // 別のロット（DL2）を開いていて、計算の画面でロット番号を直に引いた: 検査データを逆引きして結び付けた（同じロット番号が 2 回）
+        Scene {
+            name: "calc-link-found",
+            run: |w, cx| {
+                open_calc(cx);
+                let h = w.window_handle();
+                let t = api(cx).get(cx, "/api/equipments", String::new());
+                cx.spawn(async move |cx| {
+                    let eqs = t.await.unwrap_or_default();
+                    let dl2 = eqs
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .find(|e| e["name"] == "DL2")
+                        .and_then(|e| e["path"].as_str())
+                        .map(str::to_string);
+                    let Some(dl2) = dl2 else { return };
+                    let Ok(t) = h.update(cx, |_, _, cx| api(cx).get(cx, "/api/lots", crate::api::q(&[("path", &dl2)]))) else { return };
+                    let lots = t.await.unwrap_or_default();
+                    let Some(p) = lots["lots"][0]["path"].as_str().map(str::to_string) else { return };
+                    let _ = h.update(cx, |_, _, cx| {
+                        model(cx).update(cx, |m, cx| m.open_lot(crate::model::Lot::from_path(&p, "DL2"), cx));
+                    });
+                    cx.background_executor().timer(std::time::Duration::from_millis(1200)).await;
+                    let _ = h.update(cx, |_, w, cx| import_fixture(w, cx));
+                    cx.background_executor().timer(std::time::Duration::from_millis(700)).await;
+                    let _ = h.update(cx, |_, _, cx| shoot_rename_lot("L2610-0042", cx));
+                })
+                .detach();
+            },
+            settle_ms: 4000,
         },
         Scene {
             name: "calc-pitch",

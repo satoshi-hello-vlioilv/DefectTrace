@@ -189,17 +189,9 @@ fn os_err(e: &std::io::Error) -> String {
     }
 }
 
-/// 共有の置き場: 設定の filters_shared_dir、無ければ 更新の置き場のアプリのフォルダ\shared。届かなければ None。
+/// 共有の置き場（src/roles.rs の shared_dir。権限の名簿と同じ所）。
 fn shared_dir_of(cfg: &Config) -> Option<PathBuf> {
-    match cfg.str("filters_shared_dir") {
-        s if !s.trim().is_empty() => Some(PathBuf::from(s.trim())),
-        _ => crate::release::locate_source(&cfg.update_source()).ok().map(|(found, _)| {
-            let name = &crate::brand::brand().name;
-            let app =
-                if found.file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(name)) { found } else { found.join(name) };
-            app.join("shared")
-        }),
-    }
+    crate::roles::shared_dir(cfg)
 }
 
 impl App {
@@ -232,6 +224,29 @@ impl App {
             calc: Default::default(),
             lotdsp,
         })
+    }
+
+    /// だれか・開発者か（共有の権限の名簿と設定の release_users。src/roles.rs）。
+    pub fn who(&self) -> crate::config::Who {
+        crate::roles::who(&self.cfg)
+    }
+
+    /// 権限（開発者の名簿）。GET: いまの名簿と、だれか。POST {developers: [ログイン名]}: 決める（開発者だけ）。
+    fn roles_api(&self, method: &str, b: &Value) -> R {
+        let shared = self.shared_dir();
+        let r = crate::roles::Roles { home: &self.cfg.home, shared: shared.as_deref() };
+        let mut v = match method {
+            "POST" => {
+                let names: Vec<String> = strs(&b["developers"]);
+                r.set(&names, &self.who()).map_err(|e| Reply::error(403, &e))?
+            }
+            _ => r.get(),
+        };
+        let who = self.who();
+        v["me"] = json!({"login": who.login, "developer": who.developer});
+        v["configUsers"] = json!(self.cfg.strs("release_users"));
+        v["everyone"] = json!(who.users.is_empty());
+        Ok(Reply::json(&v))
     }
 
     /// 共有の置き場（既定・共有のフィルタ・表示の初期値）。探すのは 60 秒に 1 度（shared_dir_of）。
@@ -490,7 +505,7 @@ impl App {
     /// 欠陥のフィルタ: 一覧（GET）・保存（POST {scope, filter}）・消す（DELETE ?scope&id）・使える項目（GET fields?lot）・
     /// 当てる（POST apply {lot, g, filters: [...]} → 満たす欠陥の画像の名前と欠陥の番号）
     fn filters_api(&self, method: &str, path: &str, a: &Args, b: &Value) -> R {
-        let who = self.cfg.who();
+        let who = self.who();
         let fail = |e: String| Reply::error(400, &e);
         match (method, path) {
             ("GET", "/api/filters") => {
@@ -554,6 +569,8 @@ impl App {
             ("GET", "/api/children") => self.children(&a),
             ("POST", "/api/lotsum") => Ok(self.lotsum_many(&b)),
             ("GET", "/api/lots") => self.lots_list(&a),
+            (m, "/api/roles") => self.roles_api(m, &b),
+            ("POST", "/api/findlot") => Ok(Reply::json(&self.find_lot(&b))),
             ("POST", "/api/lotcols") => Ok(Reply::json(&crate::lotlist::columns(self, &strs(&b["paths"])))),
             ("POST", "/api/lotrows") => Ok(self.lot_rows(&b)),
             // LotScope から持ち込んだ部品（shared.js）が画面の設定の控えを送る先。DefectTrace は設定を窓の保存（localStorage）にだけ置くので、受けて返すだけ
@@ -609,7 +626,7 @@ impl App {
     /// 置き場は共有の置き場の presence（program/docs/APP-MANAGEMENT.md）。届かなければ shared: false で答え、何も書かない。
     fn presence_api(&self, method: &str, path: &str, a: &Args, b: &Value) -> R {
         use crate::presence as pr;
-        let who = self.cfg.who();
+        let who = self.who();
         let version = env!("CARGO_PKG_VERSION");
         let shared = self.shared_dir();
         let dir = shared.as_deref().map(pr::dir_of);
@@ -672,7 +689,7 @@ impl App {
 
     /// 表示の初期値: 見る（GET）・いまの表示を開発者の初期値にする（POST）・やめてアプリの物に戻す（DELETE）。
     fn pins_default(&self, method: &str) -> R {
-        let who = self.cfg.who();
+        let who = self.who();
         let shared = self.shared_dir();
         let ini = crate::pins::Initial { home: &self.cfg.home, shared: shared.as_deref() };
         let r = match method {
@@ -756,6 +773,19 @@ impl App {
             }
         });
         Reply::json(&Value::Object(out.into_inner().unwrap()))
+    }
+
+    /// ロット番号から検査データのロットを引く（設備の置き場の下を新しい順に。src/findlot.rs）。
+    /// 体: {lot_no, from?: "YYYY-MM-DD", to?, max_lots?}
+    pub fn find_lot(&self, b: &Value) -> Value {
+        let roots: Vec<(String, PathBuf)> = self.cfg.v["equipments"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|e| Some((e["name"].as_str().unwrap_or("").to_string(), PathBuf::from(e["path"].as_str()?))))
+            .collect();
+        let ask = crate::findlot::Ask::from_json(b, chrono::Local::now().date_naive());
+        crate::findlot::find(self, &roots, &self.lot_re, &ask)
     }
 
     /// リスト表示: 木の節の下のロット（新しい順）。

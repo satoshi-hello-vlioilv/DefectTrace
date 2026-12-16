@@ -10,10 +10,12 @@ use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-/// 取り置いた画像（縮小 /thumb・原寸 /img）。鍵は「ロット|まとまり|種類|cab/name」。ロットが変わったら捨てる。
+/// 取り置いた画像（縮小 /thumb・原寸 /img）。鍵は「ロット|まとまり|種類|cab/name」。取り置くのは新しく使った 2 ロットまで
+/// （開いているロットと、転写・ピッチ計算が結び付けた検査データのロット）。3 つ目のロットを使うと、いちばん前に使ったロットの分を捨てる。
 #[derive(Default)]
 struct Thumbs {
-    lot: String,
+    /// 取り置いているロット（前に使った順）
+    lots: Vec<String>,
     /// None: 読んでいる途中・読めなかった
     got: HashMap<String, Option<Arc<Image>>>,
     /// 読み終えたら描き直す部（読んでいる途中に欲しがった物）
@@ -21,18 +23,40 @@ struct Thumbs {
 }
 impl Global for Thumbs {}
 
-/// 画像 key（cab/name）の縮小画像（full: 原寸 /img）。まだ無ければ読み始め、読めたら who を描き直す。
+/// 取り置くロットの数。
+const KEEP_LOTS: usize = 2;
+
+impl Thumbs {
+    /// ロット lot を使う（前に使った順の最後へ。あふれたロットの画像を捨てる）。
+    fn touch(&mut self, lot: &str) {
+        if self.lots.last().map(String::as_str) == Some(lot) {
+            return;
+        }
+        self.lots.retain(|l| l != lot);
+        self.lots.push(lot.to_string());
+        while self.lots.len() > KEEP_LOTS {
+            let old = format!("{}|", self.lots.remove(0));
+            self.got.retain(|k, _| !k.starts_with(&old));
+            self.wait.retain(|k, _| !k.starts_with(&old));
+        }
+    }
+}
+
+/// 画像 key（cab/name）の縮小画像（full: 原寸 /img）。開いているロットの物。まだ無ければ読み始め、読めたら who を描き直す。
 pub fn image_of(key: &str, full: bool, who: EntityId, cx: &mut App) -> Option<Arc<Image>> {
     let m = model(cx).read(cx);
     let (Some(lot), g) = (m.lot.clone(), m.group.clone().unwrap_or_else(|| "img".into())) else { return None };
+    image_in(&lot.path, &g, key, full, who, cx)
+}
+
+/// ロット lot（開いていなくてよい）の、まとまり g の画像 key（cab/name）。まだ無ければ読み始め、読めたら who を描き直す。
+pub fn image_in(lot: &str, g: &str, key: &str, full: bool, who: EntityId, cx: &mut App) -> Option<Arc<Image>> {
     if !cx.has_global::<Thumbs>() {
         cx.set_global(Thumbs::default());
     }
     let t = cx.global_mut::<Thumbs>();
-    if t.lot != lot.path {
-        *t = Thumbs { lot: lot.path.clone(), ..Thumbs::default() };
-    }
-    let k = format!("{g}|{}|{key}", if full { "img" } else { "thumb" });
+    t.touch(lot);
+    let k = format!("{lot}|{g}|{}|{key}", if full { "img" } else { "thumb" });
     if let Some(v) = t.got.get(&k) {
         if v.is_none() {
             let w = t.wait.entry(k).or_default();
@@ -45,14 +69,14 @@ pub fn image_of(key: &str, full: bool, who: EntityId, cx: &mut App) -> Option<Ar
     t.got.insert(k.clone(), None);
     t.wait.insert(k.clone(), vec![who]);
     let (cab, name) = key.split_once('/').unwrap_or(("", key));
-    let query = crate::api::q(&[("lot", &lot.path), ("g", &g), ("cab", cab), ("name", name)]);
+    let query = crate::api::q(&[("lot", lot), ("g", g), ("cab", cab), ("name", name)]);
     let task = api(cx).image(cx, if full { "/img" } else { "/thumb" }, query);
-    let path = lot.path.clone();
     cx.spawn(async move |cx| {
         let r = task.await.ok();
         cx.update(|cx| {
             let t = cx.global_mut::<Thumbs>();
-            if t.lot != path {
+            // 待つ間にあふれて捨てたロットなら入れない
+            if !t.got.contains_key(&k) {
                 return;
             }
             t.got.insert(k.clone(), r);
@@ -67,10 +91,17 @@ pub fn image_of(key: &str, full: bool, who: EntityId, cx: &mut App) -> Option<Ar
 
 /// 画像の枠（w×h。暗い地に画像を収める。無ければ「画像なし」）。読んでいる間は地だけ。
 pub fn thumb_box(key: Option<&str>, w: f32, h: f32, full: bool, who: EntityId, cx: &mut App) -> Div {
+    let m = model(cx).read(cx);
+    let lot = m.lot.as_ref().map(|l| (l.path.clone(), m.group.clone().unwrap_or_else(|| "img".into())));
+    thumb_box_in(lot.as_ref().map(|(l, g)| (l.as_str(), g.as_str())), key, w, h, full, who, cx)
+}
+
+/// `thumb_box` のロットを決めた物（lot: ロットとまとまり。無ければ画像を読まない）。
+pub fn thumb_box_in(lot: Option<(&str, &str)>, key: Option<&str>, w: f32, h: f32, full: bool, who: EntityId, cx: &mut App) -> Div {
     let d = div().flex().flex_none().items_center().justify_center().w(px(w)).h(px(h)).bg(rgb(col::THUMB_BG)).overflow_hidden();
     match key {
         None => d.text_color(rgb(col::THUMB_TXT)).text_size(u(fs::XS)).child("画像なし"),
-        Some(k) => match image_of(k, full, who, cx) {
+        Some(k) => match lot.and_then(|(l, g)| image_in(l, g, k, full, who, cx)) {
             Some(im) => d.child(img(im).size_full().object_fit(ObjectFit::Contain)),
             None => d,
         },

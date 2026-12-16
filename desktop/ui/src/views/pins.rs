@@ -67,6 +67,36 @@ pub fn pin_of(pid: &str, cx: &App) -> Option<Value> {
     model(cx).read(cx).pins.iter().find(|p| p["id"] == pid).cloned()
 }
 
+/// ロット番号の項目か（条件の XML の roll_info のコメント 0。一覧・サマリの「ロットNo」と同じ値。名前を変えても見分ける）。
+pub fn is_lot_no_pin(p: &Value) -> bool {
+    let (file, key) = (p["file"].as_str().unwrap_or(""), p["key"].as_str().unwrap_or(""));
+    file.to_lowercase().starts_with("cond/cond")
+        && (key.ends_with("roll_info/comments/comment[0]@value") || key.ends_with("roll_info/comments/comment@value"))
+}
+
+/// ロット番号の値を、押すと転写・ピッチ計算へ移るリンクにする（ロット番号の項目でなければ、字のまま）。
+/// 札・行のドラッグとダブルクリック（名前と書式）は、名前の所で続けて使える（値を押したときだけ移る）。
+fn lot_no_value(full: Option<&Value>, place: &str, value: String, text: Div) -> AnyElement {
+    let no = value.trim().to_string();
+    if no.is_empty() || !full.is_some_and(is_lot_no_pin) {
+        return text.into_any_element();
+    }
+    text.id(ElementId::Name(format!("lotno-{place}").into()))
+        .flex()
+        .items_center()
+        .gap(u(4.))
+        .text_color(rgb(pal::ACC))
+        .cursor_pointer()
+        .hover(|s| s.underline())
+        .tooltip(tip(format!("{no} の転写・ピッチ計算へ（LotDsp から引き、この検査データの転写候補を画像つきで出します）")))
+        .on_click(move |_, w, cx| {
+            cx.stop_propagation();
+            crate::views::calc::go_calc(&no, w, cx);
+        })
+        .child(div().flex_none().text_size(u(fs::XS)).child("⇔"))
+        .into_any_element()
+}
+
 /// 表示の初期値に入っている項目か（初期の項目と足した物の見分け）。
 pub fn is_ini(pid: &str, cx: &App) -> bool {
     model(cx).read(cx).ini["pins"].as_array().is_some_and(|a| a.iter().any(|p| p["id"] == pid))
@@ -546,17 +576,16 @@ pub fn chip(pid: &str, label: &str, value: Option<String>, place: &'static str, 
         );
     }
     if let Some(v) = value {
-        let v = if v.is_empty() { "—".to_string() } else { v };
-        c = c.child(
-            div()
-                .min_w_0()
-                .overflow_hidden()
-                .text_ellipsis()
-                .font_family(mono_font())
-                .text_color(rgb(pal::TXT))
-                .when(big, |d| d.font_weight(FontWeight::BOLD))
-                .child(v),
-        );
+        let shown = if v.is_empty() { "—".to_string() } else { v.clone() };
+        let text = div()
+            .min_w_0()
+            .overflow_hidden()
+            .text_ellipsis()
+            .font_family(mono_font())
+            .text_color(rgb(pal::TXT))
+            .when(big, |d| d.font_weight(FontWeight::BOLD))
+            .child(shown);
+        c = c.child(lot_no_value(full.as_ref(), place, v, text));
     }
     let (p1, p2) = (id.clone(), id.clone());
     c = c
@@ -646,7 +675,12 @@ pub fn pin_row(pid: &str, label: &str, value: &str, num: Option<f64>, place: Opt
     let label = if label.is_empty() { "（無題）".to_string() } else { label.to_string() };
     k = k.child(label.clone());
     // 名前・値は省かずに折り返す（版 4.14 の table.kv td: overflow-wrap:anywhere・上に揃える）
-    let v = div().flex_1().min_w_0().when(right, |d| d.text_right().font_family(mono_font())).child(text);
+    let v = div().flex_1().min_w_0().when(right, |d| d.text_right().font_family(mono_font())).child(lot_no_value(
+        full.as_ref(),
+        place.unwrap_or("x"),
+        value.to_string(),
+        div().child(text),
+    ));
     let mut row = div()
         .id(ElementId::Name(format!("row-{pl}-{pid}").into()))
         .group(group.clone())

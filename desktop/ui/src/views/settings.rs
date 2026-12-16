@@ -10,6 +10,7 @@
 
 mod fleet;
 mod release;
+mod roles;
 
 use crate::api::{api, Res};
 use crate::model::model;
@@ -43,6 +44,7 @@ pub enum Page {
     Fleet,
     Release,
     History,
+    Roles,
 }
 
 /// 設定の窓。
@@ -78,6 +80,9 @@ pub struct SettingsWindow {
     days: Entity<InputState>,
     /// 入力欄に入れる日数（答えが来たら、次に描くときに入れる。入れるには窓が要る）
     days_pending: Option<String>,
+    /// 権限（/api/roles）と、ログイン名で足す欄
+    roles: Option<Res<Value>>,
+    role_input: Entity<InputState>,
     scroll: ScrollHandle,
     _fleet_poll: Task<()>,
 }
@@ -290,6 +295,8 @@ impl SettingsWindow {
         let badge = cx.new(|_| SettingsBadge { n: 0 });
         cx.set_global(BadgeHandle(badge));
         let days = cx.new(|cx| InputState::new(window, cx).default_value("365"));
+        let role_input = cx.new(|cx| InputState::new(window, cx).placeholder("ログイン名"));
+        cx.observe(&role_input, |_, _, cx| cx.notify()).detach();
         // 管理者は、開いて 1.5 秒後と 5 分ごとに使用状況を読み、要更新の数を見出しのボタンに出す
         let poll = cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_millis(1500)).await;
@@ -325,6 +332,8 @@ impl SettingsWindow {
             rec: None,
             days,
             days_pending: None,
+            roles: None,
+            role_input,
             scroll: ScrollHandle::new(),
             _fleet_poll: poll,
         }
@@ -427,6 +436,7 @@ impl SettingsWindow {
                 self.load_release(true, cx);
             }
             Page::Fleet => {}
+            Page::Roles => self.load_roles(cx),
         }
         cx.notify();
     }
@@ -562,6 +572,7 @@ impl SettingsWindow {
                 .child(tab("tab-fleet", "使用状況", Page::Fleet, (behind > 0).then(|| count_pill(behind.to_string()).into_any_element())))
                 .child(tab("tab-release", "配布", Page::Release, None))
                 .child(tab("tab-history", "使用の履歴", Page::History, None))
+                .child(tab("tab-roles", "権限", Page::Roles, None))
             })
     }
 
@@ -791,6 +802,7 @@ impl Render for SettingsWindow {
             Page::Fleet => self.fleet_page(window, cx),
             Page::Release => self.release_page(window, cx),
             Page::History => self.hist_page(window, cx),
+            Page::Roles => self.roles_page(window, cx),
         };
         let vw = f32::from(window.viewport_size().width);
         let vh = f32::from(window.viewport_size().height);
@@ -858,6 +870,7 @@ pub fn scenes() -> Vec<Scene> {
         Scene { name: "fleet", run: |_, cx| open_at(Page::Fleet, cx), settle_ms: 900 },
         Scene { name: "release", run: |_, cx| open_at(Page::Release, cx), settle_ms: 1200 },
         Scene { name: "settings-history", run: |_, cx| open_at(Page::History, cx), settle_ms: 900 },
+        Scene { name: "settings-roles", run: |_, cx| open_at(Page::Roles, cx), settle_ms: 1200 },
     ]
 }
 

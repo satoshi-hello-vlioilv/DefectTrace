@@ -400,7 +400,7 @@ impl TreeView {
     }
 
     /// ロット path まで木を開いて示す（open: そのロットを開く〈前に開いたロットの復元〉）。
-    fn reveal(&mut self, path: String, open: bool, cx: &mut Context<Self>) {
+    pub fn reveal(&mut self, path: String, open: bool, cx: &mut Context<Self>) {
         let low = path.to_lowercase();
         let Some(start) = self.roots.iter().copied().find(|&r| low.starts_with(&self.nodes[r].path.to_lowercase())) else { return };
         self.restoring = Some(cx.spawn(async move |this, cx| {

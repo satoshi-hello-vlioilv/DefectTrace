@@ -59,7 +59,7 @@ fn with_me(mut v: Value, me: Value, cached_at: Option<&str>) -> Value {
 /// 更新の置き場の設定と、だれか（Windows のログイン名・PC の名前・版を置いてよいか）。
 /// 置いてよいのは、設定の release_users が空ならだれでも（置き場へ書ける人）、あればそこに名前がある人だけ。
 pub fn settings_of(cfg: &dt_core::config::Config) -> Value {
-    let w = cfg.who();
+    let w = dt_core::roles::who(cfg);
     json!({"source": cfg.update_source(), "who": {"login": w.login, "pc": w.pc, "canRelease": w.developer, "users": w.users}})
 }
 
@@ -235,7 +235,7 @@ impl Updater {
     pub fn place(&self, settings: &Value, file_name: &str, body: &[u8]) -> Result<Value, (u16, String)> {
         let b = brand();
         if settings["who"]["canRelease"] != true {
-            return Err((403, "版を置けるのは、設定（config.json）の release_users に名前がある人だけです。".into()));
+            return Err((403, "版を置けるのは、開発者（設定の窓の「権限」の頁で決めた人）だけです。".into()));
         }
         let (found, _) = release::locate_source(settings["source"].as_str().unwrap_or("")).map_err(|e| (400, e))?;
         {
@@ -265,7 +265,7 @@ impl Updater {
     /// 配る版を決める（POST /__desktop/release/distribute）。
     pub fn distribute(&self, settings: &Value, version: &str) -> Result<Value, (u16, String)> {
         if settings["who"]["canRelease"] != true {
-            return Err((403, "配る版を決められるのは、設定（config.json）の release_users に名前がある人だけです。".into()));
+            return Err((403, "配る版を決められるのは、開発者（設定の窓の「権限」の頁で決めた人）だけです。".into()));
         }
         let (found, _) = release::locate_source(settings["source"].as_str().unwrap_or("")).map_err(|e| (400, e))?;
         let r = distribute::set_distributed(&found, version, &brand().app_id, &who_of(settings)).map_err(|e| (400, e))?;
@@ -276,7 +276,7 @@ impl Updater {
     /// 推奨アップデートの札を付ける・外す（POST /__desktop/release/recommend {version, on, note}）
     pub fn set_recommended(&self, settings: &Value, version: &str, on: bool, note: &str) -> Result<Value, (u16, String)> {
         if settings["who"]["canRelease"] != true {
-            return Err((403, "推奨の札を付けられるのは、設定（config.json）の release_users に名前がある人だけです。".into()));
+            return Err((403, "推奨の札を付けられるのは、開発者（設定の窓の「権限」の頁で決めた人）だけです。".into()));
         }
         let (found, _) = release::locate_source(settings["source"].as_str().unwrap_or("")).map_err(|e| (400, e))?;
         let r = distribute::set_recommended(&found, &brand().app_id, version, on, note, &who_of(settings)).map_err(|e| (400, e))?;
@@ -287,7 +287,7 @@ impl Updater {
     /// 置いた版を消す（POST /__desktop/release/remove）。配っている版は消さない。
     pub fn remove(&self, settings: &Value, version: &str) -> Result<Value, (u16, String)> {
         if settings["who"]["canRelease"] != true {
-            return Err((403, "版を消せるのは、設定（config.json）の release_users に名前がある人だけです。".into()));
+            return Err((403, "版を消せるのは、開発者（設定の窓の「権限」の頁で決めた人）だけです。".into()));
         }
         let (found, _) = release::locate_source(settings["source"].as_str().unwrap_or("")).map_err(|e| (400, e))?;
         let r = distribute::remove_version(&found, version, &brand().app_id).map_err(|e| (400, e))?;
