@@ -1,0 +1,57 @@
+{
+  "title": "版 5.3.0: 品質異常の画面の絞り込み（条件・固定・プリセット・保存した見方・列で絞り込む・値で絞る面・並べ替え 4 つ・0 件の札）・表示列の段の札・列を作る・保存したルールで列を作るを LotScope の品質データ画面に揃える",
+  "rule": "2026-10-17",
+  "evaluator": "採点の係（別のエージェント。作っていない）。作った後は /home/user/DefectTrace（d238087・版 5.3.0）で xvfb-run -a cargo run -q -p defecttrace-ui --example shoot -- /tmp/claude-0/s/800132266201/scratchpad/score-after --scenes quality,quality-filtered,quality-cond,quality-build,quality-adhoc,quality-values,quality-wild,quality-preset,quality-modal,quality-empty,list-cfg,list-fx-saved --sizes 1728x1152,1536x864,1280x720 で自分で撮った 36 枚のうち 24 枚を Read で直接見た（1728: 全 12 場面、1280: quality-filtered・quality-cond・quality-adhoc・quality-build・quality-values・quality-wild・quality-preset・quality-modal・quality-empty・list-cfg・list-fx-saved、1536: quality-preset・quality-adhoc）。作る前は git worktree で 58d9484 を出し、同じ shoot で 58d9484 に在る場面 quality・quality-filtered・quality-build・quality-values・list-cfg・list-fx・list-rule を /tmp/claude-0/s/800132266201/scratchpad/score-before に撮った 21 枚のうち 7 枚（quality-1728・quality-filtered-1728/1280・quality-build-1728・quality-values-1280・list-cfg-1280・list-rule-1536）を見た。目標は LotScope の現物の撮影 /tmp/claude-0/s/800132266201/scratchpad/ls/（list-light・columns-light・columns-fxpanel-light）と /tmp/claude-0/s/800132266201/scratchpad/lsx/（cond-menu・cond-build・adhoc・empty・vf-crop）。LotScope の窓枠（上の紺の帯・スライサー・色付け・見方・表の見せ方・集計表）は移す対象外として減点しない。ソースは書き換えていない。品質異常の画面の形を決めた記録は無く、案出しの回を持たないため、近い記録として、2026-12-16-calc-link.json が引いている 2026-12-15-calc-print.json を applies に引いた（calc-link.json は案出しの回を持たず、score が引けない）。",
+  "applies": "2026-12-15-calc-print.json",
+  "rounds": [],
+  "baseline": {
+    "作る前（58d9484）": {
+      "score": {
+        "order": 7,
+        "chunk": 7,
+        "hierarchy": 7,
+        "visual": 6,
+        "steps": 7,
+        "effortless": 6,
+        "intuitive": 7,
+        "form": 7,
+        "place": 6,
+        "layout": 7,
+        "tone": 8
+      },
+      "minus": [
+        {
+          "kind": "cut",
+          "where": "score-before/quality-values-1280.png: 値で絞る面の下の右のボタン『値を選んでください』が面の右の縁（x≈1300）から出て切れる"
+        }
+      ],
+      "seen": "作る前（58d9484）。quality-1728: 帯は 1 段で『表 品質 320 件』『元の更新 12/16 06:54』『一覧を検索』『+ 条件』『↻ 読み直す』『表示列…』『CSV』『Excel に出力』が右寄せに並び、LotScope の『検索・プリセット・条件・列で絞り込む … 表示列・Excel』の並びと違う。見出しの下に値で絞る ▾ の段が無く、どの列に絞り込みが効いているかが表の見出しで見えない（filtered-1728 では見出しの色は変わらず、発生日 ▼ だけ）。条件は帯の下の札の段（✓ 発生日:30 日以内・✓ 不良名:キズ・ヘゲ ほか 1 のどれか・○ 設備:CR1 と等しい〈取り消し線〉・すべて外す）で一目で読め、札を押して一時的に止められるのは良い。条件を作る（quality-build-1728）は右上に出る 3 列の小窓（1.列・2.比べ方・3.値の一覧）で、LotScope の『条件を作る』の段（列・比べ方・値・適用・登録）とは形も置き場も違い、登録・固定・組み合わせ（プリセット）は無い。値で絞る（quality-values-1280）は『「不良名」の値で絞る』の小さな面でチェックと件数だけ、並べ替え・（すべて選択）・数の棒・条件で絞る・ワイルドカードの説明が無い。表は 1728 で幅の半分（約 1025px）で右が大きく空く。ロット番号は黒字で押せる物に見えない。表示列の設定（list-cfg-1280）は作った後と同じ形。"
+    }
+  },
+  "built": {
+    "name": "作った後（直し後・版 5.3.0）",
+    "images": "/tmp/claude-0/s/800132266201/scratchpad/score-after2/（直し後の作業ツリー・12 場面×3 サイズ＝36 枚）。比べた物: /tmp/claude-0/s/800132266201/scratchpad/score-after/（前の採点 d238087）・/tmp/claude-0/s/800132266201/scratchpad/score-before/（作る前 58d9484）・LotScope の見本 /tmp/claude-0/s/800132266201/scratchpad/ls/・/tmp/claude-0/s/800132266201/scratchpad/lsx/",
+    "result": {
+      "score": {
+        "order": 8,
+        "chunk": 8,
+        "hierarchy": 8,
+        "visual": 9,
+        "steps": 9,
+        "effortless": 8,
+        "intuitive": 8,
+        "form": 9,
+        "place": 9,
+        "layout": 7,
+        "tone": 8
+      },
+      "minus": [
+        {
+          "kind": "more_steps",
+          "where": "score-before/quality-filtered-1728.png では表の上の札『○ 設備:CR1 と等しい』を押す 1 手で止める・戻すができたが、score-after2/quality-cond-1728.png・1536・1280 では止める・戻すのチェックが条件 ▾ の中（x≈605 の各行の頭）にあり、『条件 ▾ を開く→チェック』の 2 手（1 手増える）。前の採点の『☆ で登録→プリセットから当て直す』よりは大きく減ったが、表の上で 1 手にはなっていない"
+        }
+      ],
+      "seen": "前の採点（75.9 点・減点 −5 見切れ と −2 手が増える）から変わった所: (1) 見切れは消えた。score-after2/quality-filtered-1728・1536・1280 と quality-cond-1728 で、並べ替え・絞り込みが効いても発生日の列は絞る前（quality-1728）と同じ幅のままで、1 行目 L7414D0『2026/12/14 11:45』・最後の行 L7327A0『2026/11/16 16:15』が日時まで全部読める（列の幅を表ごとに覚えて狭めない直し。0 件の quality-empty でも列幅は変わらない）。(2) 条件 ▾ の効いている条件の各行の頭にチェックが付き、外さずに止める・戻すができるようになった（quality-cond-1728/1536/1280）。止めた条件『処置「保留」を含む』は面の灰色・字の灰色＋取り消し線・『止めています』の札で示され、色だけに頼らない（灰色の字は止めた物なので本文のコントラストの減点にしない）。見出しの説明も『3つ。…（ほかに止めているのが 1つ。チェックで戻せます）』と数で言う。帯の『条件 3』は効いている物だけを数える。ただし止める・戻すは条件 ▾ を開いてからの 2 手で、前の版の札の 1 手には戻っていないので −2 は残した（止めている条件があることも帯からは見えないが、一覧に効いている物は正しく出ているので状態が見えないの減点にはしない）。(3) 列で絞り込む（quality-adhoc-1728/1280）の値で絞る段に不良名『「キズ」を含む ▾』が出るようになり、帯の『列で絞り込み中』・見出しの青緑と揃った。0 件（quality-empty）でも段に『「zzzz」を含む』が出る。(4) 値で絞る面（quality-values・wild）の件数の数が太い濃い字になり読みやすくなった。変わらない所: 帯（1 段・LotScope と同じ並び）・件数の行・条件を作る（build）・登録した条件とプリセット（modal）・プリセットの面（preset。1280 で下の『いまの形』が窓の下で切れて見えるが面の中で送れる、は前と同じ判断で減点しない）・表示列の設定（list-cfg）・保存したルールで列を作る（list-fx-saved。試した結果が 1件目・2件目とも『→（空欄）』のまま）。1280・1536・1728 のどれでも帯は 1 段で、ボタンの字の折れ・重なり・新しい見切れは見つからなかった。点はどの項目も前と同じにした: 美しさ（整列・余白 7）は表が 1728 で約 1250px（幅の 6 割）しか使わず右が空くのが変わらない（quality-1728・filtered-1728）。直感的 8 は値で絞る面が押した列（設備）の下でなく重量・発生日の下（x≈413）に出る（values-1728）ことと list-fx-saved の『→（空欄）』が残る。考えさせない 8 は『↻ 読み直す』が帯に無く『元データ 12/16 07:05』の札を押す形のまま。止めた条件が ▾ の中に残る直しは使いやすさを上げるが、帯から 1 手で届かないので手数の点（9）は上げなかった。"
+    }
+  }
+}
