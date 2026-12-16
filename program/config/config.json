@@ -35,6 +35,8 @@
   "defs_dir": "",
   "image_xml_patterns": [],
   "cache_keep_lots": 30,
+  "cache_max_mb": 2048,
+  "cache_max_days": 30,
   "workers": 0,
   "thumb_size": 256,
   "work_info_csv": "",

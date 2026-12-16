@@ -23,6 +23,9 @@ pub fn defaults() -> Value {
         "image_xml_patterns": [],
         "cache_dir": "",
         "cache_keep_lots": 30,
+        // 作業場所の片付け（src/housekeep.rs）: 縮小画像の置き場の量の上限（MB）と、使っていないロットを残す日数
+        "cache_max_mb": 2048,
+        "cache_max_days": 30,
         "workers": 0,
         "thumb_size": 256,
         "work_info_csv": "",

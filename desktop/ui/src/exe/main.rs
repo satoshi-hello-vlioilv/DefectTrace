@@ -51,6 +51,8 @@ fn selftest_on() -> bool {
 pub(crate) fn log(line: &str) {
     let dir = locate::local_root().join("logs");
     let _ = std::fs::create_dir_all(&dir);
+    // 記録が 5MB を超えたら 1 つ前へ回す（溜め続けない）
+    dt_core::housekeep::rotate_log(&dir.join("desktop.log"), 5 << 20);
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("desktop.log")) {
         let t = chrono::Local::now().format("%Y-%m-%d %H:%M:%S");
         let _ = writeln!(f, "{t} {line}");
@@ -269,6 +271,8 @@ fn start(boot: Boot, slot: Arc<OnceLock<Arc<Native>>>) {
     let t0 = Instant::now();
     let cfg = Config::load(Some(&program.join("config").join("config.json")), &locate::local_root());
     let dt = App::new(cfg, Some(program.clone()));
+    // 作業場所の片付け（縮小画像の置き場を量と日数で。起動の 1 分後と 1 時間ごと）
+    dt.start_housekeeping();
     let upd = Updater::new(paths.clone(), installed, version.clone(), notes);
     let ready = Arc::new(Ready { done: AtomicBool::new(false), installed, paths: paths.clone() });
     let info = json!({

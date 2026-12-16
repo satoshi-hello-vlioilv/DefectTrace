@@ -13,6 +13,7 @@ pub mod distribute;
 pub mod filters;
 pub mod findlot;
 pub mod formula;
+pub mod housekeep;
 pub mod images;
 pub mod install;
 pub mod locate;
