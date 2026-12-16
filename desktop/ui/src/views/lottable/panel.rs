@@ -7,13 +7,14 @@
 
 use super::columns::{self, Format, Layout, Preset, Table, DATE_PRESETS, WIDTH_MODE_NOTE, W_MAX, W_MIN};
 use super::rules::Rule;
-use super::{overlay, Act, Ask, DragCol, DragLabel, LotTable, PREF_PRESETS, PREF_RULES, TARGET};
+use super::{overlay, Act, Ask, DragCol, DragLabel, LotTable};
 use crate::prefs::{pref, set_pref};
 use crate::theme::{fs, pal, u};
 use crate::widgets::{btn, btn_mini, btn_primary, checkbox, close_x, seg, seg_btn, tip};
 use gpui::prelude::*;
 use gpui::{
-    div, px, rgb, AnyElement, ClickEvent, Context, Div, FontWeight, MouseButton, MouseDownEvent, Pixels, Point, SharedString, Window,
+    div, px, rgb, AnyElement, ClickEvent, Context, Div, Focusable, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Point,
+    SharedString, Window,
 };
 use gpui_component::input::Input;
 use serde_json::Value;
@@ -59,7 +60,7 @@ impl LotTable {
         self.fx = None;
         self.drop_inputs("fx:");
         if !keep {
-            self.st.discard(TARGET);
+            self.st.discard(&self.tgt);
         }
         self.panel = None;
         self.drop_inputs("lc:");
@@ -68,11 +69,56 @@ impl LotTable {
 
     /// × ・Esc・道具の行のボタン: 直していれば聞く（作り方の窓の下書きも一緒に聞く）。
     pub(super) fn try_close_panel(&mut self, cx: &mut Context<Self>) {
-        if self.st.changed_from(TARGET) || self.fx_dirty(cx) {
+        if self.st.changed_from(&self.tgt) || self.fx_dirty(cx) {
             self.ask = Some(unsaved_ask("表示列の窓を閉じる", vec!["表示列の設定".into()], Act::PanelSave, Act::PanelDiscard));
         } else {
             self.close_panel(false, cx);
         }
+        cx.notify();
+    }
+
+    /// 字を打つ欄にいるか
+    pub(super) fn typing(&self, window: &Window, cx: &App) -> bool {
+        self.inputs.values().any(|(i, _)| i.read(cx).focus_handle(cx).is_focused(window))
+    }
+
+    /// 一覧のキー（LotScope と同じ）: ↑↓ 選ぶ・Alt+↑↓ 並びを動かす・F2 表示名を直す・Delete 作った列を消す。
+    /// 字を打っている欄があるときは何もしない（欄の字の消し・動きを奪わない）
+    pub(super) fn panel_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.panel.is_none() || self.ask.is_some() || self.fx.is_some() {
+            return;
+        }
+        if self.typing(window, cx) {
+            return;
+        }
+        let Some(p) = &self.panel else { return };
+        let (focus, sel) = (p.focus.clone(), p.sel.clone());
+        let picked: Vec<String> = if sel.is_empty() { focus.iter().cloned().collect() } else { sel };
+        let k = &e.keystroke;
+        match (k.key.as_str(), k.modifiers.alt) {
+            ("up" | "down", true) => self.move_cols(&picked, if k.key == "up" { "up" } else { "down" }, cx),
+            ("up" | "down", false) => {
+                let list = self.list_cols();
+                let at = focus.as_ref().and_then(|c| list.iter().position(|x| x == c));
+                let next = match (at, k.key.as_str()) {
+                    (None, _) => 0,
+                    (Some(i), "up") => i.saturating_sub(1),
+                    (Some(i), _) => (i + 1).min(list.len().saturating_sub(1)),
+                };
+                if let (Some(c), Some(p)) = (list.get(next).cloned(), &mut self.panel) {
+                    p.focus = Some(c.clone());
+                    p.sel = vec![c];
+                }
+            }
+            ("f2", _) => {
+                if let Some((i, _)) = focus.and_then(|c| self.inputs.get(&format!("lc:inl:{c}"))) {
+                    i.update(cx, |s, cx| s.focus(window, cx));
+                }
+            }
+            ("delete", _) => self.remove_cols(&picked, cx),
+            _ => return,
+        }
+        cx.stop_propagation();
         cx.notify();
     }
 
@@ -99,7 +145,7 @@ impl LotTable {
     }
 
     fn stage(&mut self, keys: &[&'static str], f: impl FnOnce(&mut Layout), cx: &mut Context<Self>) {
-        self.st.stage(TARGET, keys, f);
+        self.st.stage(&self.tgt, keys, f);
         self.rerender(cx);
     }
 
@@ -218,6 +264,22 @@ impl LotTable {
     }
 
     /// 作った列を足す（名前が重なれば 2・3… を付ける）。after の右・無ければ末尾。足した列を選んで、作り方の窓を開く（式が空のとき）。
+    /// 「＋ 列を作る」: 名前を聞く（既定「計算列」）。選んでいる列のすぐ後ろに足す
+    fn ask_new_col(&mut self, cx: &mut Context<Self>) {
+        let after = self.panel.as_ref().and_then(|p| p.focus.clone());
+        let at = after
+            .as_ref()
+            .map(|c| format!("「{}」のすぐ後ろに足します", self.table().label(c)))
+            .unwrap_or_else(|| "一覧の最後に足します".into());
+        self.ask = Some(Ask {
+            title: "新しい列を作る".into(),
+            lines: vec![at, "作った後に「この列の作り方」で式やルールを決めます".into()],
+            input: None,
+            buttons: vec![("作る".into(), "列を足しました".into(), Act::NewCol(after), true)],
+        });
+        cx.notify();
+    }
+
     pub(super) fn add_calc(&mut self, name: &str, formula: &str, after: Option<&str>, copy_of: Option<&str>, cx: &mut Context<Self>) {
         let t = self.table();
         let taken = t.all_columns();
@@ -289,7 +351,7 @@ impl LotTable {
     /// 列 c の表示名を v にする（空・元の名前と同じなら外す）。
     fn set_name(&mut self, c: &str, v: &str, cx: &mut Context<Self>) {
         let name: String = v.trim().chars().take(40).collect();
-        let cur = self.st.get(TARGET).names.get(c).cloned().unwrap_or_default();
+        let cur = self.st.get(&self.tgt).names.get(c).cloned().unwrap_or_default();
         let want = if name == c { String::new() } else { name };
         if cur == want {
             return;
@@ -352,12 +414,21 @@ impl LotTable {
 
     // ---------------------------------------------------------------- 保存した設定・書き出し・読み込み
 
+    /// 保存した設定の表の名前（ロット表は版 4.14 と同じ "lots"。品質異常は "quality"）。
+    fn preset_tag(&self) -> &'static str {
+        if self.qs.is_some() {
+            "quality"
+        } else {
+            "lots"
+        }
+    }
+
     fn presets(&self, cx: &App) -> Vec<Preset> {
-        pref::<Vec<Preset>>(cx, PREF_PRESETS).unwrap_or_default()
+        pref::<Vec<Preset>>(cx, self.keys.presets).unwrap_or_default()
     }
 
     fn load_preset(&mut self, name: &str, cx: &mut Context<Self>) {
-        let Some(p) = self.presets(cx).into_iter().find(|p| p.table == "lots" && p.name == name) else { return };
+        let Some(p) = self.presets(cx).into_iter().find(|p| p.table == self.preset_tag() && p.name == name) else { return };
         let skipped = self.apply_body(&p.body, cx);
         self.note(format!(
             "「{}」を読み込みました{}",
@@ -371,17 +442,17 @@ impl LotTable {
         if name.is_empty() {
             return;
         }
-        let body = serde_json::to_value(&*self.st.get(TARGET)).unwrap_or(Value::Null);
-        let mut list: Vec<Preset> = self.presets(cx).into_iter().filter(|x| !(x.table == "lots" && x.name == name)).collect();
-        list.push(Preset { table: "lots".into(), name: name.clone(), body, saved_at: chrono::Utc::now().to_rfc3339() });
-        set_pref(cx, PREF_PRESETS, list);
+        let body = serde_json::to_value(&*self.st.get(&self.tgt)).unwrap_or(Value::Null);
+        let mut list: Vec<Preset> = self.presets(cx).into_iter().filter(|x| !(x.table == self.preset_tag() && x.name == name)).collect();
+        list.push(Preset { table: self.preset_tag().into(), name: name.clone(), body, saved_at: chrono::Utc::now().to_rfc3339() });
+        set_pref(cx, self.keys.presets, list);
         self.note(format!("「{name}」として登録しました"));
         cx.notify();
     }
 
     pub(super) fn del_preset(&mut self, name: &str, cx: &mut Context<Self>) {
-        let list: Vec<Preset> = self.presets(cx).into_iter().filter(|x| !(x.table == "lots" && x.name == name)).collect();
-        set_pref(cx, PREF_PRESETS, list);
+        let list: Vec<Preset> = self.presets(cx).into_iter().filter(|x| !(x.table == self.preset_tag() && x.name == name)).collect();
+        set_pref(cx, self.keys.presets, list);
         cx.notify();
     }
 
@@ -389,7 +460,7 @@ impl LotTable {
         let items: Vec<(String, Value)> = if all {
             self.st.saved.iter().map(|(t, b)| (t.clone(), b.clone())).collect()
         } else {
-            vec![(TARGET.to_string(), serde_json::to_value(&*self.st.get(TARGET)).unwrap_or(Value::Null))]
+            vec![(self.tgt.clone(), serde_json::to_value(&*self.st.get(&self.tgt)).unwrap_or(Value::Null))]
         };
         let v = columns::export_json(items);
         let name = format!("ロット表_表示列_{}.json", if all { "すべて" } else { "ロット表" });
@@ -413,9 +484,9 @@ impl LotTable {
                 match items {
                     Err(e) => me.note(format!("読み込めませんでした: {e}")),
                     Ok(items) => {
-                        let mine = items.iter().position(|x| x.0 == TARGET).or(if items.len() == 1 { Some(0) } else { None });
+                        let mine = items.iter().position(|x| x.0 == me.tgt).or(if items.len() == 1 { Some(0) } else { None });
                         for (i, (t, b)) in items.iter().enumerate() {
-                            if Some(i) != mine && !t.is_empty() && t != TARGET {
+                            if Some(i) != mine && !t.is_empty() && *t != me.tgt {
                                 me.st.saved.insert(t.clone(), serde_json::to_value(columns::norm(b)).unwrap_or(Value::Null));
                                 me.st.saved_changed = true;
                             }
@@ -484,7 +555,7 @@ impl LotTable {
             .child(
                 btn("lcAddCol", "＋ 列を作る")
                     .tooltip(tip("元のデータの列から式で作る列を足します（見出しを押すと、式の答えで並べ替えられます）"))
-                    .on_click(cx.listener(|this, _, _, cx| this.add_calc("新しい列", "", None, None, cx))),
+                    .on_click(cx.listener(|this, _, _, cx| this.ask_new_col(cx))),
             )
             .child(
                 btn("lcFitAll", "幅を内容に合わせる").tooltip(tip("いま並んでいる列の手で決めた幅を外して、内容に合わせます")).on_click(
@@ -620,8 +691,8 @@ impl LotTable {
         // ---- 下: 保存した設定・書き出し・保存
         let p = self.panel.as_ref()?;
         let (more, note) = (p.more, p.note.clone());
-        let presets: Vec<String> = self.presets(cx).into_iter().filter(|x| x.table == "lots").map(|x| x.name).collect();
-        let dirty = self.st.is_dirty(TARGET);
+        let presets: Vec<String> = self.presets(cx).into_iter().filter(|x| x.table == self.preset_tag()).map(|x| x.name).collect();
+        let dirty = self.st.is_dirty(&self.tgt);
         let count = format!(
             "{n_shown} / {} 列{}",
             all.len(),
@@ -679,7 +750,7 @@ impl LotTable {
                     })),
             )
             .child(btn_primary("lcSave", "保存").on_click(cx.listener(|this, _, _, cx| {
-                this.st.save(TARGET);
+                this.st.save(&this.tgt);
                 this.close_panel(true, cx);
                 crate::model::model(cx).update(cx, |m, cx| m.set_status("列の設定を保存しました", false, cx));
             })));
@@ -787,6 +858,15 @@ impl LotTable {
             vec![],
             close_x("lcClose").on_click(cx.listener(|this, _, _, cx| this.try_close_panel(cx))),
             body,
+        );
+        // 窓の空いた所を押したら、キー（↑↓・Delete など）を表で受ける（欄を押したときは欄のまま）
+        let card = card.on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this, _: &MouseDownEvent, w, cx| {
+                if !this.typing(w, cx) {
+                    w.focus(&this.focus, cx);
+                }
+            }),
         );
         let menu = self.render_row_menu(cx);
         Some(div().child(overlay("lcPanel", card, 1, window, cx)).children(menu).into_any_element())
@@ -1372,18 +1452,26 @@ impl LotTable {
                                 .child(mark.to_string()),
                         )
                     })
-                    .child(div().font_weight(FontWeight::BOLD).child(title.to_string()))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(u(fs::SM))
-                            .text_color(rgb(if set { pal::ACC } else { pal::FAINT }))
-                            .when(set, |d| d.font_weight(FontWeight::BOLD))
-                            .child(now.to_string()),
-                    )
-                    .child(div().text_color(rgb(pal::SUB)).child(if on { "▴" } else { "▾" })),
+                    .child(div().flex_none().font_weight(FontWeight::BOLD).child(title.to_string()))
+                    .child(div().flex_1())
+                    // 今の値は右の丸い札（変えていれば青の濃い字。LotScope の段の見出しと同じ置き場）
+                    .when(!now.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .flex_none()
+                                .max_w(u(260.))
+                                .truncate()
+                                .px(u(10.))
+                                .py(u(1.))
+                                .rounded(u(10.))
+                                .bg(rgb(if set { pal::ACCBG } else { pal::SURFACE_2 }))
+                                .text_size(u(fs::SM))
+                                .text_color(rgb(if set { pal::ACC } else { pal::SUB }))
+                                .when(set, |d| d.font_weight(FontWeight::BOLD))
+                                .child(now.to_string()),
+                        )
+                    })
+                    .child(div().flex_none().w(u(14.)).text_color(rgb(pal::SUB)).child(if on { "⌄" } else { "›" })),
             )
             .when(on, |d| d.child(div().px(u(12.)).pb(u(10.)).pt(u(2.)).child(body)))
             .into_any_element()
@@ -1635,7 +1723,7 @@ impl LotTable {
 
     /// 窓を閉じる前に、保存していない読み替えルールの窓が無いか（作り方の窓も同じ）。
     pub(super) fn save_rules(&mut self, cx: &mut Context<Self>) {
-        set_pref(cx, PREF_RULES, &self.st.rules);
+        set_pref(cx, self.keys.rules, &self.st.rules);
         self.st.touch();
     }
 

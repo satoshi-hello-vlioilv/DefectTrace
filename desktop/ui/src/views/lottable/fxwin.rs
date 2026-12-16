@@ -12,7 +12,7 @@ use super::columns::RuleRef;
 use super::formula::{self, Suggestion};
 use super::panel::{chip_code, unsaved_ask};
 use super::rules::{self, Cond, Group, Item, Rule, RuleRow, Side, COLORS, OPS, PAREN_MAX, SELF_KEY};
-use super::{overlay, Act, Ask, LotTable, TARGET};
+use super::{overlay, Act, Ask, LotTable};
 use crate::theme::{fs, pal, u};
 use crate::widgets::{btn, btn_mini, btn_primary, close_x, seg, seg_btn, tip};
 use gpui::prelude::*;
@@ -200,6 +200,21 @@ impl LotTable {
     /// 撮影用: 区分の読み替えルールを作って開く。
     pub(super) fn demo_rule(&mut self, cx: &mut Context<Self>) {
         let c = self.shown_cols().get(4).cloned().unwrap_or_default();
+        self.demo_rule_book();
+        self.open_rule("材質の区分", &c, cx);
+    }
+
+    /// 撮影用: 作った列の作り方の窓を「≡ 保存したルール」で開く。
+    pub(super) fn demo_saved_rules(&mut self, cx: &mut Context<Self>) {
+        self.demo_rule_book();
+        self.add_calc("材質の区分", "", None, None, cx);
+        if let Some(w) = &mut self.fx {
+            w.tab = "saved";
+        }
+        cx.notify();
+    }
+
+    fn demo_rule_book(&mut self) {
         let rows: Vec<RuleRow> = serde_json::from_value(serde_json::json!([
             {"conditions": [{"left": {"kind": "self"}, "op": "eq", "right": {"kind": "value", "value": "A5182"}},
                             {"join": "or", "items": [{"left": {"kind": "self"}, "op": "startsWith", "right": {"kind": "value", "value": "A6"}},
@@ -210,7 +225,6 @@ impl LotTable {
         .unwrap_or_default();
         self.st.rules.insert("材質の区分".into(), Rule { rows, mode: "raw".into() });
         self.st.touch();
-        self.open_rule("材質の区分", &c, cx);
     }
 
     /// 尋ねた名前で新しいルールを開く（Act::NewRule）。
@@ -224,7 +238,7 @@ impl LotTable {
     /// 列 c の作り方を下書きに入れる（build は組み立ての行・書いた式なら None）。元の列で式が空なら式を外す。
     pub(super) fn set_formula(&mut self, c: &str, formula: &str, build: Option<Vec<RuleRow>>, cx: &mut Context<Self>) {
         let calc = self.table().is_computed(c);
-        self.st.stage(TARGET, &["formulas", "builds"], |l| {
+        self.st.stage(&self.tgt, &["formulas", "builds"], |l| {
             if !formula.trim().is_empty() || calc {
                 l.formulas.insert(c.into(), formula.into());
             } else {
@@ -249,7 +263,7 @@ impl LotTable {
             let (name, col, rule) = (w.rule_name.clone(), w.column.clone(), Rule { rows: w.draft.clone(), mode: w.mode.clone() });
             let n = rule.rows.len();
             self.put_rule(&name, rule, cx);
-            self.st.stage(TARGET, &["rules"], |l| {
+            self.st.stage(&self.tgt, &["rules"], |l| {
                 l.rules.insert(col, name.clone());
             });
             crate::model::model(cx).update(cx, |m, cx| m.set_status(format!("表示ルール「{name}」を保存しました（{n}行）"), false, cx));
@@ -299,7 +313,7 @@ impl LotTable {
     pub(super) fn rule_delete_now(&mut self, name: &str, cx: &mut Context<Self>) {
         self.st.rules.remove(name);
         self.save_rules(cx);
-        self.st.stage(TARGET, &["rules"], |l| l.rules.retain(|_, v| v != name));
+        self.st.stage(&self.tgt, &["rules"], |l| l.rules.retain(|_, v| v != name));
         self.close_fx(cx);
         self.rerender(cx);
     }
@@ -526,6 +540,116 @@ impl LotTable {
         cx.notify();
     }
 
+    /// 保存したルール（LotScope の「≡ 保存したルール」）: カードを押すと、そのルールを組み立てに入れる
+    fn render_saved_rules(&mut self, t: &super::columns::Table, cx: &mut Context<Self>) -> AnyElement {
+        let mut list = div().flex().flex_col().gap(u(8.));
+        if self.st.rules.is_empty() {
+            list = list.child(
+                div()
+                    .p(u(12.))
+                    .rounded(u(6.))
+                    .bg(rgb(pal::SURFACE_2))
+                    .text_color(rgb(pal::SUB))
+                    .child("まだ保存したルールがありません。列の「読み替え」か、下の「新しいルールを作る」で作れます。"),
+            );
+        }
+        let book: Vec<(String, Rule)> = self.st.rules.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+        for (i, (name, r)) in book.iter().enumerate() {
+            let outs: Vec<String> = r.rows.iter().map(|x| x.text.clone()).filter(|x| !x.is_empty()).take(4).collect();
+            let conds = r.rows.iter().filter(|x| !x.is_default()).count();
+            let used = self.rule_usage(name);
+            let first = r
+                .rows
+                .iter()
+                .find(|x| !x.is_default())
+                .map(|x| rules::read_of(&x.conditions, "この列", &|c| t.label(c).to_string()))
+                .unwrap_or_default();
+            let (n, rr) = (name.clone(), r.clone());
+            list = list.child(
+                div()
+                    .id(("fxSaved", i))
+                    .flex()
+                    .items_center()
+                    .gap(u(12.))
+                    .px(u(14.))
+                    .py(u(10.))
+                    .rounded(u(6.))
+                    .border_1()
+                    .border_color(rgb(pal::LINE))
+                    .cursor_pointer()
+                    .hover(|s| s.border_color(rgb(pal::ACC)).bg(rgb(pal::ACCBG)))
+                    .tooltip(tip("押すと、このルールを「組み立てる」に入れます（当てると、この列の値になります）"))
+                    .on_click(cx.listener(move |this, _, _, cx| this.use_saved_rule(&n, &rr, cx)))
+                    .child(div().flex_none().text_color(rgb(pal::ACC)).font_weight(FontWeight::BOLD).child("≡"))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .gap(u(2.))
+                            .child(div().font_weight(FontWeight::BOLD).child(name.clone()))
+                            .child(div().text_size(u(fs::SM)).text_color(rgb(pal::SUB)).truncate().child(format!(
+                                "条件 {conds} 段{}{}",
+                                if first.is_empty() { String::new() } else { format!("（1 段目: {first}）") },
+                                if outs.is_empty() { String::new() } else { format!(" → {}", outs.join("・")) }
+                            ))),
+                    )
+                    .child(div().flex_none().text_size(u(fs::SM)).text_color(rgb(pal::FAINT)).child(if used.is_empty() {
+                        "使っていない".to_string()
+                    } else {
+                        format!("{} 列で使用", used.len())
+                    })),
+            );
+        }
+        list = list.child(
+            div()
+                .id("fxSavedNew")
+                .flex()
+                .items_center()
+                .justify_center()
+                .py(u(8.))
+                .rounded(u(6.))
+                .border_1()
+                .border_dashed()
+                .border_color(rgb(pal::ACC))
+                .text_color(rgb(pal::ACC))
+                .cursor_pointer()
+                .hover(|s| s.bg(rgb(pal::ACCBG)))
+                .on_click(cx.listener(|this, _, w, cx| this.set_tab("build", false, w, cx)))
+                .child("＋ 新しいルールを作る…（組み立てるで作り、ルールとして保存できます）"),
+        );
+        list.into_any_element()
+    }
+
+    /// 保存したルールを組み立てに入れる（条件が見る値の決まり〈元のデータ・表示の値〉も合わせる）
+    /// 「この列」はこの窓では作る列そのもの（空）になるので、ルールを読み替えに使っている列へ置き換える。
+    /// 使っている列が無いときは残し、比べる列を選び直すよう伝える
+    fn use_saved_rule(&mut self, name: &str, r: &Rule, cx: &mut Context<Self>) {
+        let t = self.table();
+        let used = t.l.rules.iter().find(|(_, n)| *n == name).map(|(c, _)| c.clone());
+        let mut rows = r.rows.clone();
+        let note = match (rules::uses_self(&rows), &used) {
+            (false, _) => format!("ルール「{name}」を組み立てに入れました。「当てる」でこの列の値になります"),
+            (true, Some(c)) => {
+                rules::bind_self(&mut rows, c);
+                format!("ルール「{name}」を組み立てに入れました（「この列」は、このルールを使っている「{}」で比べます）", t.label(c))
+            }
+            (true, None) => {
+                format!("ルール「{name}」を組み立てに入れました。「この列」で比べている所は、比べる列を選び直してください")
+            }
+        };
+        let Some(w) = &mut self.fx else { return };
+        if !rows.is_empty() {
+            w.draft = rows;
+        }
+        w.mode = if r.mode == "shown" { "shown" } else { "raw" }.into();
+        w.tab = "build";
+        w.note = note;
+        self.drop_inputs("fx:val:");
+        cx.notify();
+    }
+
     fn set_tab(&mut self, t: &'static str, force: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(w) = &mut self.fx else { return };
         if !w.fx || (t == w.tab && !force) {
@@ -723,9 +847,11 @@ impl LotTable {
         let mut main = div().id("lrMain").flex().flex_col().flex_1().min_w_0().min_h_0().overflow_y_scroll().p(u(12.)).gap(u(10.));
         if fx {
             let mut tabs = div().flex().gap(u(6.));
-            for (k, n, sub) in
-                [("build", "組み立てる", "条件で分ける（表示ルールと同じ組み立て）"), ("write", "式を書く", "計算・文字の加工など何でも")]
-            {
+            for (k, n, sub) in [
+                ("build", "組み立てる", "条件で分ける（表示ルールと同じ組み立て）"),
+                ("write", "式を書く", "計算・文字の加工など何でも"),
+                ("saved", "≡ 保存したルール", "登録したルールで列を作る"),
+            ] {
                 let on = tab == k;
                 tabs = tabs.child(
                     div()
@@ -750,6 +876,8 @@ impl LotTable {
             for e in self.render_build(&t, &cols, &hits, window, cx) {
                 main = main.child(e);
             }
+        } else if tab == "saved" {
+            main = main.child(self.render_saved_rules(&t, cx));
         } else {
             for e in self.render_write(&t, window, cx) {
                 main = main.child(e);

@@ -366,7 +366,8 @@ pub struct Table {
     pub l: Arc<Layout>,
     /// 元のデータの列
     pub src: Vec<String>,
-    by_name: HashMap<String, String>,
+    /// 計算列の引き方（中身の 1 か所。品質データの SQL の関数も同じ物を使う）
+    calc: formula::Calc,
     pub rules: Arc<RuleBook>,
 }
 
@@ -386,8 +387,8 @@ pub enum RuleRef<'a> {
 
 impl Table {
     pub fn new(l: Arc<Layout>, src: Vec<String>, rules: Arc<RuleBook>) -> Table {
-        let by_name = l.names.iter().map(|(c, n)| (n.clone(), c.clone())).collect();
-        Table { l, src, by_name, rules }
+        let calc = formula::Calc::new(&l.formulas, &l.names);
+        Table { l, src, calc, rules }
     }
 
     /// 元の列と、元に無い作った列（式だけの列）。
@@ -406,35 +407,17 @@ impl Table {
     /// 式が見る行: 元の値に計算列の値を足し、表示名でも引ける（[表示名] でも [元の名前] でも書ける）。
     /// self（式を持つ列そのもの）は元の値のまま返す: 元の列を作り替える式の [その列] と [この列] は、作り替える前の値。
     pub fn base_row<'a>(&'a self, row: &'a Row, selfc: Option<&'a str>) -> impl Fn(&str) -> V + 'a {
-        move |k: &str| {
-            if let Some(s) = selfc {
-                if k == rules::SELF_KEY {
-                    return row.get(s);
-                }
-            }
-            let key = if row.vals.contains_key(k) { k } else { self.by_name.get(k).map(String::as_str).unwrap_or(k) };
-            if Some(key) == selfc {
-                return row.get(key);
-            }
-            if self.l.has_formula(key) {
-                if let Some(c) = formula::compiled(self.l.formula(key)) {
-                    // 計算列から計算列は 1 段だけ（輪にならないように）
-                    return c.run(&|k2: &str| row.get(k2));
-                }
-            }
-            row.get(key)
-        }
+        move |k: &str| self.calc.base(&|k2: &str| row.vals.get(k2).map(|s| V::Str(s.clone())), selfc)(k)
     }
 
     /// 列 c の元の値（式の列は式の答え）。
     pub fn raw_of(&self, c: &str, row: &Row) -> V {
-        if self.l.has_formula(c) {
-            return match formula::compiled(self.l.formula(c)) {
-                Some(cc) => cc.run(&self.base_row(row, Some(c))),
-                None => V::Null,
-            };
-        }
-        row.get(c)
+        self.calc.raw(c, &|k: &str| row.vals.get(k).map(|s| V::Str(s.clone())))
+    }
+
+    /// 計算列の引き方（品質データの問い合わせに式を渡すとき）。
+    pub fn calc(&self) -> &formula::Calc {
+        &self.calc
     }
 
     pub fn format(&self, c: &str, v: &V) -> String {
@@ -444,12 +427,12 @@ impl Table {
     /// 読み替えの条件が見る行。shown は値の整え方の後。[この列] はこの列の値。
     pub fn rule_row<'a>(&'a self, row: &'a Row, c: &'a str, shown: bool) -> impl Fn(&str) -> V + 'a {
         move |k: &str| {
-            let k = if k == rules::SELF_KEY {
+            let k = if k == formula::SELF_KEY {
                 c
             } else if row.vals.contains_key(k) || self.l.formulas.contains_key(k) {
                 k
             } else {
-                self.by_name.get(k).map(String::as_str).unwrap_or(k)
+                self.calc.resolve(k)
             };
             let v = self.raw_of(k, row);
             if shown {
@@ -491,36 +474,7 @@ impl Table {
 
     /// 計算列 c の式が使う元の列（表示名は元の名前へ・計算列はその式の列へ 1 段たどる）。読めない式・表に無い列を使う式は None。
     pub fn sources_of(&self, c: &str) -> Option<Vec<String>> {
-        let used = |f: &str| if js_trim(f).is_empty() { None } else { formula::check(f).ok() };
-        let top = used(self.l.formula(c))?;
-        let mut out: Vec<String> = vec![];
-        let resolve = |n: &str| {
-            if self.src.iter().any(|s| s == n) {
-                n.to_string()
-            } else {
-                self.by_name.get(n).cloned().unwrap_or_else(|| n.into())
-            }
-        };
-        for name in top {
-            let k = resolve(&name);
-            if self.src.contains(&k) && !self.l.has_formula(&k) {
-                if !out.contains(&k) {
-                    out.push(k);
-                }
-                continue;
-            }
-            let inner = if k != c && self.l.formulas.contains_key(&k) { used(self.l.formula(&k)) } else { None };
-            for n2 in inner? {
-                let k2 = resolve(&n2);
-                if !self.src.contains(&k2) {
-                    return None;
-                }
-                if !out.contains(&k2) {
-                    out.push(k2);
-                }
-            }
-        }
-        Some(out)
+        self.calc.sources(c, &self.src)
     }
 
     /// 列の並び（並べた列 → 新しい列は後ろへ。ロット番号は、まだ並べていないときだけ先頭へ）。
@@ -634,13 +588,14 @@ impl Table {
     }
 
     /// 内容に合わせた幅（見出しと実データの先頭 40 行の 90% 点。measure(字, 見出しか) は字の幅 px）。
-    pub fn estimate(&self, c: &str, rows: &[Arc<Row>], measure: &dyn Fn(&str, bool) -> f32) -> f32 {
+    /// mark: 見出しの並べ替えの印に空ける幅（向きだけなら 10。並べ替えを重ねる表は「▲2」のぶん広く）
+    pub fn estimate(&self, c: &str, rows: &[Arc<Row>], mark: f32, measure: &dyn Fn(&str, bool) -> f32) -> f32 {
         let mut ws: Vec<f32> = rows.iter().take(40).map(|r| measure(&self.cell(c, r).text, false)).collect();
         ws.sort_by(f32::total_cmp);
         let p90 = if ws.is_empty() { 0. } else { ws[(ws.len() - 1).min((ws.len() as f32 * 0.9).floor() as usize)] };
         // 余白はセルの余白（左右）。見出しは並べ替えの印のぶん少し足す。+4 は字の端の丸め（ここを詰めると「…」が出やすい）
         let pad = CELL_PAD * 2.;
-        let head = measure(self.label(c), true) + pad + 10.;
+        let head = measure(self.label(c), true) + pad + mark;
         (p90 + pad + 4.).max(head).clamp(AUTO_MIN, AUTO_MAX).round()
     }
 }
