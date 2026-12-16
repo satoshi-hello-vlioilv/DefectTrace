@@ -14,7 +14,7 @@ use crate::api::{api, q};
 use crate::model::{model, Item, ModelEvent};
 use crate::theme::{fs, mono_font, pal, u};
 use crate::views::{info, Scene};
-use crate::widgets::{btn, btn_primary, hint, tip};
+use crate::widgets::{btn, btn_primary, hint, tip, DragEnd};
 use gpui::prelude::*;
 use gpui::{
     canvas, div, point, px, quad, rgb, size, AnyElement, App, BorderStyle, Bounds, ClickEvent, Context, Corners, CursorStyle, Entity,
@@ -958,7 +958,7 @@ impl Render for Viewer {
             .bg(rgb(dark::BG))
             .occlude()
             .on_mouse_move(cx.listener(Self::on_move))
-            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_up))
+            .on_drag_end(cx.listener(Self::on_up))
             .child(self.bar(cx))
             .child(self.measure_bar(cx))
             .children(self.cal_bar(cx))

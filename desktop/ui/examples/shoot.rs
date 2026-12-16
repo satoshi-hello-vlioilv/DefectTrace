@@ -7,11 +7,14 @@
 //! 大きさは利用者の PC と同じ（2160×1440・表示倍率 125% → 1728×1152 の論理 px を 1.25 倍で描く）。
 //! 場面（scene）は views の各ファイルの `scenes()`。基本の場面は start（起動直後）・lot（試験のロットを開いた）。
 //! 撮った画像は `<場面>-<幅>.png`。場面ごとに新しい窓で撮る（前の場面の状態を持ち越さない）。
+//!
+//! `--probe drag`: 品質異常の表で、列の幅の取っ手を本物の出来事（押す・引く・離す・離した後に動かす）で操作し、
+//! 離した後に幅が手に付いてこないかを確かめる（付いてくれば終了コード 1）。`--scenes quality` と一緒に使う。
 
 use dt_core::app::{App as Core, Reply};
 use dt_core::config::Config;
 use dt_ui::model::{model, Lot};
-use gpui::{px, size, HeadlessAppContext};
+use gpui::{point, px, size, AnyWindowHandle, HeadlessAppContext, Modifiers, MouseButton, Pixels, PlatformInput, Point};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -140,6 +143,74 @@ fn pump(cx: &mut HeadlessAppContext, limit: Duration, cond: &dyn Fn(&mut Headles
     }
 }
 
+/// 本物の出来事を窓へ流し、描き直すまで回す。
+fn send(cx: &mut HeadlessAppContext, win: AnyWindowHandle, e: PlatformInput) {
+    cx.update_window(win, |_, window, cx| {
+        window.dispatch_event(e, cx);
+    })
+    .expect("出来事を流せません");
+    pump(cx, Duration::from_millis(150), &|_| false);
+}
+
+fn mv(at: Point<Pixels>, held: bool) -> PlatformInput {
+    PlatformInput::MouseMove(gpui::MouseMoveEvent {
+        position: at,
+        pressed_button: held.then_some(MouseButton::Left),
+        modifiers: Modifiers::default(),
+    })
+}
+
+/// 列の幅の取っ手を引いて離し、離した後に幅が付いてこないかを確かめる（--probe drag）。
+fn probe_drag(cx: &mut HeadlessAppContext, win: AnyWindowHandle) -> bool {
+    let col = 2;
+    let Some((at, w0)) = cx.update(|cx| dt_ui::views::lottable::grip_probe(cx, col)) else {
+        eprintln!("drag: 表の取っ手が見つかりません");
+        return false;
+    };
+    let dx = 60.;
+    let to = point(at.x + px(dx), at.y);
+    send(cx, win, mv(at, false));
+    send(
+        cx,
+        win,
+        PlatformInput::MouseDown(gpui::MouseDownEvent {
+            button: MouseButton::Left,
+            position: at,
+            modifiers: Modifiers::default(),
+            click_count: 1,
+            first_mouse: false,
+        }),
+    );
+    for k in 1..=6 {
+        send(cx, win, mv(point(at.x + px(dx * k as f32 / 6.), at.y), true));
+    }
+    let w_drag = cx.update(|cx| dt_ui::views::lottable::grip_probe(cx, col)).map_or(0., |x| x.1);
+    // 離す所は、手に付いてきた取っ手の上（ふつうに引いて離すと、ここで離す）
+    let at2 = cx.update(|cx| dt_ui::views::lottable::grip_probe(cx, col)).map_or(to, |x| x.0);
+    send(
+        cx,
+        win,
+        PlatformInput::MouseUp(gpui::MouseUpEvent {
+            button: MouseButton::Left,
+            position: at2,
+            modifiers: Modifiers::default(),
+            click_count: 1,
+        }),
+    );
+    pump(cx, Duration::from_millis(600), &|_| false);
+    // 離した後、ボタンを押さずに右へ動かす
+    for k in 1..=4 {
+        send(cx, win, mv(point(at2.x + px(40. * k as f32), at2.y), false));
+    }
+    pump(cx, Duration::from_millis(600), &|_| false);
+    let w_after = cx.update(|cx| dt_ui::views::lottable::grip_probe(cx, col)).map_or(0., |x| x.1);
+    let grew = (w_drag - (w0 + dx)).abs() <= 1.;
+    let kept = (w_after - w_drag).abs() <= 1.;
+    println!("drag: 引く前 {w0} → 引いて {w_drag}（+{dx} のはず）→ 離して動かした後 {w_after}");
+    println!("drag: 引いた分だけ広がる {}・離した後は付いてこない {}", if grew { "OK" } else { "NG" }, if kept { "OK" } else { "NG" });
+    grew && kept
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let out = PathBuf::from(args.get(1).cloned().unwrap_or_else(|| "shots".into()));
@@ -147,6 +218,7 @@ fn main() {
     let sizes: Vec<(f32, f32)> =
         arg("--sizes").unwrap_or_else(|| "1728x1152,1536x864,1280x720".into()).split(',').filter_map(parse_size).collect();
     let want: Option<Vec<String>> = arg("--scenes").map(|s| s.split(',').map(str::to_string).collect());
+    let probe = arg("--probe");
     std::fs::create_dir_all(&out).expect("出力フォルダを作れません");
     let work = std::env::temp_dir().join(format!("dt-shoot-{}", std::process::id()));
     let (cfg, home, lot) = prepare(&work);
@@ -201,6 +273,9 @@ fn main() {
                 cx.update_window(win.into(), |_, window, cx| run(window, cx)).expect("場面を動かせません");
             }
             pump(&mut cx, Duration::from_millis(settle), &|_| false);
+            if probe.as_deref() == Some("drag") && name == "quality" && !probe_drag(&mut cx, win.into()) {
+                failed += 1;
+            }
             match cx.capture_screenshot(win.into()) {
                 Ok(img) => {
                     let f = out.join(format!("{name}-{}.png", w as u32));

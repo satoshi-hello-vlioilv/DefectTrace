@@ -26,13 +26,13 @@ use crate::prefs::{pref, set_pref};
 use crate::theme::{fs, pal, u};
 use crate::views::tree::Scope;
 use crate::views::Scene;
-use crate::widgets::{btn, btn_primary, tip};
-use columns::{Cell, Row, Store, Table, CELL_PAD, FREEZE, GRIP_SETTLE_MS, TINTS, W_MAX, W_MIN};
+use crate::widgets::{btn, btn_primary, tip, DragEnd};
+use columns::{Cell, Look, Overflow, Row, Store, Table, GRIP_SETTLE_MS, LINE_H, TINTS, WRAP_MAX, W_MAX, W_MIN};
 use gpui::prelude::*;
 use gpui::{
-    actions, anchored, deferred, div, point, px, rgb, rgba, uniform_list, AnyElement, App, Bounds, ClickEvent, Context, Div, Entity,
-    FocusHandle, Font, FontWeight, Hsla, KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, ScrollEvent, SharedString,
-    Size, Stateful, Subscription, TextRun, UniformListScrollHandle, Window,
+    actions, anchored, canvas, deferred, div, point, px, rgb, rgba, uniform_list, AnyElement, App, Bounds, ClickEvent, Context, Div,
+    Entity, FocusHandle, Font, FontWeight, Hsla, KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, ScrollEvent,
+    SharedString, Size, Stateful, Subscription, TextRun, UniformListScrollHandle, Window,
 };
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::scroll::ScrollbarHandle;
@@ -62,9 +62,8 @@ const QUALITY_KEYS: Keys =
     Keys { layouts: "quality.layout", rules: "quality.rules", presets: "quality.colPresets", known: "quality.known" };
 const BATCH: usize = 40;
 const CONC: usize = 3;
-/// 行の高さ（字 13px の行 ＋ 上下の余白 ROW_PAD ×2 ＋ 線）。
-const ROW_H: f32 = 28.;
-const HEAD_H: f32 = 30.;
+/// 表の見せ方（列と文字）の覚えの名前（この PC。ロット表と品質異常で同じ）。
+pub const LOOK_KEY: &str = "tableLook";
 /// 見出しの色（版 4.14 の .ll-grid thead th）。
 const TH_BG: u32 = pal::META;
 const TH_HOVER: u32 = 0x4a5a6c;
@@ -99,7 +98,9 @@ struct Progress {
 
 /// 描くための「いま」（設定・検索・並べ替え・値が変わったときだけ作り直す）。
 struct ViewCache {
-    key: (u64, u64, String, String, i8),
+    key: (u64, u64, String, String, i8, Look),
+    /// 行の字の段の数（折り返すときは、いちばん多い行に合わせる。ほかは 1）
+    lines: usize,
     table: Rc<Table>,
     cols: Vec<String>,
     rows: Vec<Arc<Row>>,
@@ -252,6 +253,10 @@ pub struct LotTable {
     list: UniformListScrollHandle,
     hs: HScroll,
     resize: Option<Resize>,
+    /// 表の見せ方（列と文字。描くたびに覚えから読む）
+    look: Look,
+    /// 見出しの左上（画面の上の位置。列の取っ手の場所を外から確かめる `grip_probe` が使う）
+    head_at: Rc<std::cell::Cell<Point<Pixels>>>,
     menu: Option<HeadMenu>,
     ask: Option<Ask>,
     panel: Option<panel::Panel>,
@@ -358,6 +363,8 @@ impl LotTable {
             hs: HScroll { st: Rc::new(RefCell::new((0., 0.))), list: list.clone() },
             list,
             resize: None,
+            look: Look::default(),
+            head_at: Rc::default(),
             menu: None,
             ask: None,
             panel: None,
@@ -938,7 +945,8 @@ impl LotTable {
 
     /// 描くための「いま」を作る（変わったときだけ）。
     fn ensure_view(&mut self, window: &mut Window) {
-        let key = (self.st.ver(), self.data_ver, self.q.clone(), self.sort.0.clone(), self.sort.1);
+        let look = self.look;
+        let key = (self.st.ver(), self.data_ver, self.q.clone(), self.sort.0.clone(), self.sort.1, look);
         if self.view.as_ref().is_some_and(|v| v.key == key) {
             return;
         }
@@ -958,13 +966,12 @@ impl LotTable {
                         let w = self.measure(&s, h, window);
                         texts.insert((s, h), w);
                     }
-                    let w = t.estimate(c, &rows, if self.qs.is_some() { 34. } else { 10. }, &|s, h| {
-                        texts.get(&(s.to_string(), h)).copied().unwrap_or(0.)
-                    });
+                    // 見出しの印（並べ替え・絞り込み）は列名の幅を取らない（LotScope と同じ +10）
+                    let w = t.estimate(c, &rows, look.pad, 10., &|s, h| texts.get(&(s.to_string(), h)).copied().unwrap_or(0.));
                     // 品質異常: 行が絞られても列を狭めない（日付などが途中で切れない・目の置き場が動かない）
                     match self.qs.as_mut() {
                         Some(q) => {
-                            let m = q.auto_w.entry(c.clone()).or_insert(0.);
+                            let m = q.auto_w.entry(format!("{}\u{1}{c}", look.pad)).or_insert(0.);
                             *m = m.max(w);
                             *m
                         }
@@ -981,7 +988,25 @@ impl LotTable {
                 (d.to_string(), h.to_string())
             })
             .collect();
-        self.view = Some(ViewCache { key, table: Rc::new(t), cols, rows, widths, aligns });
+        // 折り返す: 先頭の行から、いちばん多く折れる行の段の数（WRAP_MAX まで）に行の高さを合わせる
+        let mut lines = 1;
+        if look.overflow == Overflow::Wrap {
+            for r in rows.iter().take(200) {
+                for (c, w) in cols.iter().zip(&widths) {
+                    let txt = t.cell(c, r).text;
+                    if txt.is_empty() {
+                        continue;
+                    }
+                    let tw = self.measure(&txt, false, window);
+                    let room = (w - look.pad * 2.).max(1.);
+                    lines = lines.max(((tw / room).ceil() as usize).min(WRAP_MAX));
+                }
+                if lines >= WRAP_MAX {
+                    break;
+                }
+            }
+        }
+        self.view = Some(ViewCache { key, lines, table: Rc::new(t), cols, rows, widths, aligns });
     }
 
     // ---------------------------------------------------------------- 書き出し（全件・表示列の見え方のまま）
@@ -1505,7 +1530,7 @@ impl LotTable {
         let (cols, widths) = (v.cols.clone(), v.widths.clone());
         let total: f32 = widths.iter().sum();
         let n = v.rows.len();
-        let f = FREEZE.min(cols.len());
+        let f = self.look.freeze.min(cols.len());
         let fw: f32 = widths[..f].iter().sum();
         // 右端の列が縦の棒の下に隠れないよう、棒の分だけ先まで送れるようにする
         self.hs.set_content(total + crate::widgets::BAR_GUTTER);
@@ -1536,12 +1561,16 @@ impl LotTable {
         let head = div()
             .relative()
             .flex_none()
-            .h(px(HEAD_H))
+            .h(px(self.look.head_h()))
             .w_full()
             .overflow_hidden()
             .bg(rgb(pal::PANE))
             .child(head_rest)
-            .child(edge(head_frozen));
+            .child(edge(head_frozen))
+            .child({
+                let at = self.head_at.clone();
+                canvas(move |b, _, _| at.set(b.origin), |_, _, _, _| {}).absolute().size_full()
+            });
         // 品質異常: 見出しのすぐ下の「値で絞る段」（列ごとの ▾。絞っている列は何で絞っているか）
         let frow = self.qs.is_some().then(|| {
             let mut rest = div().absolute().top_0().left(px(fw - sx)).flex().h_full();
@@ -1589,6 +1618,7 @@ impl LotTable {
         let mut list = list;
         list.style().restrict_scroll_to_axis = Some(true);
         let hs = self.hs.clone();
+        // 表は枠に入れる（左右 16px・下 14px の空き・線・角 8px。LotScope の .ll-grid-wrap と同じ。帯の箱と左右の端を揃える）
         div()
             .id("lvWrap")
             .relative()
@@ -1596,6 +1626,11 @@ impl LotTable {
             .flex_col()
             .flex_1()
             .min_h_0()
+            .mx(u(16.))
+            .mb(u(14.))
+            .border_1()
+            .border_color(rgb(pal::LINE))
+            .rounded(u(8.))
             .overflow_hidden()
             .on_scroll(cx.listener(move |this, e: &ScrollEvent, w, cx| {
                 let d = e.delta.pixel_delta(w.line_height());
@@ -1684,11 +1719,19 @@ impl LotTable {
             "right" => inner.justify_end(),
             _ => inner,
         };
-        if let Some((i, d, n)) = mark {
+        // 並べ替えの印は列名の幅を取らない（下線と右下の小さな ▲▼・番号。LotScope の見出しと同じ。幅を詰めても列名が残る）
+        let badge = mark.map(|(i, d, n)| {
             let arrow = if d == 1 { "▲" } else { "▼" };
             let txt = if n > 1 { format!("{arrow}{}", i + 1) } else { arrow.to_string() };
-            inner = inner.child(div().flex_none().ml(u(4.)).text_size(u(fs::XS)).text_color(rgb(SORTED)).child(txt));
-        }
+            div()
+                .absolute()
+                .right(px(self.look.pad.max(6.)))
+                .bottom(px(2.))
+                .text_size(u(fs::XS))
+                .line_height(px(12.))
+                .text_color(rgb(SORTED))
+                .child(txt)
+        });
         div()
             .id(SharedString::from(format!("th:{c}")))
             .group("th")
@@ -1698,8 +1741,8 @@ impl LotTable {
             .items_center()
             .w(px(w))
             .h_full()
-            .pl(px(CELL_PAD))
-            .pr(px(CELL_PAD + 4.))
+            .pl(px(self.look.pad))
+            .pr(px(self.look.pad + 4.))
             .bg(rgb(bg))
             .hover(|s| s.bg(rgb(if lotc { 0x174a8c } else { TH_HOVER })))
             .text_color(rgb(pal::PANE))
@@ -1739,6 +1782,7 @@ impl LotTable {
             )
             .when(sorted.is_some(), |d| d.child(div().absolute().left_0().right_0().bottom_0().h(px(3.)).bg(rgb(SORTED))))
             .child(inner)
+            .children(badge)
             // 取っ手で幅（ダブルクリックで自動）
             .child(
                 div()
@@ -1796,8 +1840,11 @@ impl LotTable {
         sx: f32,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let f = FREEZE.min(cols.len());
+        let f = self.look.freeze.min(cols.len());
         let fw: f32 = widths[..f].iter().sum();
+        // 行の縞・指を乗せた色は表の幅まで（右の空きまで縞を伸ばさない。LotScope と同じ）
+        let row_w = (widths.iter().sum::<f32>() - sx).max(fw);
+        let (ov, lines) = (self.look.overflow, self.view.as_ref().map_or(1, |v| v.lines));
         let base = if i % 2 == 1 { ODD } else { pal::PANE };
         let mut rest = div().absolute().top_0().left(px(fw - sx)).flex().h_full();
         let mut frozen = div().absolute().top_0().left_0().flex().h_full().bg(rgb(base)).group_hover("lrow", |s| s.bg(rgb(pal::ACCBG)));
@@ -1810,14 +1857,21 @@ impl LotTable {
                 .w(px(widths[j]))
                 .h_full()
                 .flex()
-                .items_center()
-                .px(px(CELL_PAD))
+                .when(ov != Overflow::Wrap, |d| d.items_center())
+                .when(ov == Overflow::Wrap, |d| d.items_start().py(px(self.look.row_pad())))
+                .px(px(self.look.pad))
                 .border_b_1()
                 .border_color(rgb(pal::LINE2));
             if let Some(hex) = tints[j] {
                 td = td.bg(mix(hex, 0.14));
             }
-            let mut txt = div().w_full().truncate();
+            // 入り切らない字: 「…」で切る・記号なしで切る・折り返す（表の見せ方）
+            let mut txt = div().w_full().line_height(px(LINE_H));
+            txt = match ov {
+                Overflow::Ellipsis => txt.truncate(),
+                Overflow::Clip => txt.overflow_hidden().whitespace_nowrap(),
+                Overflow::Wrap => txt.overflow_hidden(),
+            };
             txt = match aligns[j].0.as_str() {
                 "right" => txt.text_right(),
                 "center" => txt.text_center(),
@@ -1862,8 +1916,8 @@ impl LotTable {
             .id(SharedString::from(format!("lr:{}", r.path)))
             .group("lrow")
             .relative()
-            .h(px(ROW_H))
-            .w_full()
+            .h(px(self.look.row_h(lines)))
+            .w(px(row_w))
             .overflow_hidden()
             .bg(rgb(base))
             .hover(|s| s.bg(rgb(pal::ACCBG)))
@@ -2180,6 +2234,7 @@ fn dir_label(name: &str) -> String {
 
 impl Render for LotTable {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.look = crate::prefs::pref::<Look>(cx, LOOK_KEY).unwrap_or_default().clean();
         let grid = self.render_grid(window, cx);
         let menu = self.render_menu(cx);
         let panel = self.render_panel(window, cx);
@@ -2201,11 +2256,14 @@ impl Render for LotTable {
             .when(self.resize.is_some(), |d| d.cursor_col_resize())
             .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| {
                 if this.resize.is_some() {
-                    this.move_resize(f32::from(e.position.x), cx);
+                    if e.dragging() {
+                        this.move_resize(f32::from(e.position.x), cx);
+                    } else {
+                        this.end_resize(cx);
+                    }
                 }
             }))
-            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| this.end_resize(cx)))
-            .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, cx| this.end_resize(cx)))
+            .on_drag_end(cx.listener(|this, _, _, cx| this.end_resize(cx)))
             .child(bar)
             .children(self.render_progress())
             .child(grid)
@@ -2234,6 +2292,28 @@ fn to_table(cx: &mut App) {
 
 fn quality_view(cx: &mut App) -> Entity<LotTable> {
     crate::views::views(cx).quality
+}
+
+/// 表の見せ方（列と文字）を変える（この PC の覚え。ロット表と品質異常の両方を描き直す）。
+pub fn set_look(cx: &mut App, look: Look) {
+    crate::prefs::set_pref(cx, LOOK_KEY, look.clean());
+    let v = crate::views::views(cx);
+    for t in [v.lot_table, v.quality] {
+        t.update(cx, |_, cx| cx.notify());
+    }
+}
+
+/// 品質異常の表の i 列目の幅の取っ手（画面の上の位置）と、いま描いている幅。
+/// 撮影の道具の `--probe drag` が、取っ手を押して引いて離す操作を本物の出来事で流して確かめるのに使う。
+pub fn grip_probe(cx: &mut App, i: usize) -> Option<(Point<Pixels>, f32)> {
+    let t = quality_view(cx);
+    let t = t.read(cx);
+    let v = t.view.as_ref()?;
+    let w = *v.widths.get(i)?;
+    let f = t.look.freeze.min(v.cols.len());
+    let right: f32 = v.widths[..=i].iter().sum::<f32>() - if i < f { 0. } else { t.hs.x() };
+    let o = t.head_at.get();
+    Some((point(o.x + px(right - 4.), o.y + px(t.look.head_h() / 2.)), w))
 }
 
 /// 品質異常の窓に替え、読み終えた頃に f を呼ぶ（条件・小窓を出した場面）。

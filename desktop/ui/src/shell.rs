@@ -5,7 +5,7 @@ use crate::model::{model, Mode, ModelEvent, View};
 use crate::theme::{fs, mono_font, pal, u};
 use crate::views::layout::{layout_state, LayoutState};
 use crate::views::{close_top, Views};
-use crate::widgets::{btn_ghost, count_badge, seg, seg_btn, tip};
+use crate::widgets::{btn_ghost, count_badge, seg, seg_btn, tip, DragEnd};
 use gpui::prelude::*;
 use gpui::{
     actions, div, px, rgb, AnyElement, App, Context, Entity, FocusHandle, FontWeight, KeyBinding, MouseButton, MouseMoveEvent,
@@ -416,6 +416,14 @@ impl MainView {
 
     fn on_move(&mut self, e: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
         let Some(r) = &self.resize else { return };
+        if !e.dragging() {
+            self.on_up(
+                &gpui::MouseUpEvent { button: MouseButton::Left, position: e.position, modifiers: e.modifiers, click_count: 1 },
+                window,
+                cx,
+            );
+            return;
+        }
         let dx = f32::from(e.position.x) - r.x0;
         let max = f32::from(window.viewport_size().width) * 0.6;
         let w = (r.w0 + if r.rev { -dx } else { dx }).clamp(180.0, max);
@@ -588,7 +596,7 @@ impl Render for MainView {
                 })
             }))
             .on_mouse_move(cx.listener(Self::on_move))
-            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_up))
+            .on_drag_end(cx.listener(Self::on_up))
             .child(self.header(cx))
             .child(v.desktop_bars.clone())
             .child(self.mode_bar(cx))

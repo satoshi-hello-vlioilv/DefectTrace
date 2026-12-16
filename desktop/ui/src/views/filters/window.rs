@@ -12,6 +12,7 @@ use crate::prefs::{pref, set_pref};
 use crate::theme::{fs, mono_font, pal, u};
 use crate::widgets::{
     btn_primary, check_label, checkbox, close_x, dismiss, float_below, radio, seg, seg_btn, select_box, select_list, select_opt, tip,
+    DragEnd,
 };
 use gpui::prelude::*;
 use gpui::{
@@ -1278,14 +1279,11 @@ impl Render for FilterWindow {
                     cx.notify();
                 }
             }))
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|me, _, _, cx| {
-                    if me.resizing.take().is_some() {
-                        me.size.save(cx);
-                    }
-                }),
-            )
+            .on_drag_end(cx.listener(|me, _, _, cx| {
+                if me.resizing.take().is_some() {
+                    me.size.save(cx);
+                }
+            }))
             .child(
                 div()
                     .id("fWin")

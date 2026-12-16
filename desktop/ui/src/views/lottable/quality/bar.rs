@@ -1274,7 +1274,7 @@ impl LotTable {
                 })),
             );
         }
-        div().absolute().top(px(HEAD_H + FROW_H + 12.)).left(u(12.)).right(u(12.)).child(d).into_any_element()
+        div().absolute().top(px(self.look.head_h() + FROW_H + 12.)).left(u(12.)).right(u(12.)).child(d).into_any_element()
     }
 }
 
