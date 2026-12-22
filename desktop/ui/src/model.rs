@@ -50,6 +50,10 @@ impl Item {
     pub fn mkey(&self) -> String {
         format!("{}/{}", self.cab, self.name)
     }
+    /// 鍵（cab/name）が key か（字を作らずに比べる）
+    pub fn is(&self, key: &str) -> bool {
+        key.strip_prefix(self.cab.as_str()).and_then(|r| r.strip_prefix('/')) == Some(self.name.as_str())
+    }
     /// 画像を取る問い合わせ（/thumb・/img に添える）
     pub fn query(&self, lot: &str) -> String {
         q(&[("lot", lot), ("g", &self.g), ("cab", &self.cab), ("name", &self.name)])
@@ -274,8 +278,20 @@ impl LotModel {
     // ------------------------------------------------------------ 絞り（フィルタ・仕分け）
     /// 一覧に出す画像か（フィルタと仕分けの両方を満たす）。
     pub fn shown(&self, it: &Item) -> bool {
+        if !self.narrowed() {
+            return true; // 3 万枚で鍵の字を作らない（描くたびに数える）
+        }
         let k = it.mkey();
         self.fk.as_ref().is_none_or(|s| s.contains(&k)) && self.ck.as_ref().is_none_or(|s| s.contains(&k))
+    }
+    /// 画像の下に出す欠陥の項目の数。対応付けの前は、出す予定の数（表示項目のうち、置き場がカードの物）を先に答える
+    /// （対応付けが済んでもカードの高さが変わらないように）。欠陥データの無いロットは 0。
+    pub fn card_lines(&self) -> usize {
+        match self.phase.link {
+            Ph::Done if self.imap.is_empty() => 0,
+            Ph::Done => self.card.len(),
+            _ => self.pins.iter().filter(|p| p["place"] == "card").count(),
+        }
     }
     pub fn narrowed(&self) -> bool {
         self.fk.is_some() || self.ck.is_some()
@@ -482,6 +498,11 @@ impl LotModel {
             }
         }));
         cx.notify();
+    }
+
+    /// ロットを開いてからの時間。
+    pub fn opened_for(&self) -> Duration {
+        self.t0.elapsed()
     }
 
     /// /api/status の答え。読み終えたら true。

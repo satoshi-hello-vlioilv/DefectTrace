@@ -561,6 +561,15 @@ impl LotTable {
                     .tooltip(tip("この一覧に出す列・並び・幅・書式・読み替え・計算で作る列をまとめて設定します"))
                     .on_click(cx.listener(|this, _, _, cx| this.open_cols(cx))),
             )
+            .map(|d| {
+                d.child(
+                    gate("lvLook", self.look_label())
+                        .relative()
+                        .child(self.look_anchor())
+                        .tooltip(tip("並び・まとめ（列の値でまとめる）と、列と文字: 詰め具合・セルの余白・入り切らない字・左に固定・行間"))
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_look(cx))),
+                )
+            })
             .child(
                 xlsx.tooltip(tip("いまの検索・条件・並びに当たる全件を、表示列の見え方のまま Excel（.xlsx）に出します"))
                     .on_click(cx.listener(|this, _, w, cx| this.export("xlsx", w, cx))),
@@ -829,6 +838,7 @@ impl LotTable {
             .tooltip(tip(format!("{src_tip}\n押すと、元が変わっていないか今すぐ確かめて読み直します（ふだんは 1 分ごと）")))
             .on_click(cx.listener(|this, _, _, cx| this.reload(cx)))
             .child(if src.is_empty() { "元データ —".to_string() } else { src });
+        let gbar = self.group_bar(cx);
         let sort_chip = (!sorts.is_empty()).then(|| {
             let text = sorts.iter().map(|s| format!("{}{}", t.label(&s.column), s.arrow())).collect::<Vec<_>>().join(" › ");
             div()
@@ -915,6 +925,7 @@ impl LotTable {
                     .text_color(rgb(pal::ACC))
                     .child("ロット番号を押すと計算へ取り込み"),
             )
+            .children(gbar)
             .children(sort_chip)
     }
 
@@ -1274,7 +1285,7 @@ impl LotTable {
                 })),
             );
         }
-        div().absolute().top(px(HEAD_H + FROW_H + 12.)).left(u(12.)).right(u(12.)).child(d).into_any_element()
+        div().absolute().top(px(self.look.head_h() + FROW_H + 12.)).left(u(12.)).right(u(12.)).child(d).into_any_element()
     }
 }
 

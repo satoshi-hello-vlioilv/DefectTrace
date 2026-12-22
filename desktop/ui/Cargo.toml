@@ -1,6 +1,6 @@
 [package]
 name = "defecttrace-ui"
-version = "5.4.0"
+version = "5.6.0"
 description = "DefectTrace（検査計画像ビュワー）の画面（GPUI）"
 edition = "2021"
 rust-version = "1.100"
@@ -32,6 +32,8 @@ gpui-component = "=0.13.0"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+# 長く待つ問い合わせ（LotDsp）を専用の糸で待ち、答えを画面へ渡す（GPUI が使っている物と同じ版。新しい箱は増えない）
+futures-channel = "0.3"
 # 窓を開く（この OS の描き手と字の仕組み）
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.16", default-features = false, features = ["font-kit", "wayland", "x11"] }
 

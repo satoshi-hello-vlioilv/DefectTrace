@@ -77,6 +77,20 @@ impl Api {
         cx.background_executor().spawn(async move { me.call_json(&method, &path, "", Some(&body)) })
     }
 
+    /// `send` と同じ。答えまで何十秒も待つことがある物（LotDsp を読む）に使う: 専用の糸で待ち、裏の糸（数は CPU の数）を塞がない
+    /// （塞ぐと、その間の縮小画像や一覧の読み込みが遅れる）。
+    pub fn send_long(&self, cx: &App, method: &str, path: &str, body: Value) -> Task<Res<Value>> {
+        let (me, method, path) = (self.clone(), method.to_string(), path.to_string());
+        let (tx, rx) = futures_channel::oneshot::channel();
+        let made = std::thread::Builder::new().name("dt-long".into()).spawn(move || {
+            let _ = tx.send(me.call_json(&method, &path, "", Some(&body)));
+        });
+        cx.background_executor().spawn(async move {
+            made.map_err(|e| format!("裏の仕事を始められません: {e}"))?;
+            rx.await.unwrap_or_else(|_| Err("裏の仕事が途中で止まりました".into()))
+        })
+    }
+
     /// 本文がバイトのまま（ZIP を置く など）。query も渡せる。
     pub fn send_bytes(&self, cx: &App, method: &str, path: &str, query: String, body: Vec<u8>) -> Task<Res<Value>> {
         let (me, method, path) = (self.clone(), method.to_string(), path.to_string());

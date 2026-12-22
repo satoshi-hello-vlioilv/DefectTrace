@@ -90,49 +90,47 @@ pub struct Col {
     pub unit: &'static str,
     pub hc: Hc,
     pub kind: Kind,
-    /// 最小の幅（論理 px）
-    pub w: f32,
 }
 
-const fn c(key: &'static str, name: &'static str, unit: &'static str, hc: Hc, kind: Kind, w: f32) -> Col {
-    Col { key, name, unit, hc, kind, w }
+const fn c(key: &'static str, name: &'static str, unit: &'static str, hc: Hc, kind: Kind) -> Col {
+    Col { key, name, unit, hc, kind }
 }
 
 /// 列の定義（LotScope の COLS と同じ並び・名前・単位）。
 pub const COLS: &[Col] = &[
-    c("no", "No.", "", Hc::Meta, Kind::No, 40.),
-    c("equipment", "設備", "名称", Hc::Meta, Kind::Text, 78.),
-    c("unwind", "巻出", "方向", Hc::Meta, Kind::Select(&["", "上", "下"], "―"), 56.),
-    c("rewind_master", "巻取", "方向", Hc::Input, Kind::Select(&["", "上", "下", "-"], "自動"), 68.),
-    c("line_direction", "ライン", "方向", Hc::Meta, Kind::Calc(None), 50.),
-    c("face_state", "面", "", Hc::Meta, Kind::Calc(None), 40.),
-    c("side_state", "側", "", Hc::Meta, Kind::Calc(None), 40.),
-    c("thickness", "板厚", "mm", Hc::Input, Kind::Num, 70.),
-    c("width", "板幅", "mm", Hc::Input, Kind::Num, 72.),
-    c("weight", "作業後重量", "kg", Hc::Input, Kind::Num, 82.),
-    c("work_date", "作業日", "", Hc::Meta, Kind::ReadOnly, 136.),
-    c("design_split", "分割数", "設計", Hc::Input, Kind::Num, 54.),
-    c("horizontal_split", "横割", "数", Hc::Input, Kind::Num, 48.),
-    c("vertical_split", "縦割", "数", Hc::Input, Kind::Num, 48.),
-    c("off_front_m", "総オフ前", "m", Hc::Input, Kind::Num, 66.),
-    c("off_back_m", "総オフ後", "m", Hc::Input, Kind::Num, 66.),
-    c("after_length_m", "作業後全長", "m", Hc::Xfer, Kind::Calc(Some(0)), 82.),
-    c("inner_diameter_mm", "内径", "mm", Hc::Input, Kind::Num, 64.),
-    c("inner_length_m", "内巻長さ", "m", Hc::Xfer, Kind::Calc(Some(1)), 72.),
-    c("inner_thickness_mm", "内巻肉厚", "mm", Hc::Xfer, Kind::Calc(Some(1)), 72.),
-    c("width_loss_kg", "幅落ち", "kg", Hc::Xfer, Kind::Calc(Some(0)), 62.),
-    c("length_loss_kg", "丈落ち", "kg", Hc::Xfer, Kind::Calc(Some(0)), 62.),
-    c("length_loss_m", "丈落ち", "m", Hc::Xfer, Kind::Calc(Some(0)), 62.),
-    c("position_from_a_m", "汚れ位置A", "m", Hc::Xfer, Kind::Calc(Some(1)), 78.),
-    c("transfer_distance_m", "転写距離", "計算 m", Hc::Xfer, Kind::Calc(Some(3)), 80.),
-    c("agreement_percent", "一致率", "%", Hc::Xfer, Kind::Calc(Some(2)), 62.),
-    c("head_tail", "頭尾", "", Hc::Xfer, Kind::HeadTail, 46.),
-    c("transfer_match", "判定", "", Hc::Xfer, Kind::Match, 66.),
-    c("pitch_in_mm", "入側ピッチ", "mm", Hc::Pitch, Kind::Calc(Some(0)), 80.),
-    c("diameter_in_mm", "入側径", "mm", Hc::Pitch, Kind::Calc(Some(0)), 70.),
-    c("pitch_out_mm", "出側ピッチ", "mm", Hc::Pitch, Kind::Calc(Some(0)), 80.),
-    c("diameter_out_mm", "出側径", "mm", Hc::Pitch, Kind::Calc(Some(0)), 70.),
-    c("roll_candidates", "候補ロール", "マスタ検索", Hc::Pitch, Kind::Cands, 260.),
+    c("no", "No.", "", Hc::Meta, Kind::No),
+    c("equipment", "設備", "名称", Hc::Meta, Kind::Text),
+    c("unwind", "巻出", "方向", Hc::Meta, Kind::Select(&["", "上", "下"], "―")),
+    c("rewind_master", "巻取", "方向", Hc::Input, Kind::Select(&["", "上", "下", "-"], "自動")),
+    c("line_direction", "ライン", "方向", Hc::Meta, Kind::Calc(None)),
+    c("face_state", "面", "", Hc::Meta, Kind::Calc(None)),
+    c("side_state", "側", "", Hc::Meta, Kind::Calc(None)),
+    c("thickness", "板厚", "mm", Hc::Input, Kind::Num),
+    c("width", "板幅", "mm", Hc::Input, Kind::Num),
+    c("weight", "作業後重量", "kg", Hc::Input, Kind::Num),
+    c("work_date", "作業日", "", Hc::Meta, Kind::ReadOnly),
+    c("design_split", "分割数", "設計", Hc::Input, Kind::Num),
+    c("horizontal_split", "横割", "数", Hc::Input, Kind::Num),
+    c("vertical_split", "縦割", "数", Hc::Input, Kind::Num),
+    c("off_front_m", "総オフ前", "m", Hc::Input, Kind::Num),
+    c("off_back_m", "総オフ後", "m", Hc::Input, Kind::Num),
+    c("after_length_m", "作業後全長", "m", Hc::Xfer, Kind::Calc(Some(0))),
+    c("inner_diameter_mm", "内径", "mm", Hc::Input, Kind::Num),
+    c("inner_length_m", "内巻長さ", "m", Hc::Xfer, Kind::Calc(Some(1))),
+    c("inner_thickness_mm", "内巻肉厚", "mm", Hc::Xfer, Kind::Calc(Some(1))),
+    c("width_loss_kg", "幅落ち", "kg", Hc::Xfer, Kind::Calc(Some(0))),
+    c("length_loss_kg", "丈落ち", "kg", Hc::Xfer, Kind::Calc(Some(0))),
+    c("length_loss_m", "丈落ち", "m", Hc::Xfer, Kind::Calc(Some(0))),
+    c("position_from_a_m", "汚れ位置A", "m", Hc::Xfer, Kind::Calc(Some(1))),
+    c("transfer_distance_m", "転写距離", "計算 m", Hc::Xfer, Kind::Calc(Some(3))),
+    c("agreement_percent", "一致率", "%", Hc::Xfer, Kind::Calc(Some(2))),
+    c("head_tail", "頭尾", "", Hc::Xfer, Kind::HeadTail),
+    c("transfer_match", "判定", "", Hc::Xfer, Kind::Match),
+    c("pitch_in_mm", "入側ピッチ", "mm", Hc::Pitch, Kind::Calc(Some(0))),
+    c("diameter_in_mm", "入側径", "mm", Hc::Pitch, Kind::Calc(Some(0))),
+    c("pitch_out_mm", "出側ピッチ", "mm", Hc::Pitch, Kind::Calc(Some(0))),
+    c("diameter_out_mm", "出側径", "mm", Hc::Pitch, Kind::Calc(Some(0))),
+    c("roll_candidates", "候補ロール", "マスタ検索", Hc::Pitch, Kind::Cands),
 ];
 
 pub fn col(key: &str) -> Option<&'static Col> {
@@ -195,9 +193,17 @@ pub fn groups(m: CalcMode) -> Vec<Group> {
 /// 既定で隠す列（参考の値。列表示から出せる）。
 pub fn default_hidden(m: CalcMode) -> &'static [&'static str] {
     match m {
-        CalcMode::Transfer => {
-            &["line_direction", "face_state", "side_state", "width_loss_kg", "length_loss_kg", "length_loss_m", "position_from_a_m"]
-        }
+        CalcMode::Transfer => &[
+            "line_direction",
+            "face_state",
+            "side_state",
+            "inner_length_m",
+            "inner_thickness_mm",
+            "width_loss_kg",
+            "length_loss_kg",
+            "length_loss_m",
+            "position_from_a_m",
+        ],
         CalcMode::Pitch => &[],
     }
 }

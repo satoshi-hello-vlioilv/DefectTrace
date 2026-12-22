@@ -149,6 +149,9 @@ pub struct SavedView {
     pub sorts: Vec<Sort>,
     #[serde(default)]
     pub search: String,
+    /// 並び・まとめ（まとめていたときだけ。無い見方を当てると、まとめをやめる。LotScope と同じ）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arrange: Option<super::arrange::Arrange>,
     #[serde(default)]
     pub saved_at: String,
 }
@@ -161,6 +164,9 @@ impl SavedView {
         if !self.search.is_empty() {
             out.push(format!("検索「{}」", self.search));
         }
+        if let Some(a) = self.arrange.as_ref().filter(|a| !a.levels.is_empty()) {
+            out.push(format!("まとめ {}段", a.levels.len()));
+        }
         out
     }
 
@@ -168,7 +174,7 @@ impl SavedView {
     fn sig(&self) -> String {
         let f: Vec<String> = self.filters.iter().map(|f| format!("{}{}", f.sig(), if f.off { "\u{1f}off" } else { "" })).collect();
         let s: Vec<String> = self.sorts.iter().map(|x| format!("{}{}", x.column, x.dir)).collect();
-        format!("{:?}|{:?}|{}", f, s, self.search)
+        format!("{:?}|{:?}|{}|{:?}", f, s, self.search, self.arrange)
     }
 }
 
@@ -273,6 +279,8 @@ pub struct QState {
     /// 効いている条件（固定の物も）
     pub filters: Vec<Filt>,
     pub sorts: Vec<Sort>,
+    /// 並び・まとめ（表の覚えの写し。保存した見方に入れる・比べる）
+    pub arr: super::arrange::Arrange,
     presets: Vec<Preset>,
     views: Vec<SavedView>,
     psel: HashMap<String, String>,
@@ -316,6 +324,7 @@ impl QState {
             search: String::new(),
             filters: vec![],
             sorts: vec![],
+            arr: Default::default(),
             presets: pref(cx, P_PRESETS).unwrap_or_default(),
             views: pref(cx, P_VIEWS).unwrap_or_default(),
             psel: pref(cx, P_PSEL).unwrap_or_default(),
@@ -453,6 +462,7 @@ impl QState {
             filters: self.filters.iter().filter(|f| !f.locked).map(Filt::plain).collect(),
             sorts: self.sorts.clone(),
             search: self.search.clone(),
+            arrange: (!self.arr.levels.is_empty()).then(|| self.arr.clone()),
             saved_at: String::new(),
         }
     }
@@ -464,7 +474,12 @@ impl QState {
             return PresetState { name: "なし".into(), total: 0, off: 0, note: String::new(), empty: entries.is_empty() };
         };
         if let Some(v) = &cur.view {
-            let changed = self.capture().sig() != v.sig();
+            // 保存した見方に無い部品（以前の版で保存した見方の並び・まとめ）は比べない
+            let mut now = self.capture();
+            if v.arrange.is_none() {
+                now.arrange = None;
+            }
+            let changed = now.sig() != v.sig();
             return PresetState {
                 name: cur.name.clone(),
                 total: 1,
@@ -582,8 +597,10 @@ impl LotTable {
     fn q_body(&mut self, page: i64, size: i64) -> Value {
         let calc = self.q_calc();
         let filters = self.q_filters();
+        // 並べ替え: まとめる段の列を先頭に、見出しで決めた並べ替えを続ける（並び・まとめ）
+        let sorts = self.effective_sorts();
         let q = self.qs_ref();
-        json!({ "table": q.table, "page": page, "page_size": size, "search": q.search, "filters": filters, "sorts": q.sorts, "calc": calc })
+        json!({ "table": q.table, "page": page, "page_size": size, "search": q.search, "filters": filters, "sorts": sorts, "calc": calc })
     }
 
     /// 窓を開いた: 初めてなら覚えている表の条件を戻して 1 頁目を読む
@@ -1015,6 +1032,9 @@ impl LotTable {
         q.sorts = v.sorts.iter().filter(|s| have(&s.column)).take(MAX_SORTS).cloned().collect();
         q.search = v.search.clone();
         q.adhoc.value.clear();
+        let mut a = v.arrange.clone().unwrap_or_else(|| super::arrange::Arrange { levels: vec![], ..self.arr.clone() });
+        a.levels.retain(|l| have(&l.column));
+        self.put_arrange(a, false, cx);
         let s = v.search.clone();
         self.drop_inputs("q:aval");
         self.q_set_search_box(s, cx);
@@ -1788,6 +1808,7 @@ impl LotTable {
                     filters: vec![Filt::new("不良名", "eq", "キズ")],
                     sorts: vec![Sort { column: "重量".into(), dir: "desc".into() }],
                     search: String::new(),
+                    arrange: None,
                     saved_at: String::new(),
                 }];
                 q.apply_always();
@@ -1842,6 +1863,7 @@ mod tests {
             search: String::new(),
             filters: vec![],
             sorts: vec![],
+            arr: Default::default(),
             presets: vec![],
             views: vec![],
             psel: HashMap::new(),
@@ -1905,6 +1927,25 @@ mod tests {
         assert_eq!(Filt::new("備考", "empty", "").label(), "備考 が空欄");
         assert_eq!(Filt::new("重量", "gte", "1000").label(), "重量 >= 1000");
         assert_eq!(Filt::new("不良名", "in", r#"["キズ","ヘゲ",""]"#).label(), "不良名 = キズ・ヘゲ ほか 1");
+    }
+
+    #[test]
+    fn saved_views_carry_the_arrangement() {
+        use super::super::arrange::{Arrange, Level};
+        let mut q = st();
+        // まとめていなければ見方に入れない（以前の版の見方と同じ形）
+        assert!(q.capture().arrange.is_none());
+        q.arr = Arrange { levels: vec![Level::new("設備", false)], heads: true, suppress: false };
+        let v = q.capture();
+        assert_eq!(v.arrange.as_ref().map(|a| a.levels.len()), Some(1));
+        assert!(v.tags().contains(&"まとめ 1段".to_string()));
+        // 書いて読んでも同じ・まとめの無い見方は arrange を書かない
+        let back: SavedView = serde_json::from_str(&serde_json::to_string(&v).unwrap()).unwrap();
+        assert_eq!(back, v);
+        assert!(!serde_json::to_string(&SavedView { arrange: None, ..v.clone() }).unwrap().contains("arrange"));
+        // まとめを変えると「変更あり」
+        q.arr.suppress = true;
+        assert_ne!(q.capture().sig(), v.sig());
     }
 
     #[test]

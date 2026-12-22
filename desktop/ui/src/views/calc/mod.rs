@@ -11,8 +11,10 @@
 //! ① ロットを引く → ② 何のロットか → ③ 解析条件 → ④ 結果（steps.rs）、
 //! 右に 表の帯 → 表 → 起点（見る順）。
 
+mod ahead;
 mod cands;
 pub mod data;
+mod fit;
 pub mod link;
 mod origins;
 mod panels;
@@ -20,6 +22,7 @@ mod search;
 mod steps;
 mod table;
 
+pub use ahead::AheadState;
 pub use data::CalcMode;
 pub use link::{go_calc, go_calc_open, InspLot, Link, SoilCand};
 pub use search::{guide, Act, Guide};
@@ -117,7 +120,16 @@ pub struct CalcView {
     left_y: ScrollHandle,
     body_y: ScrollHandle,
     tbl_x: ScrollHandle,
+    /// 表の欄の幅（描いたときに測る。列の幅をこれに合わせる）
+    tbl_w: std::rc::Rc<std::cell::Cell<f32>>,
+    ruler: crate::widgets::Ruler,
+    // ---- 先取り（ahead.rs）
+    ahead: ahead::Ahead,
+    /// 先取りで入れたときの表（手を付けていなければ同じ。利用者が引いたロットは None）
+    untouched: Option<Vec<Row>>,
+    win: gpui::AnyWindowHandle,
     // ---- 裏の仕事
+    ahead_task: Option<Task<()>>,
     search_task: Option<Task<()>>,
     poll_task: Option<Task<()>>,
     calc_task: Option<Task<()>>,
@@ -141,8 +153,11 @@ impl CalcView {
         let tol = input("5", "", window, cx);
         let editor = input("", "", window, cx);
         cx.subscribe_in(&query, window, |me, _, ev: &InputEvent, _, cx| {
-            if let InputEvent::PressEnter { .. } = ev {
-                me.search(false, cx);
+            match ev {
+                InputEvent::PressEnter { .. } => me.search(false, cx),
+                // 引いている間は、欄の番号で「検索」を押せるかが変わる
+                InputEvent::Change if me.busy() => cx.notify(),
+                _ => {}
             }
         })
         .detach();
@@ -181,7 +196,12 @@ impl CalcView {
                         me.query.update(cx, |s, cx| s.set_value(no, window, cx));
                     }
                 }
+                // 開いているロットの工程を先に取っておく・計算の画面へ来たら使う
+                me.ahead_look(window, cx);
                 cx.notify();
+            }
+            if matches!(e, ModelEvent::LotOpened) {
+                me.ahead_left(cx);
             }
         })
         .detach();
@@ -228,6 +248,12 @@ impl CalcView {
             left_y: ScrollHandle::new(),
             body_y: ScrollHandle::new(),
             tbl_x: ScrollHandle::new(),
+            tbl_w: Default::default(),
+            ruler: Default::default(),
+            ahead: Default::default(),
+            untouched: None,
+            win: window.window_handle(),
+            ahead_task: None,
             search_task: None,
             poll_task: None,
             calc_task: None,
@@ -257,6 +283,15 @@ impl CalcView {
     /// 取り込んだロットがあるか。
     pub fn has_lot(&self) -> bool {
         self.lot.is_some()
+    }
+
+    /// 計算の画面の様子（撮影の道具の `--probe ahead` が測る）: (取り込んだロット, 答えが出ているか, 汚れ位置 A の字, 読めなかった訳の種類)。
+    pub fn probe(&self, cx: &App) -> (Option<String>, bool, String, Option<String>) {
+        let kind = match &self.search {
+            Search::Failed { kind, .. } => Some(kind.clone()),
+            _ => None,
+        };
+        (self.lot_label().map(|l| l.0), self.result.is_some(), self.soil_a.read(cx).value().to_string(), kind)
     }
 
     /// 引いているロット番号（LotDsp から読んでいる間だけ）。
@@ -356,8 +391,14 @@ impl CalcView {
 
     // ================================================================ 検索
 
-    fn query_text(&self, cx: &App) -> String {
+    pub fn query_text(&self, cx: &App) -> String {
         self.query.read(cx).value().trim().to_uppercase()
+    }
+
+    /// 引いている間に、検索欄へ別のロット番号が入っているか（「検索」を押せば、そちらに替える）。
+    fn other_query(&self, cx: &App) -> bool {
+        let q = self.query_text(cx);
+        !q.is_empty() && self.busy_lot().is_some_and(|b| dt_core::findlot::norm(&b) != dt_core::findlot::norm(&q))
     }
 
     pub fn busy(&self) -> bool {
@@ -374,10 +415,14 @@ impl CalcView {
 
     /// 検索欄のロット番号で LotDsp から引く。login_window: LotDsp の窓で読む（ログインが要るとき。利用者がその窓でログインする）。
     pub fn search(&mut self, login_window: bool, cx: &mut Context<Self>) {
-        if self.busy() {
-            return;
-        }
         let lot = self.query_text(cx);
+        if let Search::Busy { window, .. } = &self.search {
+            // 引いている間に別のロット番号を検索したら、そちらを引く（利用者がログインしている LotDsp の窓は閉じない）
+            if *window || !self.other_query(cx) {
+                return;
+            }
+            self.search = Search::Idle;
+        }
         if lot.is_empty() {
             self.search =
                 Search::Failed { lot, kind: "invalid".into(), message: "ロット番号が空です".into(), login_window: false };
@@ -385,51 +430,30 @@ impl CalcView {
             return;
         }
         self.import_open = false;
-        self.search = Search::Busy {
-            lot: lot.clone(),
-            window: login_window,
-            t0: Instant::now(),
-            stage: String::new(),
-            reused: false,
-            route: String::new(),
-            cancelling: false,
-        };
-        // 引くのと並べて、検査データのロットを逆引きする（汚れ位置の候補を早く出す）
-        self.relink(false, cx);
-        let t = api(cx).send(cx, "POST", "/api/lotdsp/search", json!({"lot_no": lot, "login_window": login_window}));
-        let via = if login_window { "LotDsp の窓" } else { "LotDsp" };
-        self.search_task = Some(cx.spawn(async move |this, cx| {
-            let r = t.await;
-            let _ = this.update(cx, |me, cx| me.on_found(r, &lot, via, cx));
-        }));
-        // 段と経過秒（0.5 秒ごと）
-        self.poll_task = Some(cx.spawn(async move |this, cx| loop {
-            cx.background_executor().timer(Duration::from_millis(500)).await;
-            let Ok(Some(t)) = this.update(cx, |me, cx| me.busy().then(|| api(cx).get(cx, "/api/lotdsp/status", String::new()))) else {
-                break;
-            };
-            let st = t.await;
-            let alive = this.update(cx, |me, cx| {
-                if let (Search::Busy { stage, reused, route, .. }, Ok(v)) = (&mut me.search, &st) {
-                    if v["busy"] == true {
-                        *stage = data::text(v.get("stage"));
-                        *reused = v["reused"] == true;
-                        *route = data::text(v.get("route"));
-                    }
-                }
-                cx.notify();
-            });
-            if alive.is_err() {
-                break;
-            }
-        }));
-        cx.notify();
+        self.ahead_task = None;
+        self.ahead.accept();
+        // 先に取ってあれば頼まずに使う（計算しているのと同じロットなら、読み直したいので頼む）
+        let same = self.lot_label().is_some_and(|l| l.0.eq_ignore_ascii_case(&lot));
+        if let Some((v, clock)) = self.ahead.hit(&lot).filter(|_| !login_window && !same) {
+            self.on_found(Ok(v), &lot, "LotDsp", Some(clock), cx);
+            return;
+        }
+        // 同じロットを取っている途中なら、その続きを待つ。別のロットなら先取りを止めて引く
+        let join = !login_window && self.ahead.asking(&lot);
+        if !join {
+            self.stop_asking(cx);
+        }
+        self.begin(lot.clone(), login_window, cx);
+        if !join {
+            self.ask(&lot, login_window, cx);
+        }
     }
 
     /// 引くのを止める（中身に頼む。答えは kind cancelled で戻る）。
     pub fn cancel(&mut self, cx: &mut Context<Self>) {
-        if let Search::Busy { cancelling, .. } = &mut self.search {
+        if let Search::Busy { cancelling, lot, .. } = &mut self.search {
             *cancelling = true;
+            self.ahead.decline(lot);
             api(cx).send(cx, "POST", "/api/lotdsp/cancel", json!({})).detach();
             cx.notify();
         }
@@ -441,11 +465,12 @@ impl CalcView {
         let t = api(cx).send(cx, "POST", "/api/lotdsp/import", json!({"html": html, "lot_no": lot}));
         self.search_task = Some(cx.spawn(async move |this, cx| {
             let r = t.await;
-            let _ = this.update(cx, |me, cx| me.on_found(r, &lot, "保存した画面", cx));
+            let _ = this.update(cx, |me, cx| me.on_found(r, &lot, "保存した画面", None, cx));
         }));
     }
 
-    fn on_found(&mut self, r: Res<Value>, lot: &str, via: &str, cx: &mut Context<Self>) {
+    /// 答えを受け取る。clock: 前に取っておいた物なら、その時刻。
+    fn on_found(&mut self, r: Res<Value>, lot: &str, via: &str, clock: Option<String>, cx: &mut Context<Self>) {
         self.poll_task = None;
         match r {
             Ok(v) if v["ok"] == true => {
@@ -457,7 +482,7 @@ impl CalcView {
                     "direct" => "LotDsp（直接）".to_string(),
                     _ => via.to_string(),
                 };
-                self.apply_lot(&v["lot"], v["report"].clone(), via, cx);
+                self.apply_lot(&v["lot"], v["report"].clone(), via, clock, cx);
             }
             Ok(v) => {
                 self.search = Search::Failed {
@@ -480,11 +505,12 @@ impl CalcView {
     }
 
     /// 読めたロットを表と計算へ（どの道で読んでも同じ）。
-    fn apply_lot(&mut self, lot: &Value, report: Value, via: String, cx: &mut Context<Self>) {
+    fn apply_lot(&mut self, lot: &Value, report: Value, via: String, clock: Option<String>, cx: &mut Context<Self>) {
         let procs = lot["processes"].as_array().cloned().unwrap_or_default();
         let mut info = lot.as_object().cloned().unwrap_or_default();
         info.remove("processes");
         self.rows = data::rows_of(&procs);
+        self.untouched = None;
         self.lot = Some(info);
         self.result = None;
         self.calc_err = None;
@@ -492,7 +518,7 @@ impl CalcView {
         self.found_manual = false;
         self.editing = None;
         self.menu = None;
-        self.report = Some((report, via, chrono::Local::now().format("%H:%M").to_string()));
+        self.report = Some((report, via, clock.unwrap_or_else(|| chrono::Local::now().format("%H:%M").to_string())));
         self.report_open = false;
         self.steps_open = [false; 5];
         // 作業日の範囲が分かったので、見つかっていなければその範囲で探し直す
@@ -856,6 +882,9 @@ pub fn open_lot_equipment(cx: &App) -> Option<String> {
     model(cx).read(cx).lot.as_ref().map(|l| l.eq.clone()).filter(|s| !s.is_empty())
 }
 
+/// 左の段（①〜④）の幅。
+const STEPS_W: f32 = 300.;
+
 impl Render for CalcView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // 左: 番号の段 ① ロットを引く → ② 何のロットか → ③ 解析条件 → ④ 結果（steps.rs。済んだ ① ② は要約に畳む。③ は畳まない）
@@ -863,7 +892,7 @@ impl Render for CalcView {
         let left = div()
             .relative()
             .flex_none()
-            .w(u(300.))
+            .w(u(STEPS_W))
             .h_full()
             .min_h_0()
             .bg(rgb(pal::BG))
@@ -1027,6 +1056,7 @@ pub(crate) fn import_fixture(window: &mut Window, cx: &mut App) {
     .unwrap_or_default();
     let c = crate::views::views(cx).calc;
     c.update(cx, |c, cx| {
+        c.cols_ov.clear();
         c.set_lot_no("L7150C0", window, cx);
         c.import_html(html, "L7150C0", cx);
     });
@@ -1225,6 +1255,38 @@ pub fn scenes() -> Vec<Scene> {
                     c.set_mode(CalcMode::Transfer, cx);
                     c.col_menu = true;
                     cx.notify();
+                });
+            },
+            settle_ms: 1500,
+        },
+        // 欄を直している（いちばん狭い列でも、打った字が見えるか）
+        Scene {
+            name: "calc-edit",
+            run: |w, cx| {
+                open_calc(cx);
+                import_fixture(w, cx);
+                let c = crate::views::views(cx).calc;
+                let h = w.window_handle();
+                cx.spawn(async move |cx| {
+                    cx.background_executor().timer(Duration::from_millis(700)).await;
+                    let _ = h.update(cx, |_, w, cx| c.update(cx, |c, cx| c.start_edit(8, "horizontal_split", w, cx)));
+                })
+                .detach();
+            },
+            settle_ms: 1500,
+        },
+        // 隠してある列を全部出した（入り切らないときだけ、間の列を横に送る）
+        Scene {
+            name: "calc-allcols",
+            run: |w, cx| {
+                open_calc(cx);
+                import_fixture(w, cx);
+                let c = crate::views::views(cx).calc;
+                c.update(cx, |c, cx| {
+                    c.set_mode(CalcMode::Transfer, cx);
+                    let all = data::default_hidden(CalcMode::Transfer).iter().map(|k| (k.to_string(), json!(true))).collect();
+                    c.cols_ov.insert(CalcMode::Transfer, all);
+                    c.set_soil(Some(100.0), Some(112.9), w, cx);
                 });
             },
             settle_ms: 1500,
