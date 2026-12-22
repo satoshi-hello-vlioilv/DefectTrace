@@ -38,6 +38,8 @@ pub struct CardData<'a> {
     pub thumb: Option<Arc<Image>>,
     /// 画像の幅（px）
     pub ts: f32,
+    /// 項目の行の分として取る高さ（行の数。どのカードも同じ高さにする）
+    pub lines: usize,
     pub selected: Picked,
     pub tag: Option<AnyElement>,
 }
@@ -50,6 +52,17 @@ pub enum Picked {
     With,
     /// いま画像情報に出ている 1 枚: 青の実線
     Current,
+}
+
+const LINE_H: f32 = 15.0;
+const FOOT_H: f32 = 16.0;
+/// 字の枠の、中身のほかの高さ（見出しの上 9・枠線 2×2・内側の余白 10＋6）
+const FIELDSET_H: f32 = 29.0;
+
+/// カードの高さ（画像の幅 ts・項目の行の数 lines）。画像の枠＋欠陥の枠＋下の札＋カードの余白（2×2）。
+/// 一覧はこの高さで場所を取る（描いて測らない）ので、カードの作りを変えたらここも変える。
+pub fn height(ts: f32, lines: usize) -> f32 {
+    FIELDSET_H + ts + FIELDSET_H + LINE_H * lines as f32 + FOOT_H + 4.0
 }
 
 /// 字の枠（fieldset と legend）: 線の上に見出しを重ねる。
@@ -112,7 +125,7 @@ pub fn card(d: CardData, group: SharedString, on_pairs: Option<AnyElement>, cx: 
                     .justify_between()
                     .gap(u(6.))
                     .text_size(u(fs::CARD))
-                    .line_height(u(15.))
+                    .line_height(u(LINE_H))
                     .child(
                         div()
                             .min_w_0()
@@ -125,7 +138,9 @@ pub fn card(d: CardData, group: SharedString, on_pairs: Option<AnyElement>, cx: 
             });
             fieldset(side, legend, div().flex().flex_col().children(rows))
         }
-        None => fieldset(side, div().text_color(rgb(pal::SUB)).child(if d.linked { "欠陥データなし" } else { "…" }), div()),
+        // 対応付けの前も、項目が入る高さの枠を先に出す（値が付いても枠が動かない）
+        None if !d.linked => fieldset(side, div().text_color(rgb(pal::SUB)).child("…"), div().h(u(LINE_H * d.lines as f32))),
+        None => fieldset(side, div().text_color(rgb(pal::SUB)).child("欠陥データなし"), div()),
     };
     // 下の札: ■ 面（面の色・字）・転写候補 n（押すと転写候補の見方へ）／ファイル名
     let face = d.det.map(|m| {
@@ -144,7 +159,7 @@ pub fn card(d: CardData, group: SharedString, on_pairs: Option<AnyElement>, cx: 
         .justify_between()
         .gap(u(4.))
         .text_size(u(fs::CARD))
-        .line_height(u(16.))
+        .line_height(u(FOOT_H))
         .font_family(mono_font())
         .text_color(rgb(pal::SUB))
         .child(face.unwrap_or_else(div))
@@ -155,6 +170,7 @@ pub fn card(d: CardData, group: SharedString, on_pairs: Option<AnyElement>, cx: 
         .flex()
         .flex_col()
         .w(px(d.ts + super::fit::CARD_EXTRA))
+        .h(px(height(d.ts, d.lines)))
         .flex_none()
         .p(u(2.))
         .rounded(u(3.))
@@ -162,6 +178,7 @@ pub fn card(d: CardData, group: SharedString, on_pairs: Option<AnyElement>, cx: 
         .cursor_pointer()
         .child(fieldset(side, head, picture))
         .child(meta)
+        .child(div().flex_1())
         .child(foot)
         .children(d.tag.map(|t| div().absolute().top(u(4.)).right(u(8.)).child(t)))
         .child(ring(d.selected, group))

@@ -10,6 +10,13 @@
 //!
 //! `--probe drag`: 品質異常の表で、列の幅の取っ手を本物の出来事（押す・引く・離す・離した後に動かす）で操作し、
 //! 離した後に幅が手に付いてこないかを確かめる（付いてくれば終了コード 1）。`--scenes quality` と一緒に使う。
+//! `--probe scroll`: 画像の多いロットを少しずつ読ませ、送りの棒で最後の画像まで一気に行けるかを測る（probes/scroll.rs）。
+//! `--probe ahead`: 画像を見ている間に LotDsp から先に取り、計算の画面でどれだけ待つかを測る（probes/ahead.rs）。
+
+#[path = "probes/ahead.rs"]
+mod ahead;
+#[path = "probes/scroll.rs"]
+mod scroll;
 
 use dt_core::app::{App as Core, Reply};
 use dt_core::config::Config;
@@ -143,6 +150,53 @@ fn pump(cx: &mut HeadlessAppContext, limit: Duration, cond: &dyn Fn(&mut Headles
     }
 }
 
+/// 描き直しと裏の仕事を、時計を実際の時間どおりに進めて回す（待ち時間を測る試しに使う）。
+fn pump_real(cx: &mut HeadlessAppContext, limit: Duration, cond: &dyn Fn(&mut HeadlessAppContext) -> bool) -> bool {
+    let end = Instant::now() + limit;
+    let mut last = Instant::now();
+    loop {
+        cx.run_until_parked();
+        if cond(cx) {
+            return true;
+        }
+        if Instant::now() > end {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+        cx.advance_clock(last.elapsed());
+        last = Instant::now();
+    }
+}
+
+/// 試しの窓を開く（撮影と同じ描き手・大きさ 1728×1152・1.25 倍）。
+fn probe_window(backend: Arc<dyn dt_ui::Backend>, prefs: PathBuf, font: &str) -> (HeadlessAppContext, AnyWindowHandle) {
+    let ts = Arc::new(gpui_wgpu::CosmicTextSystem::new(font));
+    let mut cx = HeadlessAppContext::with_platform(ts, Arc::new(dt_ui::Assets), gpui_platform::current_headless_renderer);
+    let _ = std::fs::remove_file(&prefs);
+    let win = cx
+        .open_window(size(px(1728.), px(1152.)), move |window, cx| {
+            dt_ui::install(cx, backend, Some(prefs));
+            dt_ui::main_view(window, cx)
+        })
+        .expect("窓を作れません");
+    cx.simulate_window_scale_factor_change(win.into(), 1.25);
+    (cx, win.into())
+}
+
+/// 左ボタンを押す・離す
+fn press(at: Point<Pixels>) -> PlatformInput {
+    PlatformInput::MouseDown(gpui::MouseDownEvent {
+        button: MouseButton::Left,
+        position: at,
+        modifiers: Modifiers::default(),
+        click_count: 1,
+        first_mouse: false,
+    })
+}
+fn release(at: Point<Pixels>) -> PlatformInput {
+    PlatformInput::MouseUp(gpui::MouseUpEvent { button: MouseButton::Left, position: at, modifiers: Modifiers::default(), click_count: 1 })
+}
+
 /// 本物の出来事を窓へ流し、描き直すまで回す。
 fn send(cx: &mut HeadlessAppContext, win: AnyWindowHandle, e: PlatformInput) {
     cx.update_window(win, |_, window, cx| {
@@ -225,11 +279,21 @@ fn main() {
     let program = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("program");
     let core = Core::new(cfg, Some(program.clone()));
     let version = dt_core::update::program_version(&program).unwrap_or_else(|| "dev".into());
-    let backend: Arc<dyn dt_ui::Backend> = Arc::new(ShootBackend { core, fake: serde_json::from_str(FAKE).unwrap(), version });
+    let backend: Arc<dyn dt_ui::Backend> =
+        Arc::new(ShootBackend { core: core.clone(), fake: serde_json::from_str(FAKE).unwrap(), version });
 
+    let font = std::env::var("DT_UI_FONT").unwrap_or_else(|_| "IPAPGothic".into());
+    let bench = match probe.as_deref() {
+        Some("scroll") => Some(scroll::run(&core, &home, &work, &out, &font)),
+        Some("ahead") => Some(ahead::run(&core, &home, &work, &out, &font)),
+        _ => None,
+    };
+    if let Some(ok) = bench {
+        let _ = std::fs::remove_dir_all(&work);
+        std::process::exit(if ok { 0 } else { 1 });
+    }
     let mut scenes: Vec<Shot> = vec![("start", None, 300, false), ("lot", None, 300, true)];
     scenes.extend(dt_ui::views::all_scenes().into_iter().map(|s| (s.name, Some(s.run), s.settle_ms, true)));
-    let font = std::env::var("DT_UI_FONT").unwrap_or_else(|_| "IPAPGothic".into());
     let mut failed = 0;
     for (name, run, settle, open) in scenes {
         if want.as_ref().is_some_and(|w| !w.iter().any(|x| x == name)) {

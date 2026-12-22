@@ -192,6 +192,34 @@ impl MainView {
             )
     }
 
+    /// 「転写・ピッチ計算」のタブに添える、開いているロットの工程の先取りの様子（取得中・✓ 取得済み・未取得）。読めなくても騒がず、
+    /// 次の操作は計算の画面で出す。計算の画面を出している間は、画面そのものが様子を示すので添えない。
+    fn ahead_mark(&self, mode: Mode, cx: &Context<Self>) -> Option<impl IntoElement> {
+        use crate::views::calc::AheadState;
+        if mode == Mode::Calc {
+            return None;
+        }
+        let (text, ink, why) = match self.views.calc.read(cx).ahead_state(cx)? {
+            AheadState::Asking(no) => ("取得中…", pal::SUB, format!("開いているロット {no} の工程を LotDsp から取っています")),
+            AheadState::Ready(no, at) => {
+                ("✓ 取得済み", pal::OK_INK, format!("開いているロット {no} の工程を取ってあります（{at}）。切り替えるとすぐ使えます"))
+            }
+            AheadState::Failed(why) => {
+                ("未取得", pal::SUB, format!("開いているロットの工程を先に取れませんでした: {why}。切り替えると次の操作が出ます"))
+            }
+        };
+        Some(
+            div()
+                .id("calcAhead")
+                .text_size(u(fs::SM))
+                .font_weight(FontWeight::NORMAL)
+                .text_color(rgb(ink))
+                .whitespace_nowrap()
+                .tooltip(tip(why))
+                .child(text),
+        )
+    }
+
     // ------------------------------------------------------------ 窓の切り替え（画像を見る／ロット表）・画面の配置
     fn mode_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let m = model(cx);
@@ -259,15 +287,18 @@ impl MainView {
                 Mode::Quality,
                 "品質データ（共有の品質の台帳を手元へ写した物）を一覧にし、条件で絞って書き出す。ロット番号をダブルクリックで計算へ",
             ))
-            .child(tab(
-                "mode-calc",
-                "⇔",
-                "転写・ピッチ計算",
-                mode == Mode::Calc,
-                None,
-                Mode::Calc,
-                "LotDsp からロットの工程を取り込み、転写距離とロールのピッチを計算する（Ctrl+K。もう一度で画像を見るへ戻る）",
-            ))
+            .child(
+                tab(
+                    "mode-calc",
+                    "⇔",
+                    "転写・ピッチ計算",
+                    mode == Mode::Calc,
+                    None,
+                    Mode::Calc,
+                    "LotDsp からロットの工程を取り込み、転写距離とロールのピッチを計算する（Ctrl+K。もう一度で画像を見るへ戻る）",
+                )
+                .children(self.ahead_mark(mode, cx)),
+            )
             .child(div().flex_1())
             .when(!mode.full(), |d| {
                 d.child(
@@ -456,7 +487,8 @@ impl MainView {
             }
             e
         };
-        let cnt = |n: Option<usize>| div().text_size(u(fs::XS)).children(n.map(|n| n.to_string())).into_any_element();
+        // 件数の場所は、分かる前から取っておく（後から付くと並びが折り返し、下の一覧が動く）
+        let cnt = |n: Option<usize>| div().min_w(u(16.)).text_size(u(fs::XS)).children(n.map(|n| n.to_string())).into_any_element();
         seg()
             .child(b("v-grid", "画像一覧".into_any_element(), View::Grid, None).border_l_0())
             .child(b("v-map", "◫ MAP".into_any_element(), View::Map, Some("MAP を中央に大きく出す（欠陥に指を乗せると画像が出ます）")))

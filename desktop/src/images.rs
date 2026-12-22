@@ -193,6 +193,8 @@ pub struct Job {
     started: Instant,
     /// 開いた順の番号（新しく開いたロットほど大きい。裏の仕事の優先度に使う）
     pub generation: AtomicU64,
+    /// 全部の塊の名前を読み終えた（縮小画像づくりを並べてよい）
+    names_read: std::sync::atomic::AtomicBool,
     /// BMP の行をファイルに並んだ順（上から）として描く（設定 bmp_rows_as_stored。thumb::rows_as_stored）
     rows_as_stored: bool,
     /// 最後に開いた時刻（秒）。片付けは、この 2 時間に開いたロットを消さない
@@ -236,6 +238,7 @@ impl Job {
             named_cv: Condvar::new(),
             started: Instant::now(),
             generation: AtomicU64::new(0),
+            names_read: Default::default(),
             rows_as_stored,
             opened: AtomicU64::new(0),
         }
@@ -287,8 +290,8 @@ impl Job {
         (r, made)
     }
 
-    /// 読んだ名前を入れる。縮小画像づくりを並べてよい（名前が読めて、まだ済んでいない）なら true。
-    fn set_names(&self, i: usize, r: Result<Vec<String>, String>, made: Vec<String>) -> bool {
+    /// 読んだ名前を入れる。
+    fn set_names(&self, i: usize, r: Result<Vec<String>, String>, made: Vec<String>) {
         let mut us = self.units.lock().unwrap();
         let u = &mut us[i];
         match r {
@@ -312,10 +315,8 @@ impl Job {
                 u.error = Some(e);
             }
         }
-        let todo = u.named == State::Done && u.work == State::Pending;
         drop(us);
         self.named_cv.notify_all();
-        todo
     }
 
     /// 全部の塊の名前が分かるまで待つ（limit まで）。対応付け（欠陥データ）は全部の名前がそろってから作る。
@@ -624,31 +625,40 @@ impl Images {
         Ok(())
     }
 
-    /// 名前を裏で読む（共有の遅れを重ねないよう、16 本で並べて）。読めた塊から縮小画像づくりを並べる（開いた後なら）。
+    /// 名前を裏で読む（共有の遅れを重ねないよう、16 本で並べて）。縮小画像づくりは、全部の名前を読み終えてから並べる
+    /// （CAB を丸ごと読む縮小画像づくりと並べると、名前が待たされ、一覧の長さがなかなか決まらない）。
+    /// 画面が欲しがった縮小画像（最優先）は待たない。
     fn name_units(self: &Arc<Self>, j: &Arc<Job>) {
-        let todo: Vec<(usize, String, Unit)> =
-            j.units.lock().unwrap().iter().enumerate().map(|(i, u)| (i, u.group.clone(), u.unit.clone())).collect();
+        let todo: Vec<(String, Unit)> = j.units.lock().unwrap().iter().map(|u| (u.group.clone(), u.unit.clone())).collect();
         let next = std::sync::atomic::AtomicUsize::new(0);
         std::thread::scope(|s| {
             for _ in 0..todo.len().min(16) {
                 s.spawn(|| loop {
-                    let k = next.fetch_add(1, Ordering::SeqCst);
-                    let Some((i, g, u)) = todo.get(k) else { break };
+                    let i = next.fetch_add(1, Ordering::SeqCst);
+                    let Some((g, u)) = todo.get(i) else { break };
                     let (r, made) = j.read_names(g, u);
-                    if j.set_names(*i, r, made) {
-                        let generation = j.generation.load(Ordering::SeqCst);
-                        if generation > 0 {
-                            self.submit_unit(j, g, u, priority(generation, i * 100_000));
-                        }
-                    }
+                    j.set_names(i, r, made);
                 });
             }
         });
+        j.names_read.store(true, Ordering::SeqCst);
+        let generation = j.generation.load(Ordering::SeqCst);
+        if generation > 0 {
+            self.submit_job(j, generation);
+        }
     }
 
     fn start(self: &Arc<Self>, j: &Arc<Job>) {
         let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         j.generation.store(generation, Ordering::SeqCst);
+        // まだ名前を読んでいるなら、読み終えた所（name_units）で並べる
+        if j.names_read.load(Ordering::SeqCst) {
+            self.submit_job(j, generation);
+        }
+    }
+
+    /// まだ縮小画像の無い塊を、画面の並びの順に全部並べる。
+    fn submit_job(self: &Arc<Self>, j: &Arc<Job>, generation: u64) {
         let todo: Vec<(usize, String, Unit)> = j
             .units
             .lock()

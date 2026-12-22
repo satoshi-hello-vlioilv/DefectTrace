@@ -29,13 +29,13 @@ use crate::prefs::{pref, set_pref};
 use crate::theme::{fs, pal, u};
 use crate::views::tree::Scope;
 use crate::views::Scene;
-use crate::widgets::{btn, btn_primary, tip, DragEnd};
+use crate::widgets::{btn, btn_primary, tip, DragEnd, Face, Ruler};
 use columns::{Cell, Look, Overflow, Row, Store, Table, GRIP_SETTLE_MS, LINE_H, TINTS, WRAP_MAX, W_MAX, W_MIN};
 use gpui::prelude::*;
 use gpui::{
     actions, anchored, canvas, deferred, div, point, px, rgb, rgba, uniform_list, AnyElement, App, Bounds, ClickEvent, Context, Div,
-    Entity, FocusHandle, Font, FontWeight, Hsla, KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, ScrollEvent,
-    SharedString, Size, Stateful, Subscription, TextRun, UniformListScrollHandle, Window,
+    Entity, FocusHandle, FontWeight, Hsla, KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, ScrollEvent,
+    SharedString, Size, Stateful, Subscription, UniformListScrollHandle, Window,
 };
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::scroll::ScrollbarHandle;
@@ -290,7 +290,7 @@ pub struct LotTable {
     ask: Option<Ask>,
     panel: Option<panel::Panel>,
     fx: Option<fxwin::FxWin>,
-    measure_cache: HashMap<(String, bool), f32>,
+    ruler: Ruler,
     /// 表示列の設定の名前（いまの表）と覚えの名前
     tgt: String,
     keys: Keys,
@@ -405,7 +405,7 @@ impl LotTable {
             ask: None,
             panel: None,
             fx: None,
-            measure_cache: HashMap::new(),
+            ruler: Ruler::default(),
             tgt,
             keys,
             qs,
@@ -937,23 +937,8 @@ impl LotTable {
 
     /// 字の幅（px）。同じ字は覚えておく。
     fn measure(&mut self, s: &str, head: bool, window: &mut Window) -> f32 {
-        if let Some(w) = self.measure_cache.get(&(s.to_string(), head)) {
-            return *w;
-        }
-        let mut font: Font = gpui::font(crate::theme::ui_font());
-        let size = if head {
-            font = font.bold();
-            12.5
-        } else {
-            13.
-        };
-        let run = TextRun { len: s.len(), font, color: Hsla::black(), background_color: None, underline: None, strikethrough: None };
-        let w = f32::from(window.text_system().shape_line(SharedString::from(s.to_string()), px(size), &[run], None).width);
-        if self.measure_cache.len() > 20000 {
-            self.measure_cache.clear();
-        }
-        self.measure_cache.insert((s.to_string(), head), w);
-        w
+        let (face, size) = if head { (Face::Bold, 12.5) } else { (Face::Ui, 13.) };
+        self.ruler.width(s, face, size, window)
     }
 
     /// 描くための「いま」を作る（変わったときだけ）。

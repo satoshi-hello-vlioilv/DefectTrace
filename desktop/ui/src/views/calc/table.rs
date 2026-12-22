@@ -1,8 +1,10 @@
 //! 表の上の帯（見方の切り替え・凡例・列表示・CSV 出力）と工程の表（入力できる欄はその場で直す。直すと少し待って計算し直す）。
 //!
-//! 表は左の 2 列（No.・設備）を止め、残りを横に送る（LotScope の sticky の列と同じ見え方）。行の高さはどの列も同じ。
+//! 列は中身に詰めて、横に送らずに全部見える（幅の決め方は fit.rs）。利用者が列を足して入り切らないときだけ、左の 2 列（No.・設備）と
+//! 右の答えを止めて間を横に送る（LotScope の sticky の列と同じ見え方）。行の高さはどの列も同じ。
 
 use super::data::{self, Col, Hc, Kind, MatchTone, Row};
+use super::fit::{self, Fit};
 use super::{CalcMode, CalcView};
 use crate::theme::{fs, mono_font, pal, u};
 use crate::widgets::{btn, btn_link, check_label, dismiss, flag, float_below, seg, seg_btn, select_opt, tip, Tone};
@@ -22,21 +24,9 @@ fn hc_color(h: Hc) -> u32 {
     }
 }
 
-/// 列の幅（最小の幅を土台に、余りは幅の比で配る。見出しと行が同じ式なので列がそろう）。
-fn sized(d: Div, w: f32) -> Div {
-    let mut d = d.flex_none();
-    d.style().flex_basis = Some(px(w).into());
-    d.style().flex_grow = Some(w / 100.);
-    d.style().flex_shrink = Some(0.);
-    d.min_w(px(w))
-}
-
-fn sized_s(d: Stateful<Div>, w: f32) -> Stateful<Div> {
-    let mut d = d.flex_none();
-    d.style().flex_basis = Some(px(w).into());
-    d.style().flex_grow = Some(w / 100.);
-    d.style().flex_shrink = Some(0.);
-    d.min_w(px(w))
+/// 列の幅に固定する（見出しと行が同じ幅なので列がそろう）。
+fn sized<E: Styled>(d: E, w: f32) -> E {
+    d.flex_none().w(px(w))
 }
 
 /// 凡例の 1 つ（色の四角と字。色だけで区別しない）。
@@ -56,6 +46,7 @@ struct RowAt<'a> {
     row: &'a Row,
     p: Option<&'a Value>,
     found: bool,
+    fit: &'a Fit,
 }
 
 impl CalcView {
@@ -192,14 +183,14 @@ impl CalcView {
     }
 
     /// 見出しの 1 つ。
-    fn head_cell(&self, c: &Col, gstart: bool) -> Div {
-        sized(div(), c.w)
+    fn head_cell(&self, c: &Col, gstart: bool, fit: &Fit) -> Div {
+        let (name, unit) = fit::head_text(c, &fit.step);
+        sized(div(), fit.w(c.key))
             .flex()
             .flex_col()
             .justify_end()
             .items_center()
             .h(px(HEAD_H))
-            .px(u(3.))
             .pb(u(4.))
             .bg(rgb(pal::SURFACE_2))
             .border_t_3()
@@ -212,27 +203,27 @@ impl CalcView {
                     .text_color(rgb(pal::TXT))
                     .whitespace_nowrap()
                     .line_height(u(16.))
-                    .child(c.name),
+                    .child(name),
             )
             .child(
-                div()
-                    .text_size(u(fs::XS))
-                    .text_color(rgb(pal::FAINT))
-                    .whitespace_nowrap()
-                    .line_height(u(14.))
-                    .child(if c.unit.is_empty() { " " } else { c.unit }),
+                div().text_size(u(fs::XS)).text_color(rgb(pal::FAINT)).whitespace_nowrap().line_height(u(14.)).child(if unit.is_empty() {
+                    " ".into()
+                } else {
+                    unit
+                }),
             )
     }
 
     /// 行の 1 つの欄。
     fn body_cell(&self, at: RowAt, c: &'static Col, gstart: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let RowAt { ri, row, p, found } = at;
+        let RowAt { ri, row, p, found, fit } = at;
+        let (width, pad, mark) = (fit.w(c.key), fit.step.pad, fit.step.auto_mark);
         let id = SharedString::from(format!("calcCell-{ri}-{}", c.key));
-        let base = sized_s(div().id(id), c.w)
+        let base = sized(div().id(id), width)
             .flex()
             .items_center()
             .h(px(ROW_H))
-            .px(u(4.))
+            .px(u(pad))
             .border_b_1()
             .border_color(rgb(pal::LINE2))
             .text_size(u(fs::SM))
@@ -278,7 +269,11 @@ impl CalcView {
                         .border_1()
                         .border_color(rgb(if bad.is_some() { pal::DANGER } else { pal::EDIT_FOCUS }))
                         .when_some(bad, |d, e| d.tooltip(tip(e)))
-                        .child(div().w_full().child(gpui_component::input::Input::new(&self.editor).appearance(false).h(px(ROW_H - 4.))))
+                        .child(
+                            div()
+                                .w_full()
+                                .child(gpui_component::input::Input::new(&self.editor).appearance(false).px(px(2.)).h(px(ROW_H - 4.))),
+                        )
                         .into_any_element();
                 }
                 let auto = data::auto_col(c.key).and_then(|a| data::auto_value(a, row, p).map(|v| (a, v)));
@@ -293,17 +288,17 @@ impl CalcView {
                     None => "押すと直せます（直すと計算し直します）".into(),
                 };
                 let num = c.kind == Kind::Num;
-                let planned = c.key == "equipment" && !data::has_result(row) && !data::text(row.get("equipment")).trim().is_empty();
+                let planned = c.key == "equipment" && fit::row_tag(row, None).is_some();
                 let key = c.key;
                 base.bg(rgb(pal::EDIT_BG))
                     .cursor_text()
                     .hover(|s| s.border_color(rgb(pal::EDIT_LINE)))
                     .when(num, |d| d.justify_end().font_family(mono_font()))
-                    .gap(u(3.))
+                    .gap(u(fit::GAP))
                     .tooltip(tip(tipx))
                     .on_click(move |_, w, cx| me.update(cx, |c, cx| c.start_edit(ri, key, w, cx)))
                     .when(is_auto, |d| {
-                        d.child(div().text_size(u(fs::XS)).text_color(rgb(pal::XFER)).font_weight(FontWeight::BOLD).child("自動"))
+                        d.child(div().text_size(u(fs::XS)).text_color(rgb(pal::XFER)).font_weight(FontWeight::BOLD).child(mark))
                     })
                     .child(
                         div()
@@ -336,7 +331,7 @@ impl CalcView {
                     Some((a, v)) => div()
                         .flex()
                         .gap(u(3.))
-                        .child(div().text_size(u(fs::XS)).text_color(rgb(pal::XFER)).font_weight(FontWeight::BOLD).child("自動"))
+                        .child(div().text_size(u(fs::XS)).text_color(rgb(pal::XFER)).font_weight(FontWeight::BOLD).child(mark))
                         .child(div().italic().text_color(rgb(pal::XFER)).child(data::auto_text(a, v))),
                     None => div().child(if cur.is_empty() { blank_label.to_string() } else { cur.clone() }),
                 };
@@ -384,7 +379,7 @@ impl CalcView {
                     trigger,
                     true,
                     SharedString::from(format!("calcOptList-{ri}-{key}")),
-                    c.w,
+                    width.max(56.),
                     o,
                     move |_, cx| {
                         m2.update(cx, |c, cx| {
@@ -393,15 +388,21 @@ impl CalcView {
                         })
                     },
                 );
-                sized(field, c.w).into_any_element()
+                sized(field, width).into_any_element()
             }
-            Kind::ReadOnly => base
-                .bg(rgb(ro_bg))
-                .text_color(rgb(pal::RO_INK))
-                .font_family(mono_font())
-                .tooltip(tip("LotDsp から取り込んだ値（直しません）"))
-                .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().child(data::text(row.get(c.key))))
-                .into_any_element(),
+            Kind::ReadOnly => {
+                let full = data::text(row.get(c.key));
+                let shown = fit::date_text(&full, fit.step.date);
+                let why = "LotDsp から取り込んだ値（直しません）";
+                let why = if shown == full { why.to_string() } else { format!("{full}\n{why}") };
+                base.bg(rgb(ro_bg))
+                    .px(u(pad + fit::DATE_PAD))
+                    .text_color(rgb(pal::RO_INK))
+                    .font_family(mono_font())
+                    .tooltip(tip(why))
+                    .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().child(shown))
+                    .into_any_element()
+            }
             Kind::Calc(_) | Kind::HeadTail | Kind::Match | Kind::Cands => {
                 let cell = base.bg(rgb(ro_bg)).text_color(rgb(pal::RO_INK));
                 let Some(p) = p else { return cell.into_any_element() };
@@ -435,7 +436,7 @@ impl CalcView {
                         }
                         let all = cs.join(" ／ ");
                         let more = cs.len().saturating_sub(1);
-                        cell.gap(u(4.))
+                        cell.gap(u(fit::CHIP_GAP))
                             .overflow_hidden()
                             .tooltip(tip(format!("候補ロール {} 本: {all}", cs.len())))
                             .child(
@@ -455,7 +456,9 @@ impl CalcView {
                                     .child(cs[0].clone()),
                             )
                             .when(more > 0, |d| {
-                                d.child(div().flex_none().text_size(u(fs::XS)).text_color(rgb(pal::SUB)).child(format!("ほか {more} 本")))
+                                d.child(
+                                    div().flex_none().text_size(u(fs::XS)).text_color(rgb(pal::SUB)).child(fit::more_text(more, &fit.step)),
+                                )
                             })
                             .into_any_element()
                     }
@@ -507,22 +510,25 @@ impl CalcView {
         let found_no = self.found.as_deref().and_then(data::found_no);
         let mode = self.mode;
         let gstart = |i: usize, list: &[&Col]| i > 0 && data::group_of(mode, list[i].key) != data::group_of(mode, list[i - 1].key);
-        let rest_w: f32 = rest.iter().map(|c| c.w).sum();
+        // 欄の幅（まだ測っていない 1 こま目は、窓の幅から左の欄を引いた幅とみる）。境の線（左 1px・右 2px）を除いて列に配る
+        let room = if self.tbl_w.get() > 0. { self.tbl_w.get() } else { f32::from(window.viewport_size().width) - super::STEPS_W };
+        let fit = self.fit(&cols, found_no, room - 3., window);
+        let rest_w = fit.sum(&rest);
         let block = |me: &Self, list: &[&'static Col]| {
-            div().flex().w_full().children(list.iter().enumerate().map(|(i, c)| me.head_cell(c, gstart(i, list))))
+            div().flex().w_full().children(list.iter().enumerate().map(|(i, c)| me.head_cell(c, gstart(i, list), &fit)))
         };
         let mut fixed_col = div().flex().flex_col().flex_none().border_r_1().border_color(rgb(pal::LINE)).child(block(self, &fixed));
-        let mut rest_col = div().flex().flex_col().min_w(px(rest_w)).w_full().child(block(self, &rest));
+        let mut rest_col = div().flex().flex_col().w(px(rest_w)).child(block(self, &rest));
         let mut right_col = (!right.is_empty())
             .then(|| div().flex().flex_col().flex_none().border_l_2().border_color(rgb(pal::LINE)).child(block(self, &right)));
         let rows = self.rows.clone();
         for (ri, row) in rows.iter().enumerate() {
             let p = self.result_of(row);
-            let found = found_no.is_some_and(|n| data::text(row.get("no")) == n.to_string()) && data::has_result(row);
+            let found = fit::row_tag(row, found_no) == Some("発見");
             let line = |list: &[&'static Col], me: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
                 let mut r = div().flex().w_full();
                 for (i, c) in list.iter().enumerate() {
-                    r = r.child(me.body_cell(RowAt { ri, row, p: p.as_ref(), found }, c, gstart(i, list), window, cx));
+                    r = r.child(me.body_cell(RowAt { ri, row, p: p.as_ref(), found, fit: &fit }, c, gstart(i, list), window, cx));
                 }
                 r
             };
@@ -542,11 +548,13 @@ impl CalcView {
             .flex_none()
             .child(
                 div()
+                    .relative()
                     .flex()
                     .flex_none()
+                    .child(crate::widgets::measure(self.tbl_w.clone(), true, cx.entity_id()))
                     .child(fixed_col)
-                    .child(
-                        // 右の列は横に送る（棒は止まっていても出す。右に列が隠れていると分かるように）
+                    .child(if fit.over {
+                        // 入り切らないとき: 間の列を横に送る（棒は止まっていても出す。右に列が隠れていると分かるように）
                         div()
                             .relative()
                             .flex_1()
@@ -560,8 +568,10 @@ impl CalcView {
                                     .track_scroll(&self.tbl_x)
                                     .child(rest_col),
                             )
-                            .child(crate::widgets::hbar(&self.tbl_x)),
-                    )
+                            .child(crate::widgets::hbar(&self.tbl_x))
+                    } else {
+                        div().flex_none().child(rest_col)
+                    })
                     .children(right_col),
             )
             .child(

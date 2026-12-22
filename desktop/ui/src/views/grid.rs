@@ -1,7 +1,9 @@
 //! 画像一覧（中央）・画像のまとまりのタブと列の数・読み込みの帯（版 4.14 の app.js の renderGrid・fillCard・fitThumbs・renderTabs・renderLoad）。
 //!
-//! 数万枚でも画面を止めない: 一覧は行（CAB の見出し・読込中の枠・カードの段）の並びにし、見えている行だけを描く（GPUI の list）。
-//! 縮小画像は描いた行のカードの分だけを読み、覚えておく（古い物から捨てる）。行は画像の並び・絞り・列の数が変わったときだけ作り直し、
+//! 数万枚でも画面を止めない: 一覧は行（CAB の見出し・読込中の枠・カードの段）の並びにし、見えている行だけを描く（virtual_list）。
+//! 行の高さは描く前に決まっている（`row_h`。描いて測らない）ので、送りの棒は開いた時から最後の画像までの長さになり、送っても
+//! 縮小画像ができても変わらない。名前がまだ分からない CAB は、見込んだ枚数（`expected`）の枠を並べて場所を取る。
+//! 縮小画像は描いた行のカードの分だけを読み、覚えておく（古い物から捨てる。通り過ぎた行の読みは止める）。行は画像の並び・絞り・列の数が変わったときだけ作り直し、
 //! 同じなら作り直さない（読み込み中の 0.4 秒ごとの知らせで一覧を揺らさない）。
 //!
 //! 選ぶ: クリック＝1 枚・Ctrl＋クリック＝足す／外す・Shift＋クリック＝範囲。選んだ 1 枚（model の cur）が画像情報・MAP・拡大の窓の画像。
@@ -20,16 +22,22 @@ use crate::views::{classify, pairs, report, views, DragImages, DragPreview, Scen
 use crate::widgets::{btn, btn_primary, empty, seg, seg_btn, tip};
 use gpui::prelude::*;
 use gpui::{
-    canvas, div, list, px, rgb, AnyElement, App, ClickEvent, Context, Entity, FontWeight, Hsla, Image, ListAlignment, ListOffset,
-    ListState, SharedString, Subscription, Task, TextRun, Window,
+    canvas, div, point, px, rgb, size, AnyElement, App, ClickEvent, Context, Entity, FontWeight, Hsla, Image, Pixels, SharedString, Size,
+    Subscription, Task, TextRun, Window,
 };
+use gpui_component::{v_virtual_list, VirtualListScrollHandle};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 
-/// 選びの帯が一覧の下を覆う高さ（一覧の最後の段を帯の上まで送れるよう、下に空ける）。
+/// 選びの帯が一覧の下を覆う高さ（一覧の最後の段を帯の上まで送れるよう、下に空ける。棒の長さを変えないよう、帯が無いときも空ける）。
 const SELECT_BAR_ROOM: f32 = 56.0;
+
+/// 見出しの行の高さ（上のすき間を含む）・段の上のすき間。
+const HEAD_H: f32 = 31.0;
+const ROW_GAP: f32 = 8.0;
 
 /// 覚えておく縮小画像の数（超えたら古い物から捨てる）。
 const THUMB_KEEP: usize = 3000;
@@ -41,10 +49,30 @@ enum Row {
     Head { label: String, text: String, state: CabState, why: Option<String> },
     /// グループ順（仕分け）の群の見出し: 記号・色・名前・枚数・CAB ごとの内訳（版 4.14 の class-view.js の gsep）
     Group { mark: SharedString, color: Hsla, name: SharedString, n: usize, cabs: String },
-    /// 読み込み中の CAB の枠
-    Wait { text: String },
+    /// 名前がまだ分からない（読めなかった）CAB の枠 n 個の 1 段
+    Wait { text: String, n: usize },
     /// カードの 1 段（画像の番号）
     Cards(Vec<usize>),
+}
+
+/// 名前がこれより長く読み終わらなければ、枚数を見込んで送りの棒を出す（ふつうはこれより早く読み終わり、棒は初めから本当の長さで出る）。
+const NAMES_WAIT: Duration = Duration::from_millis(1500);
+
+/// 行の中身が何か（行を作り直しても、見ていた所へ戻るため）。
+#[derive(Clone, Debug)]
+struct Spot {
+    /// CAB の順（グループ順のときは群の順）
+    band: usize,
+    /// CAB の中で何枚目からの段か（見出しは −1）
+    nth: isize,
+    /// 段の最初の画像（cab・name）
+    first: Option<(String, String)>,
+}
+
+impl Spot {
+    fn head(band: usize) -> Spot {
+        Spot { band, nth: -1, first: None }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -52,6 +80,11 @@ enum CabState {
     Run,
     Done,
     Error,
+}
+
+/// 縮小画像の覚えの鍵（ロットを開いた回・まとまり・塊・名前）。
+fn thumb_key(it: &Item, gen: u64) -> String {
+    format!("{gen}/{}/{}/{}", it.g, it.cab, it.name)
 }
 
 enum Thumb {
@@ -62,8 +95,18 @@ enum Thumb {
 
 /// 画像一覧（中央）
 pub struct GridView {
-    list: ListState,
+    scroll: VirtualListScrollHandle,
     rows: Rc<Vec<Row>>,
+    spots: Vec<Spot>,
+    /// 行の高さ・行の上端（描く前に決まる）
+    sizes: Rc<Vec<Size<Pixels>>>,
+    tops: Vec<f32>,
+    /// カードの下に取る欠陥の項目の数（対応付けの前は、出す予定の数）
+    lines: usize,
+    /// 名前の分かった CAB がまだ無く、長さを見込めない（棒を出さない）
+    unknown: bool,
+    /// 名前の読み取りが長引いたときに、まだの CAB へ見込む枚数（ロットを開いている間は変えない）
+    guess: Option<usize>,
     /// 画像の番号 → 行（並べていない画像は無い）
     row_of: HashMap<usize, usize>,
     /// 並べた順の画像の番号（Shift の範囲選び）
@@ -82,6 +125,8 @@ pub struct GridView {
     need: Option<(String, f32)>,
     thumbs: HashMap<String, Thumb>,
     lru: VecDeque<String>,
+    /// 読んでいる縮小画像の鍵
+    loading: HashSet<String>,
     /// 選んだ画像（cab/name）。1 枚だけのときは空か cur だけ
     picked: HashSet<String>,
     /// Shift の範囲の起点
@@ -96,8 +141,14 @@ impl GridView {
         cx.subscribe(&model(cx), |me, _, e: &ModelEvent, cx| me.on_model(e, cx)).detach();
         let cols = pref::<usize>(cx, "thumbCols").unwrap_or(fit::DEFAULT_COLS).clamp(1, fit::MAX_COLS);
         GridView {
-            list: ListState::new(0, ListAlignment::Top, px(800.)),
+            scroll: VirtualListScrollHandle::new(),
             rows: Rc::new(vec![]),
+            spots: vec![],
+            sizes: Rc::new(vec![]),
+            tops: vec![],
+            lines: 0,
+            unknown: true,
+            guess: None,
             row_of: HashMap::new(),
             order: vec![],
             dirty: true,
@@ -109,6 +160,7 @@ impl GridView {
             need: None,
             thumbs: HashMap::new(),
             lru: VecDeque::new(),
+            loading: HashSet::new(),
             picked: HashSet::new(),
             anchor: None,
             expect: None,
@@ -140,10 +192,12 @@ impl GridView {
                     }
                 }
                 self.lru.clear();
+                self.loading.clear();
                 self.picked.clear();
                 self.anchor = None;
+                self.guess = None;
                 self.need = None;
-                self.list.scroll_to(ListOffset::default());
+                self.scroll_y(0.0);
                 self.refresh(cx);
             }
             ModelEvent::ItemsChanged | ModelEvent::ShownChanged | ModelEvent::LinkReady | ModelEvent::Progress => {
@@ -178,12 +232,116 @@ impl GridView {
             return;
         }
         if let Some(r) = m.cur.and_then(|c| self.row_of.get(&c)) {
-            self.list.scroll_to_reveal_item(*r);
+            let (Some(&top), Some(sz)) = (self.tops.get(*r), self.sizes.get(*r)) else { return };
+            let view = f32::from(self.scroll.bounds().size.height) - SELECT_BAR_ROOM;
+            let (y, bottom) = (self.y(), top + f32::from(sz.height));
+            if top < y {
+                self.scroll_y(top);
+            } else if view > 0.0 && bottom > y + view {
+                self.scroll_y((bottom - view).min(top));
+            }
         }
+    }
+
+    // ------------------------------------------------------------ 送り
+    /// いまの送り（一覧の頭から何 px か）。
+    fn y(&self) -> f32 {
+        -f32::from(self.scroll.offset().y)
+    }
+
+    fn scroll_y(&self, y: f32) {
+        self.scroll.set_offset(point(px(0.), px(-y.max(0.0))));
+    }
+
+    /// 送りの位置 y にある行（tops は昇順）。
+    fn row_at(&self, y: f32) -> usize {
+        self.tops.partition_point(|&t| t <= y).saturating_sub(1)
+    }
+
+    /// 行の高さ（描く物もこの高さにする）。
+    fn row_h(&self, row: &Row) -> f32 {
+        match row {
+            Row::Head { .. } | Row::Group { .. } => HEAD_H,
+            Row::Wait { .. } | Row::Cards(_) => ROW_GAP + card::height(self.ts, self.lines),
+        }
+    }
+
+    /// 行の高さと上端を決め直す。
+    fn measure(&mut self) {
+        let hs: Vec<f32> = self.rows.iter().map(|r| self.row_h(r)).collect();
+        self.tops = hs
+            .iter()
+            .scan(0.0f32, |y, h| {
+                let top = *y;
+                *y += h;
+                Some(top)
+            })
+            .collect();
+        let last = hs.len().saturating_sub(1);
+        self.sizes =
+            Rc::new(hs.iter().enumerate().map(|(i, h)| size(px(0.), px(if i == last { h + 8.0 + SELECT_BAR_ROOM } else { *h }))).collect());
+    }
+
+    /// 高さだけが変わった（幅・列・項目の数）: 見ていた行のまま、高さを決め直す。
+    fn relayout(&mut self) {
+        let ix = self.row_at(self.y());
+        let (old_h, dy) = match (self.sizes.get(ix), self.tops.get(ix)) {
+            (Some(s), Some(t)) => (f32::from(s.height).max(1.0), self.y() - t),
+            _ => (1.0, 0.0),
+        };
+        self.measure();
+        if let (Some(t), Some(s)) = (self.tops.get(ix), self.sizes.get(ix)) {
+            self.scroll_y(t + dy * f32::from(s.height) / old_h);
+        }
+    }
+
+    /// 前に見ていた所 at が、いまの行のどれか。その画像が残っていればその段、無ければ同じ CAB の同じ枚数目の段。
+    fn find(&self, at: &Spot, items: &[Item]) -> usize {
+        if let Some((cab, name)) = &at.first {
+            let i = items.iter().position(|it| &it.name == name && &it.cab == cab);
+            if let Some(r) = i.and_then(|i| self.row_of.get(&i)) {
+                return *r;
+            }
+        }
+        self.spots.partition_point(|s| (s.band, s.nth) <= (at.band, at.nth)).saturating_sub(1)
+    }
+
+    /// 通り過ぎて見えなくなったカードの縮小画像の読みを止める（一気に送っても、いま見えている所の読みが待たされない）。
+    fn drop_passed(&mut self, cx: &App) {
+        let m = model(cx).read(cx);
+        let view = f32::from(self.scroll.bounds().size.height);
+        let (from, to) = (self.row_at(self.y()).saturating_sub(1), self.row_at(self.y() + view) + 1);
+        let near: HashSet<String> = self
+            .rows
+            .iter()
+            .take(to + 1)
+            .skip(from)
+            .filter_map(|r| if let Row::Cards(c) = r { Some(c) } else { None })
+            .flatten()
+            .filter_map(|&i| m.items.get(i))
+            .map(|it| thumb_key(it, m.gen))
+            .collect();
+        let thumbs = &mut self.thumbs;
+        self.loading.retain(|k| {
+            let keep = near.contains(k);
+            if !keep && matches!(thumbs.get(k), Some(Thumb::Loading(_))) {
+                thumbs.remove(k);
+            }
+            keep && matches!(thumbs.get(k), Some(Thumb::Loading(_)))
+        });
     }
 
     fn is_picked(&self, key: &str, cur: Option<&str>) -> bool {
         self.picked.contains(key) || cur == Some(key)
+    }
+
+    /// 選んだ画像か（一覧の全部に当てるとき。3 万枚の鍵の字を描くたびに作らないよう、選んだ物が少なければ字を作らずに比べる）。
+    fn picks(&self, it: &Item, cur: Option<&str>) -> bool {
+        if self.picked.len() <= 8 {
+            self.picked.iter().map(String::as_str).chain(cur).any(|k| it.is(k))
+        } else {
+            self.is_picked(&it.mkey(), cur)
+        }
     }
 
     // ------------------------------------------------------------ 行を作る
@@ -191,11 +349,15 @@ impl GridView {
         self.dirty = false;
         let m = model(cx).read(cx);
         let mut rows = vec![];
+        let mut spots: Vec<Spot> = vec![];
         let mut order = vec![];
+        let mut unknown = false;
         let k = self.k.max(1);
-        let push_cards = |rows: &mut Vec<Row>, order: &mut Vec<usize>, its: &[usize]| {
-            for ch in its.chunks(k) {
+        let push_cards = |rows: &mut Vec<Row>, spots: &mut Vec<Spot>, order: &mut Vec<usize>, band: usize, its: &[usize]| {
+            for (r, ch) in its.chunks(k).enumerate() {
+                let first = ch.first().map(|&i| (m.items[i].cab.clone(), m.items[i].name.clone()));
                 rows.push(Row::Cards(ch.to_vec()));
+                spots.push(Spot { band, nth: (r * k) as isize, first });
             }
             order.extend_from_slice(its);
         };
@@ -207,7 +369,7 @@ impl GridView {
                 .map(|i| (ord.get(&m.items[i].mkey()).copied().unwrap_or(usize::MAX), i))
                 .collect();
             its.sort_unstable();
-            for chunk in its.chunk_by(|a, b| a.0 / classify::GROUP_STRIDE == b.0 / classify::GROUP_STRIDE) {
+            for (band, chunk) in its.chunk_by(|a, b| a.0 / classify::GROUP_STRIDE == b.0 / classify::GROUP_STRIDE).enumerate() {
                 let members: Vec<usize> = chunk.iter().map(|x| x.1).collect();
                 if let Some((mark, color, name)) = classify::group_head(chunk[0].0 / classify::GROUP_STRIDE, cx) {
                     let mut cabs: Vec<(String, usize)> = vec![];
@@ -219,8 +381,9 @@ impl GridView {
                     }
                     let cabs = cabs.iter().map(|(c, n)| format!("{c}（{n}）")).collect::<Vec<_>>().join("・");
                     rows.push(Row::Group { mark, color, name, n: members.len(), cabs });
+                    spots.push(Spot::head(band));
                 }
-                push_cards(&mut rows, &mut order, &members);
+                push_cards(&mut rows, &mut spots, &mut order, band, &members);
             }
         } else {
             let g = m.group.clone().unwrap_or_default();
@@ -230,12 +393,20 @@ impl GridView {
             }
             let narrowed = m.narrowed();
             let empty = vec![];
-            for (rank, c) in m.st["cabs"].as_array().unwrap_or(&empty).iter().enumerate() {
-                if c["group"].as_str() != Some(g.as_str()) {
+            let cabs = m.st["cabs"].as_array().unwrap_or(&empty);
+            let count = |c: &Value| c["images"].as_array().map(Vec::len).unwrap_or_else(|| c["n"].as_u64().unwrap_or(0) as usize);
+            let here = |c: &&Value| c["group"].as_str() == Some(g.as_str());
+            // 名前の読み取りが長引いたら（`NAMES_WAIT`）、まだの CAB の枚数を見込んで棒を出す。見込みは初めに決めた数のまま変えない
+            if self.guess.is_none() && m.opened_for() >= NAMES_WAIT {
+                self.guess = expected(cabs.iter().filter(here).filter(|c| c["state"] == "done").map(count).collect());
+            }
+            unknown = self.guess.is_none() && cabs.iter().filter(here).any(|c| c["state"] == "pending");
+            for (rank, c) in cabs.iter().enumerate() {
+                if !here(&c) {
                     continue;
                 }
                 let its = by_rank.get(&rank).map(Vec::as_slice).unwrap_or(&[]);
-                let n = c["images"].as_array().map(Vec::len).unwrap_or_else(|| c["n"].as_u64().unwrap_or(0) as usize);
+                let n = count(c);
                 let shown: Vec<usize> = its.iter().copied().filter(|&i| m.shown(&m.items[i])).collect();
                 let state = match c["state"].as_str() {
                     Some("done") => CabState::Done,
@@ -259,24 +430,30 @@ impl GridView {
                     _ => format!("{cab}.cab"),
                 };
                 let why = c["error"].as_str().map(str::to_string);
-                rows.push(Row::Head { label, text: text.clone(), state, why });
-                if state == CabState::Done {
-                    push_cards(&mut rows, &mut order, &shown);
-                } else {
-                    rows.push(Row::Wait { text });
+                let wait = if state == CabState::Run { format!("{label} を読込中") } else { text.clone() };
+                rows.push(Row::Head { label, text, state, why });
+                spots.push(Spot::head(rank));
+                match state {
+                    CabState::Done => push_cards(&mut rows, &mut spots, &mut order, rank, &shown),
+                    // 枠には CAB の名前も出す（途中へ一気に送ると見出しが見えないので、どこにいるかを枠で示す）。読めない CAB は枠 1 つ・まだの CAB は見込みの枚数の枠（読めたらそこへ画像が入り、後ろの場所が動かない）
+                    _ => {
+                        let n = if state == CabState::Run { self.guess.unwrap_or(1).max(1) } else { 1 };
+                        for r in 0..n.div_ceil(k) {
+                            rows.push(Row::Wait { text: wait.clone(), n: (n - r * k).min(k) });
+                            spots.push(Spot { band: rank, nth: (r * k) as isize, first: None });
+                        }
+                    }
                 }
             }
         }
+        self.unknown = unknown;
         if *self.rows == rows {
             self.order = order;
             return;
         }
-        // 作り直しても、見ていた画像の所に留まる（読み込み中に前の CAB が増えても飛ばない）
-        let top = self.list.logical_scroll_top();
-        let keep = match self.rows.get(top.item_ix) {
-            Some(Row::Cards(c)) => c.first().copied(),
-            _ => None,
-        };
+        // 作り直しても、見ていた画像（まだの CAB なら、その枠）の所に留まる（読み込み中に前の CAB が増えても飛ばない）
+        let ix = self.row_at(self.y());
+        let was = (self.y() > 0.0).then(|| Some((self.spots.get(ix)?.clone(), self.y() - self.tops.get(ix)?))).flatten();
         let mut row_of = HashMap::new();
         for (r, row) in rows.iter().enumerate() {
             if let Row::Cards(c) = row {
@@ -285,23 +462,44 @@ impl GridView {
                 }
             }
         }
-        let n = rows.len();
-        self.list.reset(n);
-        let ix = keep.and_then(|i| row_of.get(&i).copied()).unwrap_or(top.item_ix.min(n.saturating_sub(1)));
-        if n > 0 && (ix > 0 || top.offset_in_item > px(0.)) {
-            self.list.scroll_to(ListOffset { item_ix: ix, offset_in_item: top.offset_in_item });
-        }
         self.rows = Rc::new(rows);
+        self.spots = spots;
         self.row_of = row_of;
         self.order = order;
+        self.measure();
+        if let Some((at, dy)) = was {
+            let r = self.find(&at, &model(cx).read(cx).items);
+            self.scroll_y(self.tops.get(r).copied().unwrap_or(0.0) + dy);
+        }
     }
 
     // ------------------------------------------------------------ カードの中身の幅
     /// カードの中身（項目名と値・面と転写候補の札・ファイル名）が切れずに入る幅。ロットのデータから測る。
+    /// 対応付けと転写候補が済むまでは、同じ表示項目で前に測った幅を使う（途中で列の数が変わると、段の数も棒の長さも変わるため）。
+    /// 初めてで覚えが無ければ、出す予定の項目名と、ふつうの桁の値・ファイル名・転写候補の札で見込む。
     fn need(&mut self, window: &mut Window, cx: &mut Context<Self>) -> f32 {
+        let p = model(cx).read(cx).phase;
+        if !(p.link.fin() && p.pairs.fin()) {
+            let kept = pref::<(String, f32)>(cx, "cardNeed").filter(|(of, w)| *w > 0.0 && *of == card_items(cx));
+            return kept.map(|x| x.1).unwrap_or_else(|| self.need_of(true, window, cx));
+        }
+        let had = self.need.as_ref().map(|n| n.0.clone());
+        let w = self.need_of(false, window, cx);
+        if self.need.as_ref().map(|n| &n.0) != had.as_ref() && !model(cx).read(cx).imap.is_empty() {
+            let of = card_items(cx);
+            set_pref(cx, "cardNeed", (of, w));
+        }
+        w
+    }
+
+    fn need_of(&mut self, early: bool, window: &mut Window, cx: &mut Context<Self>) -> f32 {
         let m = model(cx).read(cx);
         let pc = views(cx).pairs.read(cx).count().unwrap_or(0);
-        let key = format!("{}|{}|{}|{}|{}", m.gen, m.card.len(), m.items.len(), m.imap.len(), pc);
+        let key = if early {
+            format!("{}|見込み|{}", m.gen, m.pins.len())
+        } else {
+            format!("{}|{}|{}|{}|{}", m.gen, m.card.len(), m.items.len(), m.imap.len(), pc)
+        };
         if let Some((k, w)) = &self.need {
             if *k == key {
                 return *w;
@@ -316,6 +514,22 @@ impl GridView {
             let run = TextRun { len: s.len(), font, color: gpui::black(), background_color: None, underline: None, strikethrough: None };
             f32::from(ts.shape_line(s.to_string().into(), px(fs::CARD), &[run], None).width)
         };
+        let foot = |side: f32, badge: f32, file: f32| side + badge + 4.0 + file + 4.0;
+        let frame = |rows: f32| rows + 12.0 + 4.0 + 4.0;
+        let badge_w = |n: usize| tw(" ", mono_font(), false) + tw(&format!("転写候補 {n}"), ui_font(), true) + 8.0;
+        let min = fit::MIN_IMG + fit::CARD_EXTRA;
+        if early {
+            let rows = m
+                .pins
+                .iter()
+                .filter(|p| p["place"] == "card")
+                .map(|p| tw(p["label"].as_str().unwrap_or(""), ui_font(), false) + tw("0000.0", mono_font(), false) + 6.0)
+                .fold(0.0f32, f32::max);
+            let foot = foot(tw("■ 表面", mono_font(), false), badge_w(1), tw("0000/00000.bmp", mono_font(), false));
+            let w = min.max(frame(rows)).max(foot).ceil();
+            self.need = Some((key, w));
+            return w;
+        }
         let ms: Vec<&Value> = m.imap.values().collect();
         // 項目の行: 項目名＋値（等幅）＋すき間 6px
         let rows = m
@@ -337,11 +551,11 @@ impl GridView {
             .unwrap_or_default();
         let side = tw(&format!("■ {}", fit::longest(sides.iter().map(String::as_str))), mono_font(), false);
         let most = ms.iter().filter_map(|d| d["d"].as_i64()).map(|d| pairs::pair_count(d, cx)).max().unwrap_or(0);
-        let badge = if most > 0 { tw(" ", mono_font(), false) + tw(&format!("転写候補 {most}"), ui_font(), true) + 8.0 } else { 0.0 };
+        let badge = if most > 0 { badge_w(most) } else { 0.0 };
         let files: Vec<String> = m.items.iter().map(|it| format!("{}/{}", it.cab, it.name)).collect();
         let file = tw(fit::longest(files.iter().map(String::as_str)), mono_font(), false);
         // 項目の行は枠の中（枠の内側の余白 6px×2・枠線 2px×2）、どちらもカードの余白（2px×2）の内側（選んだ印の縁はカードの外。幅を取らない）
-        let w = (fit::MIN_IMG + fit::CARD_EXTRA).max(rows + 12.0 + 4.0 + 4.0).max(side + badge + 4.0 + file + 4.0).ceil();
+        let w = min.max(frame(rows)).max(foot(side, badge, file)).ceil();
         self.need = Some((key, w));
         w
     }
@@ -349,7 +563,7 @@ impl GridView {
     // ------------------------------------------------------------ 縮小画像
     /// 縮小画像（無ければ読み始め、読めたら描き直す）。
     fn thumb(&mut self, it: &Item, lot: &str, gen: u64, cx: &mut Context<Self>) -> Option<Arc<Image>> {
-        let k = format!("{gen}/{}/{}/{}", it.g, it.cab, it.name);
+        let k = thumb_key(it, gen);
         match self.thumbs.get(&k) {
             Some(Thumb::Ready(img)) => return Some(img.clone()),
             Some(_) => return None,
@@ -380,6 +594,7 @@ impl GridView {
                 cx.notify();
             });
         });
+        self.loading.insert(k.clone());
         self.thumbs.insert(k, Thumb::Loading(task));
         None
     }
@@ -450,7 +665,7 @@ impl GridView {
         let shown: Vec<usize> =
             if self.order.is_empty() { (0..m.items.len()).filter(|&i| m.shown(&m.items[i])).collect() } else { self.order.clone() };
         if !self.picked.is_empty() || cur.is_some() {
-            let sel: Vec<usize> = shown.iter().copied().filter(|&i| self.is_picked(&m.items[i].mkey(), cur.as_deref())).collect();
+            let sel: Vec<usize> = shown.iter().copied().filter(|&i| self.picks(&m.items[i], cur.as_deref())).collect();
             if !sel.is_empty() {
                 return (sel, true);
             }
@@ -559,7 +774,7 @@ impl GridView {
 
     // ------------------------------------------------------------ 描く
     fn render_row(&mut self, row: &Row, cx: &mut Context<Self>) -> AnyElement {
-        let base = div().px(u(8.)).pt(u(8.));
+        let base = div().px(u(8.)).pt(u(ROW_GAP)).h(px(self.row_h(row)));
         match row {
             Row::Head { label, text, state, why } => {
                 let color = match state {
@@ -610,12 +825,15 @@ impl GridView {
                         .child(div().font_family(mono_font()).overflow_hidden().text_ellipsis().whitespace_nowrap().child(cabs.clone())),
                 )
                 .into_any_element(),
-            Row::Wait { text } => base
-                .child(
+            Row::Wait { text, n } => base
+                .flex()
+                .gap(u(fit::GAP))
+                .children((0..*n).map(|_| {
                     div()
                         .w(px(self.ts + fit::CARD_EXTRA))
-                        .h(px(self.ts + 90.))
+                        .h(px(card::height(self.ts, self.lines)))
                         .flex()
+                        .flex_none()
                         .items_center()
                         .justify_center()
                         .border_1()
@@ -624,8 +842,8 @@ impl GridView {
                         .rounded(u(4.))
                         .text_color(rgb(pal::SUB))
                         .text_size(u(fs::XS))
-                        .child(text.clone()),
-                )
+                        .child(text.clone())
+                }))
                 .into_any_element(),
             Row::Cards(its) => {
                 let cards: Vec<AnyElement> = its.iter().map(|&i| self.render_card(i, cx)).collect();
@@ -665,7 +883,17 @@ impl GridView {
         let tag = classify::card_tag(&key, cx);
         let title = det.as_ref().map(|m| format!("{} / {}", m["sname"].as_str().unwrap_or(""), m["kname"].as_str().unwrap_or("")));
         let drag = self.drag_of(&it, cur.as_deref(), &mh.read(cx).items);
-        let data = card::CardData { item: &it, det: det.as_ref(), card: &card_items, linked, thumb, ts: self.ts, selected, tag };
+        let data = card::CardData {
+            item: &it,
+            det: det.as_ref(),
+            card: &card_items,
+            linked,
+            thumb,
+            ts: self.ts,
+            lines: self.lines,
+            selected,
+            tag,
+        };
         let el = card::card(data, SharedString::from(format!("card-{i}")), badge, cx)
             .id(("card", i))
             .on_click(cx.listener(move |me, e: &ClickEvent, w, cx| me.click(i, e, w, cx)))
@@ -685,6 +913,89 @@ impl GridView {
         self.watching.push(cx.observe(&v.classify, |me, _, cx| me.refresh(cx)));
         self.watching.push(cx.observe(&v.pairs, |me, _, cx| me.refresh(cx)));
     }
+}
+
+/// 一覧の送りの様子（撮影の道具の `--probe scroll` が測る）。
+#[derive(Clone, Debug, Default)]
+pub struct ScrollProbe {
+    /// 送りの棒が言う中身の高さ・見えている高さ・いまの位置（px）
+    pub content: f32,
+    pub view: f32,
+    pub offset: f32,
+    /// 一覧の右端の x・上端の y（棒の場所）
+    pub right: f32,
+    pub top: f32,
+    /// 見えている最初と最後の画像（並べた順）
+    pub first: Option<usize>,
+    pub last: Option<usize>,
+    /// 見えているカードのうち、縮小画像がまだの数
+    pub waiting: usize,
+    /// 並べた画像の数・行の数
+    pub images: usize,
+    pub rows: usize,
+    /// 上の端に見えている CAB の順
+    pub band: usize,
+    /// 送りの棒を出しているか
+    pub bar: bool,
+}
+
+/// 送りの様子を測る。
+pub fn scroll_probe(cx: &App) -> ScrollProbe {
+    let g = views(cx).grid.read(cx);
+    let m = model(cx).read(cx);
+    let vb = g.scroll.bounds();
+    let mut seen = vec![];
+    let (y, view) = (g.y(), f32::from(vb.size.height));
+    for (ix, row) in g.rows.iter().enumerate().skip(g.row_at(y)) {
+        if g.tops[ix] >= y + view - 1. {
+            break;
+        }
+        if let Row::Cards(c) = row {
+            seen.extend(c.iter().copied());
+        }
+    }
+    let pos = |i: Option<&usize>| i.and_then(|i| g.order.iter().position(|x| x == i));
+    ScrollProbe {
+        content: f32::from(vb.size.height + g.scroll.max_offset().y),
+        view: f32::from(vb.size.height),
+        offset: g.y(),
+        right: f32::from(vb.right()),
+        top: f32::from(vb.top()),
+        waiting: seen
+            .iter()
+            .filter_map(|&i| m.items.get(i))
+            .filter(|it| matches!(g.thumbs.get(&thumb_key(it, m.gen)), None | Some(Thumb::Loading(_))))
+            .count(),
+        first: pos(seen.first()),
+        last: pos(seen.last()),
+        images: g.order.len(),
+        rows: g.rows.len(),
+        band: g.spots.get(g.row_at(y)).map_or(0, |s| s.band),
+        bar: !g.unknown,
+    }
+}
+
+/// 行 ix の高さ（描いていなければ None）と、行 ix へ送る（測るとき）。
+pub fn row_height_probe(ix: usize, cx: &App) -> Option<f32> {
+    views(cx).grid.read(cx).sizes.get(ix).map(|s| f32::from(s.height))
+}
+pub fn scroll_to_row_probe(ix: usize, cx: &mut App) {
+    views(cx).grid.update(cx, |g, cx| {
+        g.scroll_y(g.tops.get(ix).copied().unwrap_or(0.0));
+        cx.notify();
+    });
+}
+
+/// まだ名前の分からない CAB に見込む枚数: 分かった CAB の枚数の真ん中（どれも同じ枚数で、最後だけ少ないことが多い）。1 つも分からなければ None。
+fn expected(mut known: Vec<usize>) -> Option<usize> {
+    known.sort_unstable();
+    known.get(known.len() / 2).copied()
+}
+
+/// カードに出す項目（画像表示の札の並び）。覚えたカードの幅は、同じ項目のときだけ使う。
+fn card_items(cx: &App) -> String {
+    let m = model(cx).read(cx);
+    m.pins.iter().filter(|p| p["place"] == "card").filter_map(|p| p["label"].as_str()).collect::<Vec<_>>().join("\n")
 }
 
 fn api_thumb(it: &Item, lot: &str, cx: &App) -> Task<crate::Res<Arc<Image>>> {
@@ -714,6 +1025,9 @@ impl Render for GridView {
         .left_0()
         .size_full();
         let need = self.need(window, cx);
+        let lines = model(cx).read(cx).card_lines();
+        let mut resized = lines != self.lines;
+        self.lines = lines;
         if self.width > 0.0 {
             let (k, max, ts) = fit::fit(self.width, need, self.cols);
             if k != self.k {
@@ -722,7 +1036,7 @@ impl Render for GridView {
             }
             if (ts - self.ts).abs() > 0.5 {
                 self.ts = ts;
-                self.list.remeasure();
+                resized = true;
             }
             if max != self.max_cols {
                 self.max_cols = max;
@@ -742,14 +1056,16 @@ impl Render for GridView {
         if let Some(t) = blank {
             return div().id("grid").relative().flex().size_full().child(probe).child(empty(t)).into_any_element();
         }
+        if resized {
+            self.relayout();
+        }
         if self.dirty {
             self.rebuild(cx);
         }
+        self.drop_passed(cx);
         let narrowed_empty = self.rows.is_empty() && model(cx).read(cx).narrowed();
         let bar = self.select_bar(cx);
-        let bar_pad = if bar.is_some() { SELECT_BAR_ROOM } else { 0.0 };
         let rows = self.rows.clone();
-        let this = cx.entity().downgrade();
         div()
             .id("grid")
             .relative()
@@ -760,17 +1076,15 @@ impl Render for GridView {
             .child(probe)
             .when(narrowed_empty, |d| d.child(empty("当てはまる画像がありません")))
             .child(
-                list(self.list.clone(), move |ix, _, cx| {
-                    let (Some(this), Some(row)) = (this.upgrade(), rows.get(ix)) else { return div().into_any_element() };
-                    this.update(cx, |g, cx| g.render_row(row, cx))
+                v_virtual_list(cx.entity(), "gridList", self.sizes.clone(), move |g, range, _, cx| {
+                    range.filter_map(|ix| rows.get(ix)).map(|r| g.render_row(r, cx)).collect::<Vec<_>>()
                 })
-                .flex_1()
-                .size_full()
-                .pb(u(8. + bar_pad))
+                .track_scroll(&self.scroll)
                 .pr(px(crate::widgets::BAR_GUTTER)),
             )
-            // 送りの棒は止まっていても出す（続きがあると分かるように。木・ブロック・ロット表と同じ widgets の棒）
-            .child(crate::widgets::vbar(&self.list))
+            // 送りの棒は止まっていても出す（続きがあると分かるように。木・ブロック・ロット表と同じ widgets の棒）。
+            // 長さが決まるまで（全部の名前が分かるか、`NAMES_WAIT` たって見込みを決めるまで）は出さない
+            .when(!self.unknown, |d| d.child(crate::widgets::vbar(&self.scroll)))
             .children(bar)
             .into_any_element()
     }

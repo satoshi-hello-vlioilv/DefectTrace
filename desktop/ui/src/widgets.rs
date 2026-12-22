@@ -443,6 +443,45 @@ pub fn measure(cell: std::rc::Rc<std::cell::Cell<f32>>, wide: bool, who: gpui::E
     .size_full()
 }
 
+/// 字の体（幅を測るとき）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Face {
+    Ui,
+    Bold,
+    Mono,
+}
+
+/// 字の幅（論理 px）を測る。同じ字は覚えておく（表の列の幅を決めるのに、描くたびに何百と測るため）。
+#[derive(Default)]
+pub struct Ruler {
+    seen: std::collections::HashMap<(Face, u32), std::collections::HashMap<String, f32>>,
+}
+
+impl Ruler {
+    pub fn width(&mut self, s: &str, face: Face, size: f32, window: &mut Window) -> f32 {
+        if s.is_empty() {
+            return 0.;
+        }
+        let seen = self.seen.entry((face, size.to_bits())).or_default();
+        if let Some(w) = seen.get(s) {
+            return *w;
+        }
+        let font = match face {
+            Face::Ui => gpui::font(crate::theme::ui_font()),
+            Face::Bold => gpui::font(crate::theme::ui_font()).bold(),
+            Face::Mono => gpui::font(crate::theme::mono_font()),
+        };
+        let run =
+            gpui::TextRun { len: s.len(), font, color: gpui::Hsla::black(), background_color: None, underline: None, strikethrough: None };
+        let w = f32::from(window.text_system().shape_line(SharedString::from(s.to_string()), px(size), &[run], None).width);
+        if seen.len() > 20000 {
+            seen.clear();
+        }
+        seen.insert(s.to_string(), w);
+        w
+    }
+}
+
 /// 帯・ツールバー・見出しの並べ方（全部の帯で同じ書き方にする）。伸び縮みする物（札の並び・字）と
 /// 固定の物（ボタン・数）が 1 行に並ぶ所では、伸び縮みする側にこれを付け、固定の側は `keep` で縮ませない。
 /// 狭くなると、伸び縮みする側が先に「…」で省かれるか次の段へ折り返し、ボタンへ食い込まない。
