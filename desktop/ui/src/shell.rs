@@ -4,7 +4,7 @@
 use crate::model::{model, Mode, ModelEvent, View};
 use crate::theme::{fs, mono_font, pal, u};
 use crate::views::layout::{layout_state, LayoutState};
-use crate::views::{close_top, Views};
+use crate::views::{close_top, lotnav, Views};
 use crate::widgets::{btn_ghost, count_badge, seg, seg_btn, tip, DragEnd};
 use gpui::prelude::*;
 use gpui::{
@@ -12,7 +12,7 @@ use gpui::{
     MouseUpEvent, SharedString, Window,
 };
 
-actions!(dt, [StepPrev, StepNext, OpenViewer, CloseTop, FindItems, ToggleCalc, OpenPrint]);
+actions!(dt, [StepPrev, StepNext, OpenViewer, CloseTop, FindItems, ToggleCalc, OpenPrint, LotNewer, LotOlder, LotDone, CopyImages]);
 
 /// Ctrl+P・Ctrl+K を受ける所: 画面全体（入力欄に字を打っているときは受けない。入力欄の中の Ctrl+K・Ctrl+P を奪わない）。
 pub const KEYS_OUTSIDE_INPUT: &str = "DtMain && !Input";
@@ -38,6 +38,11 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-k", ToggleCalc, Some(KEYS_OUTSIDE_INPUT)),
         // 印刷・PDF（選んでいれば選んだ画像、無ければ表示中の画像。⎙ のボタンの字の説明と、下の案内の行に出す）
         KeyBinding::new("ctrl-p", OpenPrint, Some(KEYS_OUTSIDE_INPUT)),
+        // ロットの送り（木の上下）・確認済にして次へ・選んだ画像のコピー
+        KeyBinding::new("ctrl-up", LotNewer, Some(KEYS_OUTSIDE_INPUT)),
+        KeyBinding::new("ctrl-down", LotOlder, Some(KEYS_OUTSIDE_INPUT)),
+        KeyBinding::new("ctrl-enter", LotDone, Some(KEYS_OUTSIDE_INPUT)),
+        KeyBinding::new("ctrl-c", CopyImages, Some(KEYS_OUTSIDE_INPUT)),
     ]);
 }
 
@@ -73,6 +78,9 @@ impl MainView {
         cx.observe(&layout, |_, _, cx| cx.notify()).detach();
         // 見出しの道筋に計算しているロットを出す（取り込んだら描き直す）
         cx.observe(&views.calc, |_, _, cx| cx.notify()).detach();
+        // 新着の知らせ・印
+        cx.observe(&views.tree, |_, _, cx| cx.notify()).detach();
+        cx.observe(&crate::marks::marks(cx), |_, _, cx| cx.notify()).detach();
         m.update(cx, |m, cx| m.load_pins_first(cx));
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
@@ -80,7 +88,7 @@ impl MainView {
     }
 
     // ------------------------------------------------------------ 見出し帯
-    fn header(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn header(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let m = model(cx);
         // 転写・ピッチ計算のときは、開いているロットでなく、計算しているロット（LotDsp から取り込んだ物）を枠の札「計算 L7150C0」で出す。
         // 開いているロットと違うロットなら「⚠ 別のロット」の札を足す（色だけでなく印と字で分ける。開いているロットで計算し直す
@@ -150,6 +158,10 @@ impl MainView {
                 .child("›")
                 .child(div().text_color(rgb(pal::PANE)).font_weight(FontWeight::BOLD).child(l.time()))
         });
+        // 新着の知らせは木の見出しに出す。木が出ていない窓・配置では、ここに
+        let tree_on = matches!(m.read(cx).mode, Mode::Images | Mode::Table)
+            && self.columns(f32::from(window.viewport_size().width), cx).iter().any(|c| self.live_ids(c.0, cx).iter().any(|i| i == "tree"));
+        let news = (!tree_on).then(|| lotnav::fresh_pill(self.views.tree.read(cx).fresh())).flatten();
         let v = self.views.clone();
         let (v2, v3) = (v.clone(), v.clone());
         div()
@@ -168,6 +180,7 @@ impl MainView {
             .children(q_crumb)
             .children(calc_crumb)
             .child(div().flex_1())
+            .children(news)
             .child(v.version_box.clone())
             .child(btn_ghost("btnSources", "☰ データ項目").tooltip(tip("表示する項目を探して、表示先へ置く")).on_click(move |_, _, cx| {
                 v2.data_items.update(cx, |d, cx| {
@@ -474,9 +487,14 @@ impl MainView {
         let view = m.read(cx).view;
         let pc = self.views.pairs.read(cx).count();
         let tc = self.views.pitch.read(cx).count();
+        // 段が狭いときは詰める（画像の種類・列と 1 段に収める）
+        let w = self.views.card_zone.read(cx).row_w.get();
+        let slim = w > 0.0 && w < 640.0;
         let b = |id: &'static str, label: AnyElement, v: View, t: Option<&'static str>| {
             let m = m.clone();
-            let mut e = seg_btn(id, label, view == v).on_click(move |_, _, cx| m.update(cx, |m, cx| m.set_view(v, cx)));
+            let mut e = seg_btn(id, label, view == v)
+                .when(slim, |d| d.px(u(5.)).text_size(u(fs::SM)))
+                .on_click(move |_, _, cx| m.update(cx, |m, cx| m.set_view(v, cx)));
             if let Some(t) = t {
                 e = e.tooltip(tip(t));
             }
@@ -499,12 +517,20 @@ impl MainView {
                 View::Pitch,
                 Some("同一面・同一幅位置で等間隔に並ぶ欠陥"),
             ))
+            .child(b(
+                "v-compare",
+                if slim { "ロット比較" } else { "⇄ ロット比較" }.into_any_element(),
+                View::Compare,
+                Some("ほかのロットと欠陥を重ね、同じ幅位置に続く欠陥を見つける"),
+            ))
     }
 
     fn center(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let m = model(cx);
         let (mode, view) = (m.read(cx).mode, m.read(cx).view);
         let v = &self.views;
+        let w = v.card_zone.read(cx).row_w.get();
+        let slim = w > 0.0 && w < 780.0;
         if mode == Mode::Table {
             return div().flex().flex_col().flex_1().min_w_0().min_h_0().child(v.lot_table.clone());
         }
@@ -519,6 +545,7 @@ impl MainView {
             View::Map => v.big_map.clone().into_any_element(),
             View::Pairs => v.pairs.clone().into_any_element(),
             View::Pitch => v.pitch.clone().into_any_element(),
+            View::Compare => v.compare.clone().into_any_element(),
         };
         div()
             .flex()
@@ -527,7 +554,24 @@ impl MainView {
             .min_w_0()
             .min_h_0()
             .bg(rgb(pal::BG))
-            .child(v.summary.clone())
+            .child(
+                // ロットのことを 1 枚に: 上に名前・送り・印・次へ、下に値
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_none()
+                    .mx(u(10.))
+                    .mt(u(4.))
+                    .rounded(u(6.))
+                    .border_1()
+                    .border_color(rgb(pal::LINE))
+                    .bg(rgb(pal::PANE))
+                    .overflow_hidden()
+                    .children(lotnav::lot_bar(slim, cx).map(|b| {
+                        div().flex().flex_none().px(u(8.)).py(u(2.)).bg(rgb(pal::ACCBG)).border_b_1().border_color(rgb(pal::LINE)).child(b)
+                    }))
+                    .child(v.summary.clone()),
+            )
             .child(
                 div()
                     .flex()
@@ -563,13 +607,17 @@ impl MainView {
             .text_size(u(fs::SM))
             .child(div().text_color(if m.status_err { rgb(pal::NG) } else { rgb(pal::TXT) }).child(m.status.clone()))
             .child(div().flex_1())
-            .child(div().text_color(rgb(pal::SUB)).whitespace_nowrap().overflow_hidden().child(if m.mode == Mode::Calc {
-                "Ctrl+K 画像を見るへ / 黄色の欄は押すと直せます（Enter で下の行へ）/ 直すと少し待って計算し直します / 列は「列表示」・書き出しは「CSV 出力」"
+            .child(div().text_color(rgb(pal::SUB)).whitespace_nowrap().overflow_hidden().child(SharedString::from(if m.mode == Mode::Calc {
+                "Ctrl+K 画像を見るへ / 黄色の欄は押すと直せます（Enter で下の行へ）/ 直すと少し待って計算し直します / 列は「列表示」・書き出しは「CSV 出力」".to_string()
             } else if m.mode == Mode::Quality {
-                "見出しを押す 並べ替え / 見出しを右押し 値で絞る・条件を作る・列の操作 / ダブルクリック そのロットの計算へ / Esc 閉じる"
+                "見出しを押す 並べ替え / 見出しを右押し 値で絞る・条件を作る・列の操作 / ダブルクリック そのロットの計算へ / Esc 閉じる".to_string()
+            } else if m.mode == Mode::Table && self.views.lot_table.read(cx).chart {
+                "左の木で範囲を選ぶ / 棒を押す そのロットを開く / Ctrl+K 計算".to_string()
+            } else if m.mode == Mode::Table {
+                "左の木で範囲を選ぶ / 行をダブルクリック そのロットを開く / 見出しを押す 並べ替え / Ctrl+K 計算".to_string()
             } else {
-                "Ctrl+P 印刷・PDF / Ctrl+K 計算 / クリック 選択 / ダブルクリック・Enter 拡大・比較 / ← → 送り（ピッチ：↑↓ 候補切替）/ Esc 閉じる"
-            }))
+                format!("Ctrl+↑↓ 前後のロット / Ctrl+Enter {} / Ctrl+C 画像のコピー / Ctrl+P 印刷 / Ctrl+K 計算 / Enter 拡大 / ← → 画像を送る", crate::views::lotnav::done_label(cx))
+            })))
     }
 }
 
@@ -616,6 +664,13 @@ impl Render for MainView {
                 })
             }))
             .on_action(cx.listener(|_, _: &OpenPrint, w, cx| crate::views::report::open_for_lot(w, cx)))
+            // ロットと画像の操作は、見えている「画像を見る」でだけ受ける（ほかの画面で、裏のロットを変えない）
+            .when(model(cx).read(cx).mode == Mode::Images, |d| {
+                d.on_action(cx.listener(|_, _: &LotNewer, _, cx| lotnav::step(false, false, cx)))
+                    .on_action(cx.listener(|_, _: &LotOlder, _, cx| lotnav::step(true, false, cx)))
+                    .on_action(cx.listener(|_, _: &LotDone, _, cx| lotnav::done_next(cx)))
+                    .on_action(cx.listener(|_, _: &CopyImages, w, cx| crate::clip::run(crate::clip::Do::Copy, w, cx)))
+            })
             .on_action(cx.listener(|me, _: &FindItems, _, cx| {
                 me.views.data_items.update(cx, |d, cx| {
                     d.open = true;
@@ -624,7 +679,7 @@ impl Render for MainView {
             }))
             .on_mouse_move(cx.listener(Self::on_move))
             .on_drag_end(cx.listener(Self::on_up))
-            .child(self.header(cx))
+            .child(self.header(window, cx))
             .child(v.desktop_bars.clone())
             .child(self.mode_bar(cx))
             .child(

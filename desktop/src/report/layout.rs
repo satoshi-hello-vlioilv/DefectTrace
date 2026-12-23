@@ -34,6 +34,8 @@ const FOOT_H: f32 = 3.6;
 const ROW: f32 = 2.5;
 const ROW_H: f32 = 3.5;
 const FOOTER: f32 = 2.5;
+/// 所見（情報の行の下。この行の数まで）
+const MEMO_LINES: usize = 3;
 
 /// 色（画面の theme と同じ調子。字は濃い灰、従の字は中の灰、線は淡い灰）
 const INK: &str = "#1f2933";
@@ -193,6 +195,8 @@ struct Grid {
     /// 情報の行の数（どの升目も同じ。画像の枠をそろえる）
     info_rows: usize,
     two: bool,
+    /// 所見の行の数（どの升目も同じ。だれも書いていなければ 0）
+    memo: usize,
 }
 
 impl Grid {
@@ -204,22 +208,26 @@ impl Grid {
             self.info_rows
         }
     }
+    /// 画像の枠の外（題・ファイル名・情報の行・所見・余白）の高さ。
+    fn around(&self) -> f32 {
+        let info = if self.info_rows > 0 { self.info_lines() as f32 * ROW_H + 1.0 } else { 0.0 };
+        PAD + CELL_TITLE_H + FOOT_H + info + self.memo as f32 * ROW_H + PAD
+    }
     /// 画像の枠（升目の左上から）: (x, y, w, h)。
     fn img_box(&self) -> (f32, f32, f32, f32) {
-        let info = if self.info_rows > 0 { self.info_lines() as f32 * ROW_H + 1.0 } else { 0.0 };
-        let h = self.ch - PAD - CELL_TITLE_H - FOOT_H - info - PAD;
+        let h = self.ch - self.around();
         (PAD, PAD + CELL_TITLE_H, self.cw - 2.0 * PAD, h.max(0.0))
     }
 }
 
 /// 升目を選ぶ: 画像（縦横比 aspect = 幅 / 高さ）がいちばん大きく描ける列の数。同じなら空きの升目が少ない方。
-fn grid(n: usize, w: f32, h: f32, n_rows: usize, aspect: f32) -> Grid {
+fn grid(n: usize, w: f32, h: f32, n_rows: usize, memo: usize, aspect: f32) -> Grid {
     let mut best: Option<(f32, usize, Grid)> = None;
     for cols in 1..=n {
         let rows = n.div_ceil(cols);
         let cw = (w - GAP * (cols - 1) as f32) / cols as f32;
         let ch = (h - GAP * (rows - 1) as f32) / rows as f32;
-        let g = Grid { cols, cw, ch, info_rows: n_rows, two: cw >= TWO_COLS && n_rows > 3 };
+        let g = Grid { cols, cw, ch, info_rows: n_rows, two: cw >= TWO_COLS && n_rows > 3, memo };
         let (_, _, bw, bh) = g.img_box();
         let scale = (bw / aspect).min(bh).max(0.0);
         let empty = cols * rows - n;
@@ -231,7 +239,7 @@ fn grid(n: usize, w: f32, h: f32, n_rows: usize, aspect: f32) -> Grid {
             best = Some((scale, empty, g));
         }
     }
-    best.map(|b| b.2).unwrap_or(Grid { cols: 1, cw: w, ch: h, info_rows: n_rows, two: false })
+    best.map(|b| b.2).unwrap_or(Grid { cols: 1, cw: w, ch: h, info_rows: n_rows, two: false, memo })
 }
 
 /// 升目 1 つ。
@@ -281,6 +289,19 @@ fn cell(it: &mut Vec<Item>, g: &Grid, x: f32, y: f32, c: &Cell, img: &ImgRef, sr
     // ファイル名（画像の下・右寄せ。カードの下の札と同じ）
     let fy = by + bh + (FOOT_H - SMALL) / 2.0;
     text(it, x + PAD, fy, inner, SMALL, &format!("{}/{}", img.cab, img.name), false, Align::Right, SUB);
+    // 所見（いちばん下。この人の言葉なので、項目の行とは印と太字で分ける）
+    if !c.note.is_empty() && g.memo > 0 {
+        let top = y + g.ch - PAD - g.memo as f32 * ROW_H;
+        let mut lines = wrap(&format!("所見: {}", c.note), ROW, inner);
+        if lines.len() > g.memo {
+            lines.truncate(g.memo);
+            let last = lines.last_mut().unwrap();
+            *last = clip(&format!("{last}……"), ROW, inner);
+        }
+        for (i, l) in lines.iter().enumerate() {
+            text(it, x + PAD, top + i as f32 * ROW_H + (ROW_H - ROW) / 2.0, inner, ROW, l, true, Align::Left, INK);
+        }
+    }
     // 情報の行（名前は左・値は右。行の下に淡い線）
     if rows.is_empty() {
         return;
@@ -300,6 +321,39 @@ fn cell(it: &mut Vec<Item>, g: &Grid, x: f32, y: f32, c: &Cell, img: &ImgRef, sr
     }
 }
 
+/// 貼り付ける絵の 1 mm の画素の数（情報の行の字が 15 px になる）。
+pub const CLIP_SCALE: f32 = 6.0;
+/// 小さい画像は、幅がこの画素の数になるまで整数倍にする（貼った先で欠陥が見える大きさ）。
+const CLIP_MIN: u32 = 420;
+
+/// 貼り付ける絵を組む（コピー・保存。用紙ではなく中身に合わせた大きさ）: 上にロットの 1 行、下に升目（紙面と同じ物）。
+/// 画像は原寸か整数倍なので、1 画素が欠けたり太ったりしない。
+pub fn clip_layout(inp: &Input) -> Doc {
+    let px = |f: fn(&ImgRef) -> u32| inp.images.iter().map(f).max().unwrap_or(0).max(1);
+    let (iw, ih) = (px(|i| i.px_w), px(|i| i.px_h));
+    let by = CLIP_MIN.div_ceil(iw).max(1);
+    let (w, h) = ((iw * by) as f32 / CLIP_SCALE, (ih * by) as f32 / CLIP_SCALE);
+    let n_rows = if inp.opts.info { inp.cells.iter().map(|c| c.rows.len()).max().unwrap_or(0) } else { 0 };
+    let cw = (w + 2.0 * PAD).max(TWO_COLS);
+    let long = inp.cells.iter().map(|c| text_w(&format!("所見: {}", c.note), ROW) * (!c.note.is_empty()) as u8 as f32).fold(0.0, f32::max);
+    let memo = ((long / (cw - 2.0 * PAD) * 1.05).ceil() as usize).min(MEMO_LINES);
+    let n = inp.images.len().max(1);
+    let cols = (n as f32).sqrt().ceil() as usize;
+    let mut g = Grid { cols, cw, ch: 0.0, info_rows: n_rows, two: n_rows > 3, memo };
+    g.ch = h + g.around();
+    let (m, top) = (2.0, 2.0 + LOTNAME + 1.6);
+    let mut items = vec![];
+    let pw = 2.0 * m + cols as f32 * (g.cw + GAP) - GAP;
+    text(&mut items, m, m, pw - 2.0 * m, LOTNAME, &title_of(inp), true, Align::Left, INK);
+    for (i, img) in inp.images.iter().enumerate() {
+        let (x, y) = (m + (i % cols) as f32 * (g.cw + GAP), top + (i / cols) as f32 * (g.ch + GAP));
+        cell(&mut items, &g, x, y, &inp.cells[i], img, i);
+    }
+    let ph = top + n.div_ceil(cols) as f32 * (g.ch + GAP) - GAP + m;
+    let paper = Paper { size: inp.opts.paper, landscape: false, w: pw, h: ph };
+    Doc { paper, pages: vec![Page { items }], images: inp.images.clone(), title: title_of(inp) }
+}
+
 /// 紙面を組む。
 pub fn layout(inp: &Input) -> Doc {
     let p = paper(inp);
@@ -308,11 +362,14 @@ pub fn layout(inp: &Input) -> Doc {
     let (x0, cw, area_h) = (MARGIN, p.w - 2.0 * MARGIN, bottom - top);
     let per = inp.opts.per_page.clamp(1, super::MAX_PER_PAGE);
     let n_rows = if inp.opts.info { inp.cells.iter().map(|c| c.rows.len()).max().unwrap_or(0) } else { 0 };
+    // 所見は 2 行ぶんの場所をどの升目にも取る（画像の枠をそろえる。長い所見は 3 行まで）
+    let long = inp.cells.iter().map(|c| text_w(&c.note, ROW)).fold(0.0, f32::max);
+    let memo = if long <= 0.0 { 0 } else { ((long / 60.0).ceil() as usize + 1).min(MEMO_LINES) };
     // 縦横比はいちばん多い形（真ん中の値）に合わせる
     let mut asp: Vec<f32> = inp.images.iter().filter(|i| i.px_w > 0 && i.px_h > 0).map(|i| i.px_w as f32 / i.px_h as f32).collect();
     asp.sort_by(f32::total_cmp);
     let aspect = asp.get(asp.len() / 2).copied().unwrap_or(1.0);
-    let g = grid(per.min(inp.images.len().max(1)), cw, area_h, n_rows, aspect);
+    let g = grid(per.min(inp.images.len().max(1)), cw, area_h, n_rows, memo, aspect);
     let chunks: Vec<&[ImgRef]> = if inp.images.is_empty() { vec![&[]] } else { inp.images.chunks(per).collect() };
     let n = chunks.len();
     let pages = chunks
@@ -351,8 +408,8 @@ mod tests {
     #[test]
     fn the_grid_makes_images_large() {
         // 縦の A4 の 4 枚は 2×2、横長の画像 2 枚は縦に 2 段
-        assert_eq!(grid(4, 190.0, 230.0, 0, 1.0).cols, 2);
-        assert_eq!(grid(2, 190.0, 230.0, 0, 2.0).cols, 1);
-        assert_eq!(grid(6, 277.0, 150.0, 0, 1.0).cols, 3);
+        assert_eq!(grid(4, 190.0, 230.0, 0, 0, 1.0).cols, 2);
+        assert_eq!(grid(2, 190.0, 230.0, 0, 0, 2.0).cols, 1);
+        assert_eq!(grid(6, 277.0, 150.0, 0, 0, 1.0).cols, 3);
     }
 }

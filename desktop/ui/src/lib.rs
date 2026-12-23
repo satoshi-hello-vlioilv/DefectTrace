@@ -15,6 +15,8 @@
 pub use gpui_kit_assets::Assets;
 
 pub mod api;
+pub mod clip;
+pub mod marks;
 pub mod model;
 /// 数の書式（中身 dt_core にある。印刷・PDF〈dt_core::report〉も画面と同じ書式で書くため）
 pub use dt_core::numfmt;
@@ -43,6 +45,7 @@ pub fn connect(cx: &mut App, backend: Arc<dyn Backend>, prefs: Option<PathBuf>) 
     cx.set_global(Api(backend));
     cx.set_global(prefs::Prefs::load(prefs));
     model::install(cx);
+    marks::install(cx);
 }
 
 /// 画面を使う準備（init と connect をまとめて。撮影の道具など、起動画面の要らない所）。

@@ -46,7 +46,7 @@ WebView も要らない。
 `update_source`（更新の置き場）・`release_users`（配布できる人。空ならだれでも）・`memory_mb`・`workers`（0 = 芯の数）。
 表示項目（`pins.json`）も同じ場所に置く（版 3.8 の pins.json を写せばそのまま使える）。
 
-**壊れたとき**（`desktop/src/keep.rs`）: 利用者の決めた物（`config.json`・`pins.json`・`filters.json`・`ui-prefs.json`・`classes.json`・`scales.json`・`housekeep.json`）は、
+**壊れたとき**（`desktop/src/keep.rs`）: 利用者の決めた物（`config.json`・`pins.json`・`filters.json`・`ui-prefs.json`・`classes.json`・`scales.json`・`lot-marks.json`・`housekeep.json`）は、
 読めたとき・書いたときに控えを `backup\<名前>` に置き、壊れていたり消えていたりしたら控えで続ける（初めからにするときは控えも消す）。壊れた物は消さず `backup\<名前>.broken-<日時>` へ移す（新しい 5 つまで）。
 人が直す `config.json` はその場に置いたまま、何行目かを画面の帯で知らせる（直して開き直すと反映される）。
 

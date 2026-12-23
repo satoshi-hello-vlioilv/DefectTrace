@@ -16,10 +16,12 @@ mod layout;
 pub mod pdf;
 #[cfg(windows)]
 pub mod print;
+pub mod raster;
 
-pub use layout::{layout, text_w, ASCENT};
+pub use layout::{clip_layout, layout, text_w, ASCENT, CLIP_SCALE};
 
 use crate::app::{App, Reply};
+use crate::lot::name_of;
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::path::Path;
@@ -85,6 +87,8 @@ pub struct Cell {
     pub side: Option<(String, String)>,
     /// 情報の行（名前・値。値は書式を当てた字）
     pub rows: Vec<(String, String)>,
+    /// この PC の所見（書いてあるときだけ、情報の行の下に出す）
+    pub note: String,
 }
 
 /// 紙面を組む入力（ロットと画像から集めた物。layout はこれだけを見る）。
@@ -283,20 +287,18 @@ pub fn gather(app: &App, b: &Value) -> Result<Input, Reply> {
     let ini_v = app.handle("GET", "/api/pins/default", "", &[]).and_then(|r| serde_json::from_slice::<Value>(&r.body).ok());
     let ini: Vec<Value> = ini_v.as_ref().and_then(|v| v["pins"].as_array().cloned()).unwrap_or_default();
     // 頭: 設備・作業日時（画面のロット情報の始めと同じ）→ サマリ → ロット情報
-    let eq = app.cfg.v["equipments"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .find(|e| e["path"].as_str().is_some_and(|p| !p.is_empty() && Path::new(&lot).starts_with(p)))
-        .and_then(|e| e["name"].as_str())
-        .unwrap_or("")
-        .to_string();
+    let eq = app.cfg.eq_of(Path::new(&lot));
+    let mark = crate::marks::id(&eq, &name_of(Path::new(&lot)));
     let s = |k: &str| info[k].as_str().unwrap_or("").to_string();
     let mut head = vec![("設備".to_string(), eq), ("作業日時".to_string(), format!("{} {}", s("date"), s("time")).trim().to_string())];
     let pinned: Vec<Value> = info["pinned"].as_array().cloned().unwrap_or_default();
     for place in ["summary", "lot"] {
         let these: Vec<Value> = pinned.iter().filter(|p| p["place"] == place).cloned().collect();
         head.extend(grouped(these, &ini).iter().map(|p| pin_pair(p, &pins)));
+    }
+    let state = app.marks.state(&mark);
+    if !state.is_empty() {
+        head.push(("確認の印".into(), crate::marks::label(&state).into()));
     }
     // 画像: カードと同じ題（欠陥No・分類・面）と情報の行（card の表示項目）
     let cpins: Vec<Value> = grouped(pins.iter().filter(|p| p["place"] == "card").cloned().collect(), &ini);
@@ -333,6 +335,8 @@ pub fn gather(app: &App, b: &Value) -> Result<Input, Reply> {
                 })
                 .collect();
         }
+        // この PC の所見（その画像に書いた物）
+        cell.note = app.marks.note(&mark, &g, &key);
         let (w, h) = match jr.image_head(&g, &cab, &name) {
             (w, h, _) if w > 0 && h > 0 => (w as u32, h as u32),
             // BMP でない画像（JPEG・PNG など）は頭を読む
@@ -414,6 +418,30 @@ pub fn api(app: &App, method: &str, path: &str, b: &Value) -> Result<Reply, Repl
         "/api/report/print" => print_api(app, b),
         _ => Err(Reply::error(404, "知らない問い合わせです")),
     }
+}
+
+/// 画像のコピー・保存の絵（POST /api/clip。本文は印刷と同じ {lot, g?, images}）→ PNG。
+/// info（既定）: 上にロットの 1 行、画像の下に情報の行と所見。info: false で 1 枚なら、検査の画像そのまま（原寸）。
+pub fn clip(app: &App, b: &Value) -> Result<Reply, Reply> {
+    let fail = |e: String| Reply::error(500, &e);
+    let (lot, picks, _) = parse(b).map_err(|e| Reply::error(400, &e))?;
+    if picks.is_empty() || picks.len() > MAX_PER_PAGE {
+        return Err(Reply::error(400, &format!("1 度に写せるのは {MAX_PER_PAGE} 枚までです（いま {} 枚）", picks.len())));
+    }
+    let load = loader(app, &lot);
+    let png = |r: &crate::thumb::Raster| raster::png(r).map(|b| Reply::bytes("image/png", b, "no-store")).map_err(fail);
+    if let ([(g, cab, name)], Some(false)) = (picks.as_slice(), b["info"].as_bool()) {
+        let one = ImgRef { g: g.clone(), cab: cab.clone(), name: name.clone(), px_w: 0, px_h: 0 };
+        return png(&load(&one).ok_or_else(|| fail("画像を読めません".into()))?);
+    }
+    let mut inp = gather(app, b)?;
+    if inp.opts.title.is_empty() {
+        let v = |k: &str| inp.head.iter().find(|h| h.0 == k).map(|h| h.1.as_str()).unwrap_or("");
+        inp.opts.title = format!("{}　{}　{}", v("設備"), inp.lot, v("作業日時")).trim().to_string();
+    }
+    let doc = clip_layout(&inp);
+    let font = font_of(app)?;
+    png(&raster::draw(&doc, 0, CLIP_SCALE, &font, &load).map_err(fail)?)
 }
 
 fn font_of(app: &App) -> Result<std::sync::Arc<font::FontFile>, Reply> {

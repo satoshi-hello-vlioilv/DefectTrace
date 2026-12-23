@@ -20,6 +20,7 @@ mod look;
 mod panel;
 pub mod quality;
 pub mod rules;
+pub mod trend;
 mod vfilter;
 pub mod xlsx;
 
@@ -29,7 +30,7 @@ use crate::prefs::{pref, set_pref};
 use crate::theme::{fs, pal, u};
 use crate::views::tree::Scope;
 use crate::views::Scene;
-use crate::widgets::{btn, btn_primary, tip, DragEnd, Face, Ruler};
+use crate::widgets::{btn, btn_primary, seg, seg_btn, tip, DragEnd, Face, Ruler};
 use columns::{Cell, Look, Overflow, Row, Store, Table, GRIP_SETTLE_MS, LINE_H, TINTS, WRAP_MAX, W_MAX, W_MIN};
 use gpui::prelude::*;
 use gpui::{
@@ -238,6 +239,9 @@ impl ScrollbarHandle for HScroll {
 
 /// ロット表（窓「ロット表」）
 pub struct LotTable {
+    /// 傾向（グラフ）で見ている・その部品（品質異常には無い）
+    pub(crate) chart: bool,
+    pub(crate) trend: Option<Entity<trend::TrendView>>,
     focus: FocusHandle,
     scope: Option<Scope>,
     lots: Vec<LotRef>,
@@ -357,6 +361,8 @@ impl LotTable {
         let rules = pref(cx, keys.rules).unwrap_or_default();
         let tgt = qs.as_ref().map(|q| q.target()).unwrap_or_else(|| TARGET.to_string());
         LotTable {
+            chart: false,
+            trend: qs.is_none().then(|| cx.new(trend::TrendView::new)),
             focus: cx.focus_handle(),
             scope: None,
             lots: vec![],
@@ -889,6 +895,9 @@ impl LotTable {
         self.data_ver += 1;
         let gen = self.gen;
         self.fill(gen, true, cx);
+        if let Some(t) = &self.trend {
+            t.update(cx, |t, _| t.stale());
+        }
         cx.notify();
     }
 
@@ -1414,6 +1423,7 @@ impl LotTable {
             None => scope = scope.child(div().text_color(rgb(pal::SUB)).child("範囲を選んでください")),
         }
         let count = match &self.view {
+            Some(_) if self.chart => format!("{} ロット", fmt_n(self.lots.len() as u64)),
             Some(v) if ready => format!(
                 "{}{} ロット・{} 列",
                 fmt_n(v.rows.len() as u64),
@@ -1426,7 +1436,18 @@ impl LotTable {
             _ => String::new(),
         };
         let dis = |b: Stateful<Div>| if ready { b } else { b.opacity(0.45).cursor_default() };
-        let gbar = self.group_bar(cx);
+        let gbar = if self.chart { None } else { self.group_bar(cx) };
+        let to = |on: bool| {
+            cx.listener(move |this: &mut Self, _: &ClickEvent, _, cx| {
+                this.chart = on;
+                cx.notify();
+            })
+        };
+        let chart_seg = seg().child(seg_btn("lvAsTable", "▦ 表", !self.chart).border_l_0().on_click(to(false))).child(
+            seg_btn("lvAsChart", "▥ 欠陥の傾向", self.chart)
+                .tooltip(tip("範囲のロットの欠陥数を、日・設備・材質・分類で並べる"))
+                .on_click(to(true)),
+        );
         // 狭いときは折り返す（ボタンを切らない）
         div()
             .flex()
@@ -1439,9 +1460,11 @@ impl LotTable {
             .border_b_1()
             .border_color(rgb(pal::LINE))
             .child(scope)
+            .child(chart_seg)
             .child(div().min_w_0().truncate().text_color(rgb(pal::SUB)).text_size(u(fs::SM)).child(count))
-            // 検索とボタンは 1 まとまり（狭いときは、まとめて次の段へ）
-            .child(
+            // 検索とボタンは 1 まとまり（狭いときは、まとめて次の段へ）。グラフのときは使わないので出さない
+            .when(!self.chart, |d| {
+                d.child(
                 div()
                     .flex()
                     .flex_1()
@@ -1484,6 +1507,7 @@ impl LotTable {
                             .on_click(cx.listener(|this, _, w, cx| this.export("xlsx", w, cx))),
                     ),
             )
+            })
             // まとめているときの段の札は、帯の下に 1 行で（品質異常と同じく表のすぐ上。検索とボタンの置き場を動かさない）
             .children(gbar.map(|g| div().w_full().flex().items_center().child(g)))
     }
@@ -2361,6 +2385,13 @@ impl Render for LotTable {
         self.look = crate::prefs::pref::<Look>(cx, LOOK_KEY).unwrap_or_default().clean();
         self.read_arrange(cx);
         let grid = self.render_grid(window, cx);
+        // 傾向（グラフ）: 表と同じ範囲のロットで描く
+        let chart = self.trend.clone().filter(|_| self.chart);
+        if let (Some(t), Some(s)) = (&chart, &self.scope) {
+            if !self.lots.is_empty() {
+                t.update(cx, |t, cx| t.show(s, &self.lots, cx));
+            }
+        }
         let menu = self.render_menu(cx);
         let panel = self.render_panel(window, cx);
         let fx = self.render_fx(window, cx);
@@ -2391,8 +2422,11 @@ impl Render for LotTable {
             }))
             .on_drag_end(cx.listener(|this, _, _, cx| this.end_resize(cx)))
             .child(bar)
-            .children(self.render_progress())
-            .child(grid)
+            .children(if chart.is_some() { None } else { self.render_progress() })
+            .child(match chart {
+                Some(t) => t.into_any_element(),
+                None => grid.into_any_element(),
+            })
             .children(menu)
             .children(panel)
             .children(fx)
@@ -2447,6 +2481,37 @@ fn on_quality(cx: &mut App, f: fn(&mut LotTable, &mut Context<LotTable>)) {
 /// 撮影の場面（examples/shoot.rs が撮る）。
 pub fn scenes() -> Vec<Scene> {
     vec![
+        Scene {
+            name: "trend",
+            run: |_, cx| {
+                to_table(cx);
+                table(cx).update(cx, |t, cx| {
+                    t.chart = true;
+                    cx.notify();
+                })
+            },
+            settle_ms: 3500,
+        },
+        Scene {
+            name: "trend-day",
+            // 作り物の 3 か月分（ロットの多いときの見え方。1 本に指を乗せる）
+            run: |_, cx| {
+                to_table(cx);
+                table(cx).update(cx, |t, cx| {
+                    t.chart = true;
+                    cx.notify();
+                });
+                cx.spawn(async |cx| {
+                    cx.background_executor().timer(std::time::Duration::from_millis(2500)).await;
+                    cx.update(|cx| {
+                        let t = table(cx).read(cx).trend.clone();
+                        t.map(|t| t.update(cx, |t, cx| t.pretend(cx)))
+                    });
+                })
+                .detach();
+            },
+            settle_ms: 4000,
+        },
         Scene { name: "quality", run: |_, cx| on_quality(cx, |_, _| {}), settle_ms: 1800 },
         Scene { name: "quality-look", run: |_, cx| on_quality(cx, |t, cx| t.toggle_look(cx)), settle_ms: 2000 },
         Scene {

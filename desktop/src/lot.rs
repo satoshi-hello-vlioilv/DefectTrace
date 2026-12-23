@@ -1018,7 +1018,12 @@ pub fn class_summary(res: &LotRes) -> Value {
             json!({"kind": k, "name": ki.name, "mark": ki.mark, "color": ki.color, "total": total, "sides": per.get(k).cloned().unwrap_or_default()})
         })
         .collect();
-    json!({"rows": rows, "sides": res.sides_json()})
+    let mut v = json!({"rows": rows, "sides": res.sides_json()});
+    // 欠陥データを読めず、件数の控え（classification_count）も無い: 0 件とは言えない
+    if det.error.is_some() && cc.is_none() {
+        v["unread"] = json!(true);
+    }
+    v
 }
 
 /// 作業情報の CSV（lot の列がロット名の行）。

@@ -56,7 +56,7 @@ impl Pick {
     pub fn key(&self) -> String {
         format!("{}/{}", self.cab, self.name)
     }
-    fn json(&self) -> Value {
+    pub fn json(&self) -> Value {
         json!({"g": self.g, "cab": self.cab, "name": self.name})
     }
 }

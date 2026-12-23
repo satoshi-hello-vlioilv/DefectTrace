@@ -11,6 +11,7 @@
 
 use crate::dat::{Dat, Rec};
 use crate::keep;
+use crate::shelf::Shelf;
 use serde_json::{json, Map, Value};
 use std::path::PathBuf;
 
@@ -53,44 +54,23 @@ impl Store {
                 false => Err(format!("{}: 開けません", f.display())),
             };
         }
-        // 共有の物が無くなったら、この PC の写しで続け、次の保存で共有へ戻す（消すときもファイルは残るので、無いのは事故）。
-        // at: 写した元（置き場を変えたら、前の置き場の物を持ち込まない）
-        let copy = self.home.join(keep::BACKUP).join(if scope == "def" { "shared-filters-default.json" } else { "shared-filters.json" });
-        match std::fs::read(&f) {
-            Ok(b) => {
-                let v = keep::parse(&b)
-                    .map_err(|e| e.to_string())
-                    .and_then(|v| shape(&v).map(|()| v))
-                    .map_err(|e| format!("{}: 形が違います（{e}）", f.display()))?;
-                keep::back(&f);
-                let mine = json!({"at": f, "filters": v["filters"]});
-                if keep::read_json(&copy).as_ref() != Some(&mine) {
-                    let _ = keep::write_json(&copy, &mine);
-                }
-                Ok(list(&v))
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                let had = keep::read_json(&copy).filter(|v| v["at"] == json!(f)).map(|v| list(&v)).unwrap_or_default();
-                if !had.is_empty() && f.parent().is_some_and(keep::reachable) {
-                    let (what, fix) = match scope {
-                        "def" => ("既定のフィルタ", "開発者が既定のフィルタを保存すると、共有へ戻ります"),
-                        _ => ("共有のフィルタ", "だれかが共有のフィルタを保存すると、共有へ戻ります"),
-                    };
-                    keep::gone(what, &f, &copy, fix);
-                }
-                Ok(had)
-            }
-            Err(e) => Err(format!("{}: 読めません（{e}）", f.display())),
-        }
+        self.shelf(scope)?.read()
+    }
+
+    /// 既定・共有の一覧（共有から消えたら、この PC の写しで続ける: shelf.rs）。
+    fn shelf(&self, scope: &str) -> Result<Shelf<'static>, String> {
+        let (what, fix, copy) = match scope {
+            "def" => ("既定のフィルタ", "開発者が既定のフィルタを保存すると、共有へ戻ります", "shared-filters-default.json"),
+            _ => ("共有のフィルタ", "だれかが共有のフィルタを保存すると、共有へ戻ります", "shared-filters.json"),
+        };
+        Ok(Shelf { file: self.file(scope)?, key: "filters", what, fix, copy: self.home.join(keep::BACKUP).join(copy) })
     }
 
     fn write(&self, scope: &str, list: &[Value]) -> Result<(), String> {
-        let f = self.file(scope)?;
-        let v = json!({"schema": 1, "filters": list});
         if scope == "mine" {
-            keep::save(&f, &v)
+            keep::save(&self.file(scope)?, &json!({"schema": 1, "filters": list}))
         } else {
-            keep::write_json(&f, &v)
+            self.shelf(scope)?.write(list)
         }
     }
 

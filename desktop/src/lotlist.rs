@@ -6,6 +6,7 @@
 //!   - `<XML の場所の型>`: 条件などの XML の項目（ロット情報に出す物と同じ）
 //!   - `@check`: 確かめ（多量・欠陥数上限・時刻の不一致）
 //!   - `@class`: 分類別の欠陥数（分類 ID ごと。DETECT_INFO を読むので、選んだときだけ計算する）
+//!   - `@mark`: この PC の確認の印と所見（marks.rs。いつでも変わるので、値の覚え〈lotstore〉には入れない）
 //! - 値（`values`）: 選んだ列の値だけを、ロットごとに並べて作る（共有の読みを待つ間に次を進める。8 本まで）。
 //!   値はロット情報・サマリ・一覧の表示項目と同じ作り方（lot::resolve_lot_pin）。数の整え方は画面（表示列）が決める
 
@@ -59,6 +60,9 @@ pub const CHECKS: [(&str, &str); 5] = [
     ("defects", "欠陥数（分類の合計）"),
 ];
 
+/// この PC の印の列（`@mark`）。
+pub const MARKS: [(&str, &str); 2] = [("state", "確認の印"), ("notes", "所見")];
+
 /// 1 つの列の定義。
 fn col(file: &str, key: &str, label: &str, group: &str) -> Value {
     json!({"id": format!("{file}|{key}"), "file": file, "key": key, "label": label, "group": group})
@@ -69,6 +73,7 @@ fn columns_of(res: &LotRes) -> Vec<Value> {
     let mut out = vec![col("@lot", "lot", "ロット（フォルダ名）", "フォルダ名")];
     out.extend(lot::LOT_META.iter().map(|(k, l)| col("@lot", k, l, "フォルダ名")));
     out.extend(CHECKS.iter().map(|(k, l)| col("@check", k, l, "確かめ")));
+    out.extend(MARKS.iter().map(|(k, l)| col("@mark", k, l, "この PC の印")));
     // .dat（ロット直下・1〜3 件）。ロット情報のデータ項目と同じ選び方
     let mut dats: Vec<String> = res
         .rel
@@ -178,11 +183,31 @@ pub fn value_of(res: &LotRes, c: &Value, cache: &mut BTreeMap<&'static str, Valu
                 _ => String::new(),
             }
         }
+        // 全部の分類をまとめて（[[番号, 名前, 色, 件数, 記号], …]。傾向のグラフが使う。分類の組は設備ごとに違うので 1 列にする）
+        "@class" if key == "*" => {
+            let cs = cache.entry("classes").or_insert_with(|| lot::class_summary(res));
+            let rows = cs["rows"].as_array().into_iter().flatten().filter(|r| class_total(r) > 0);
+            // 読めないのは 0 件ではない（傾向の平均を下げない）
+            if cs["unread"] == true {
+                return String::new();
+            }
+            json!(rows.map(|r| json!([r["kind"], r["name"], r["color"], class_total(r), r["mark"]])).collect::<Vec<_>>()).to_string()
+        }
         "@class" => {
             let cs = cache.entry("classes").or_insert_with(|| lot::class_summary(res));
             cs["rows"].as_array().and_then(|rs| rs.iter().find(|r| r["kind"] == key)).map(class_total).unwrap_or(0).to_string()
         }
         _ => lot::resolve_lot_pin(res, c),
+    }
+}
+
+/// この PC の印の列の値（印は無ければ「未確認」。所見は画像の順に「 / 」でつなぐ）。
+fn mark_value(app: &App, lot: &str, key: &str) -> String {
+    let p = Path::new(lot);
+    let id = crate::marks::id(&app.cfg.eq_of(p), &name_of(p));
+    match key {
+        "state" => crate::marks::label(&app.marks.state(&id)).into(),
+        _ => app.marks.notes(&id).into_iter().map(|(_, t)| t).collect::<Vec<_>>().join(" / "),
     }
 }
 
@@ -217,6 +242,9 @@ pub fn values(app: &App, paths: &[String], cols: &[Value], refresh: bool, cached
                 let Some(p) = paths.get(i) else { break };
                 let sig = lotstore::lot_sig(Path::new(p));
                 let mut got = app.lotstore.get(p, &sig, &keys);
+                for (j, c) in cols.iter().enumerate().filter(|(_, c)| c["file"] == "@mark") {
+                    got[j] = Some(mark_value(app, p, c["key"].as_str().unwrap_or("")));
+                }
                 let v = if got.iter().all(Option::is_some) {
                     json!(got.into_iter().flatten().collect::<Vec<_>>())
                 } else if cached_only {
@@ -229,7 +257,10 @@ pub fn values(app: &App, paths: &[String], cols: &[Value], refresh: bool, cached
                             for (j, c) in cols.iter().enumerate() {
                                 if got[j].is_none() {
                                     let v = value_of(&res, c, &mut cache);
-                                    new.push((keys[j].clone(), v.clone()));
+                                    // 読めなかった物は覚えない（次に読めたときに出す）
+                                    if !(v.is_empty() && c["file"] == "@class") {
+                                        new.push((keys[j].clone(), v.clone()));
+                                    }
                                     got[j] = Some(v);
                                 }
                             }

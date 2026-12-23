@@ -67,6 +67,8 @@ pub enum View {
     Map,
     Pairs,
     Pitch,
+    /// ほかのロットと重ねて比べる（views/compare.rs）
+    Compare,
 }
 
 /// 画面全体の窓（主の切り替え）。

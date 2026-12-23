@@ -42,6 +42,8 @@ pub struct CardData<'a> {
     pub lines: usize,
     pub selected: Picked,
     pub tag: Option<AnyElement>,
+    /// 所見の札（値の枠の見出しの右。欠陥の写った画像には重ねない）
+    pub note: Option<AnyElement>,
 }
 
 /// カードの選び（版 4.14 の .th.sel: カードの外の 3px の縁〈枠の幅を取らない〉）。
@@ -67,7 +69,8 @@ pub fn height(ts: f32, lines: usize) -> f32 {
 
 /// 字の枠（fieldset と legend）: 線の上に見出しを重ねる。
 /// GPUI は枠の線を中身の後に描くので、見出しは枠の子ではなく後の兄弟にして線を隠す。
-fn fieldset(line: Hsla, legend: impl IntoElement, body: impl IntoElement) -> Div {
+fn fieldset(line: Hsla, legend: impl IntoElement, end: Option<AnyElement>, body: impl IntoElement) -> Div {
+    let plate = || div().px(u(4.)).bg(rgb(pal::CARD)).text_size(u(fs::SM)).line_height(u(18.)).whitespace_nowrap();
     div()
         .relative()
         .pt(u(9.))
@@ -78,12 +81,12 @@ fn fieldset(line: Hsla, legend: impl IntoElement, body: impl IntoElement) -> Div
                 .absolute()
                 .top_0()
                 .left(u(8.))
-                .px(u(4.))
-                .bg(rgb(pal::CARD))
-                .text_size(u(fs::SM))
-                .line_height(u(18.))
-                .whitespace_nowrap()
-                .child(legend),
+                .right(u(8.))
+                .flex()
+                .justify_between()
+                .gap(u(6.))
+                .child(plate().flex_none().child(legend))
+                .children(end.map(|e| plate().flex().min_w_0().overflow_hidden().child(e))),
         )
 }
 
@@ -109,6 +112,7 @@ pub fn card(d: CardData, group: SharedString, on_pairs: Option<AnyElement>, cx: 
             .bg(rgb(col::IMG_BG))
             .children(d.thumb.map(|t| gpui::img(t).size_full().object_fit(ObjectFit::Contain))),
     );
+    let note = d.note;
     let meta = match d.det {
         Some(m) => {
             let kc = m["kcolor"].as_str().and_then(css_color).unwrap_or(rgb(pal::TXT).into());
@@ -136,11 +140,11 @@ pub fn card(d: CardData, group: SharedString, on_pairs: Option<AnyElement>, cx: 
                     )
                     .child(div().flex_none().font_family(mono_font()).whitespace_nowrap().child(cell_text(c, m, i, cx)))
             });
-            fieldset(side, legend, div().flex().flex_col().children(rows))
+            fieldset(side, legend, note, div().flex().flex_col().children(rows))
         }
         // 対応付けの前も、項目が入る高さの枠を先に出す（値が付いても枠が動かない）
-        None if !d.linked => fieldset(side, div().text_color(rgb(pal::SUB)).child("…"), div().h(u(LINE_H * d.lines as f32))),
-        None => fieldset(side, div().text_color(rgb(pal::SUB)).child("欠陥データなし"), div()),
+        None if !d.linked => fieldset(side, div().text_color(rgb(pal::SUB)).child("…"), note, div().h(u(LINE_H * d.lines as f32))),
+        None => fieldset(side, div().text_color(rgb(pal::SUB)).child("欠陥データなし"), note, div()),
     };
     // 下の札: ■ 面（面の色・字）・転写候補 n（押すと転写候補の見方へ）／ファイル名
     let face = d.det.map(|m| {
@@ -176,7 +180,7 @@ pub fn card(d: CardData, group: SharedString, on_pairs: Option<AnyElement>, cx: 
         .rounded(u(3.))
         .bg(rgb(pal::CARD))
         .cursor_pointer()
-        .child(fieldset(side, head, picture))
+        .child(fieldset(side, head, None, picture))
         .child(meta)
         .child(div().flex_1())
         .child(foot)

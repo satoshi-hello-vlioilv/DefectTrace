@@ -15,11 +15,12 @@ pub mod fit;
 
 pub use band::LoadBand;
 
+use crate::clip;
 use crate::model::{key_of, model, Item, ModelEvent, View};
 use crate::prefs::{pref, set_pref};
 use crate::theme::{fs, mono_font, pal, u, ui_font};
 use crate::views::{classify, pairs, report, views, DragImages, DragPreview, Scene};
-use crate::widgets::{btn, btn_primary, empty, seg, seg_btn, tip};
+use crate::widgets::{btn, btn_primary, empty, seg, seg_btn, select_field, select_opt, tip};
 use gpui::prelude::*;
 use gpui::{
     canvas, div, point, px, rgb, size, AnyElement, App, ClickEvent, Context, Entity, FontWeight, Hsla, Image, Pixels, SharedString, Size,
@@ -134,6 +135,8 @@ pub struct GridView {
     /// この一覧のクリックで選んだ画像（その知らせでは選びを崩さない）
     expect: Option<String>,
     watching: Vec<Subscription>,
+    /// 選びの帯の「コピー ▾」を開いている
+    copy_menu: bool,
 }
 
 impl GridView {
@@ -165,6 +168,7 @@ impl GridView {
             anchor: None,
             expect: None,
             watching: vec![],
+            copy_menu: false,
         }
     }
 
@@ -676,7 +680,7 @@ impl GridView {
     /// 選びの帯（画像を選ぶと一覧の下に浮く）: 何枚を選んでいるか・印刷・PDF（主）・大きく見る・選びを解く。
     /// 選んでいないときは出さない。表示中の全部を渡す入口は、絞りの帯の右端の「⎙ 印刷」の 1 か所だけ（この帯には置かない。
     /// 同じ「表示中すべて」の入口を 2 か所に出さない）。
-    fn select_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn select_bar(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let m = model(cx).read(cx);
         if m.lot.is_none() || m.view != View::Grid {
             return None;
@@ -699,13 +703,61 @@ impl GridView {
                 let picks: Vec<report::Pick> = its.iter().filter_map(|&i| items.get(i)).map(report::Pick::from).collect();
                 report::open_from(&lot, picks, "選んだ画像", w, cx);
             });
-        let big = btn("selBig", "⤢ 大きく見る")
+        // 狭いときは、従のボタンの字を短くして帯をはみ出させない（説明は指を乗せると出る）
+        let slim = self.width > 0.0 && self.width < 720.0;
+        let big = btn("selBig", if slim { "⤢ 拡大" } else { "⤢ 大きく見る" })
             .bg(rgb(pal::HEAD))
             .border_color(rgb(pal::HEAD_LINE))
             .text_color(rgb(pal::PANE))
             .tooltip(tip("選んでいる画像を拡大の窓で開く（ダブルクリック・Enter と同じ。窓の中で ← → で送る）"))
             .on_click(|_, _, cx| views(cx).viewer.update(cx, |v, cx| v.show(cx)));
-        let clear = btn("selClear", "✕ 選びを解く")
+        let dark = |b: gpui::Stateful<gpui::Div>| b.bg(rgb(pal::HEAD)).border_color(rgb(pal::HEAD_LINE)).text_color(rgb(pal::PANE));
+        let menu = [
+            ("画像と情報を 1 枚の絵で（Ctrl+C）", clip::Do::Copy),
+            ("いまの 1 枚だけ（検査の画像そのまま・原寸）", clip::Do::CopyPlain),
+            ("値の表（Excel に貼ると表になる）", clip::Do::CopyValues),
+        ];
+        let opts = menu.into_iter().enumerate().map(|(i, (t, what))| {
+            select_opt(("selCopyO", i), t, false).on_click(cx.listener(move |me, _, w, cx| {
+                me.copy_menu = false;
+                cx.notify();
+                clip::run(what, w, cx);
+            }))
+        });
+        let me2 = cx.entity();
+        let copy = div()
+            .flex()
+            .child(
+                dark(btn("selCopy", "⧉ コピー"))
+                    .rounded_r_none()
+                    .tooltip(tip(
+                        "選んだ画像を、ロット・欠陥の情報・所見と一緒の 1 枚の絵にしてコピー（Ctrl+C。メール・Excel に Ctrl+V で貼れます）",
+                    ))
+                    .on_click(|_, w, cx| clip::run(clip::Do::Copy, w, cx)),
+            )
+            .child(select_field(
+                window,
+                dark(btn("selCopyMenu", "▾")).px(u(6.)).rounded_l_none().border_l_0().tooltip(tip("コピーの種類を選ぶ")).on_click(
+                    cx.listener(|me, _, _, cx| {
+                        me.copy_menu = !me.copy_menu;
+                        cx.notify();
+                    }),
+                ),
+                self.copy_menu,
+                "selCopyList",
+                300.,
+                opts.collect(),
+                move |_, cx| {
+                    me2.update(cx, |me, cx| {
+                        me.copy_menu = false;
+                        cx.notify();
+                    })
+                },
+            ));
+        let save = dark(btn("selSave", "⤓ 保存"))
+            .tooltip(tip("選んだ画像を、情報と一緒の絵（PNG）で保存（2 枚以上は、選んだフォルダに 1 枚ずつ）"))
+            .on_click(|_, w, cx| clip::run(clip::Do::Save, w, cx));
+        let clear = btn("selClear", if slim { "✕ 解く" } else { "✕ 選びを解く" })
             .bg(rgb(pal::HEAD))
             .border_color(rgb(pal::HEAD_LINE))
             .text_color(rgb(pal::PANE))
@@ -752,6 +804,8 @@ impl GridView {
                                 .child("枚を選択中"),
                         )
                         .child(sep())
+                        .child(copy)
+                        .child(save)
                         .child(print)
                         .child(sep())
                         .child(big)
@@ -893,6 +947,7 @@ impl GridView {
             lines: self.lines,
             selected,
             tag,
+            note: crate::marks::note_tag(&it.g, &key, cx).map(|t| t.into_any_element()),
         };
         let el = card::card(data, SharedString::from(format!("card-{i}")), badge, cx)
             .id(("card", i))
@@ -1064,7 +1119,7 @@ impl Render for GridView {
         }
         self.drop_passed(cx);
         let narrowed_empty = self.rows.is_empty() && model(cx).read(cx).narrowed();
-        let bar = self.select_bar(cx);
+        let bar = self.select_bar(window, cx);
         let rows = self.rows.clone();
         div()
             .id("grid")

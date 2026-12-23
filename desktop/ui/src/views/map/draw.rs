@@ -164,7 +164,7 @@ pub struct Scene {
     pub hover: Option<usize>,
 }
 
-fn text(window: &mut Window, cx: &mut App, s: &str, at: Point<Pixels>, color: Hsla, bold: bool, align: TextAlign) {
+pub fn text(window: &mut Window, cx: &mut App, s: &str, at: Point<Pixels>, color: Hsla, bold: bool, align: TextAlign) {
     let mut f = font(ui_font());
     if bold {
         f.weight = FontWeight::BOLD;

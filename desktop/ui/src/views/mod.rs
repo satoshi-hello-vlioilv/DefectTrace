@@ -5,11 +5,13 @@
 
 pub mod calc;
 pub mod classify;
+pub mod compare;
 pub mod desktop;
 pub mod filters;
 pub mod grid;
 pub mod info;
 pub mod layout;
+pub mod lotnav;
 pub mod lottable;
 pub mod map;
 pub mod pairs;
@@ -39,6 +41,7 @@ pub struct Views {
     pub pairs: Entity<pairs::PairsView>,
     pub pair_viewer: Entity<pairs::PairViewer>,
     pub pitch: Entity<pitch::PitchView>,
+    pub compare: Entity<compare::CompareView>,
     pub summary: Entity<info::SummaryBar>,
     pub card_zone: Entity<info::CardZone>,
     pub image_info: Entity<info::ImageInfo>,
@@ -78,6 +81,7 @@ impl Views {
             pairs: cx.new(|cx| pairs::PairsView::new(window, cx)),
             pair_viewer: cx.new(|cx| pairs::PairViewer::new(window, cx)),
             pitch: cx.new(|cx| pitch::PitchView::new(window, cx)),
+            compare: cx.new(|cx| compare::CompareView::new(window, cx)),
             summary: cx.new(|cx| info::SummaryBar::new(window, cx)),
             card_zone: cx.new(|cx| info::CardZone::new(window, cx)),
             image_info: cx.new(|cx| info::ImageInfo::new(window, cx)),
@@ -117,6 +121,8 @@ pub fn all_scenes() -> Vec<Scene> {
         map::scenes(),
         pairs::scenes(),
         pitch::scenes(),
+        compare::scenes(),
+        lotnav::scenes(),
         info::scenes(),
         pins::scenes(),
         lottable::scenes(),
