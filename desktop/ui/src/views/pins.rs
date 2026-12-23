@@ -420,7 +420,7 @@ pub fn confirm_unpin(ids: Vec<String>, window: &mut Window, cx: &mut App, go: im
         title: "⚠ 初期の表示項目を外しますか".into(),
         chips: names,
         body: format!("は{whose}です。外すと、この PC の「{place}」から消えます。"),
-        sub: "戻すときは「表示設定を初期化」か、データ項目で置き直します。".into(),
+        sub: "戻すときは「⚙ 設定」の「表示設定を初期化」か、データ項目で置き直します。".into(),
         go_label: "外す".into(),
         danger: true,
         go: Some(Box::new(go)),
@@ -431,7 +431,7 @@ pub fn confirm_unpin(ids: Vec<String>, window: &mut Window, cx: &mut App, go: im
     });
 }
 
-/// 「表示設定を初期化」（見出し帯の右・設定の「この PC」の札）。表示項目を初期値に戻す（いまの初期値を読み、確かめてから）。
+/// 「表示設定を初期化」（設定の「この PC」の札）。表示項目を初期値に戻す（いまの初期値を読み、確かめてから）。
 pub fn reset_pins(_window: &mut Window, cx: &mut gpui::App) {
     let t = api(cx).get(cx, "/api/pins/default", String::new());
     let m = model(cx);
@@ -480,15 +480,13 @@ pub fn chip(pid: &str, label: &str, value: Option<String>, place: &'static str, 
     let id = pid.to_string();
     let mut c = div()
         .id(ElementId::Name(format!("chip-{place}-{pid}").into()))
-        .group(group.clone())
         .relative()
         .flex()
         .flex_none()
         .items_center()
         .gap(u(4.))
         .max_w_full()
-        .pl(u(if big { 9. } else { 8. }))
-        .pr(u(4.))
+        .px(u(if big { 6.5 } else { 6. }))
         .py(u(if big { 2. } else { 1. }))
         .text_size(u(if big { fs::MD } else { fs::SM }))
         .line_height(u(if big { 18. } else { 16. }))
@@ -505,7 +503,7 @@ pub fn chip(pid: &str, label: &str, value: Option<String>, place: &'static str, 
         None => {}
     }
     if !fmt.is_empty() && times.is_none() {
-        c = c.child(div().absolute().left(px(2.)).top(px(2.)).size(px(5.)).rounded(px(3.)).bg(rgb(ink::FDOT)));
+        c = c.pl(u(9.)).child(div().absolute().left(px(2.)).top(px(2.)).size(px(5.)).rounded(px(3.)).bg(rgb(ink::FDOT)));
     }
     if !label.is_empty() {
         c = c.child(
@@ -556,24 +554,7 @@ pub fn chip(pid: &str, label: &str, value: Option<String>, place: &'static str, 
             .child(shown);
         c = c.child(lot_no_value(full.as_ref(), place, v, text));
     }
-    let (p1, p2) = (id.clone(), id.clone());
-    c = c
-        .child(
-            div()
-                .id(ElementId::Name(format!("x-{place}-{pid}").into()))
-                .px(u(3.))
-                .text_color(rgb(pal::SUB))
-                .line_height(u(14.))
-                .cursor_pointer()
-                .hover(|s| s.text_color(rgb(pal::NG)))
-                .tooltip(tip("外す"))
-                .on_click(move |_, w, cx| {
-                    cx.stop_propagation();
-                    unpin(vec![p1.clone()], w, cx)
-                })
-                .child("×"),
-        )
-        .child(edit_btn(&id, place, group));
+    let p2 = id.clone();
     c = c.tooltip(tip("ドラッグで並べ替え・移動／ダブルクリックで名前と書式")).on_click(move |e, w, cx| {
         if e.click_count() >= 2 {
             open_edit(&p2, e.position(), place == "list", w, cx);
@@ -587,36 +568,58 @@ pub fn chip(pid: &str, label: &str, value: Option<String>, place: &'static str, 
         pin_id: Some(id.clone()),
         label: if label.is_empty() { id.clone() } else { label.to_string() },
     };
-    drop_hint(drag_source(c, d), place, id, false).into_any_element()
+    // 角の丸いボタンは札の兄弟に置く（札の子にすると、札の枠の線が丸の上に描かれる）
+    div()
+        .group(group.clone())
+        .relative()
+        .flex()
+        .flex_none()
+        .max_w_full()
+        .child(drop_hint(drag_source(c, d), place, id.clone(), false))
+        .child(edit_btn(&id, place, group.clone()).top(px(-8.)).left(px(-6.)))
+        .child(x_btn(pid, place, group).top(px(-8.)).right(px(-4.)))
+        .into_any_element()
 }
 
-/// ✎（名前と書式）。札・行に指を乗せたときだけ出す（group: 札・行の group）。
-fn edit_btn(pid: &str, place: &'static str, group: SharedString) -> gpui::Stateful<Div> {
-    let id = pid.to_string();
+/// 札・行に指を乗せたときだけ出る丸いボタン（group: 札・行の group）。置く所は呼ぶ側が決める。
+fn hover_btn(id: String, mark: &'static str, ink: u32, group: SharedString) -> gpui::Stateful<Div> {
     div()
-        .id(ElementId::Name(format!("pe-{place}-{pid}").into()))
+        .id(ElementId::Name(id.into()))
         .absolute()
-        .top(px(-7.))
-        .right(px(-5.))
         .size(px(15.))
         .flex()
         .items_center()
         .justify_center()
         .rounded(px(8.))
         .border_1()
-        .border_color(rgb(pal::ACC))
+        .border_color(rgb(ink))
         .bg(rgb(pal::PANE))
-        .text_color(rgb(pal::ACC))
+        .text_color(rgb(ink))
         .text_size(u(fs::XS))
         .cursor_pointer()
         .invisible()
         .group_hover(group, |s| s.visible())
-        .tooltip(tip("名前と書式（ダブルクリックでも）"))
-        .on_click(move |e, w, cx| {
+        .child(mark)
+}
+
+/// ×（表示から外す）。
+fn x_btn(pid: &str, place: &str, group: SharedString) -> gpui::Stateful<Div> {
+    let id = pid.to_string();
+    hover_btn(format!("x-{place}-{pid}"), "×", pal::NG, group).tooltip(tip("表示から外す")).on_click(move |_, w, cx| {
+        cx.stop_propagation();
+        unpin(vec![id.clone()], w, cx)
+    })
+}
+
+/// ✎（名前と書式）。
+fn edit_btn(pid: &str, place: &'static str, group: SharedString) -> gpui::Stateful<Div> {
+    let id = pid.to_string();
+    hover_btn(format!("pe-{place}-{pid}"), "✎", pal::ACC, group).tooltip(tip("名前と書式（ダブルクリックでも）")).on_click(
+        move |e, w, cx| {
             cx.stop_propagation();
             open_edit(&id, e.position(), place == "list", w, cx)
-        })
-        .child("✎")
+        },
+    )
 }
 
 /// 表の 1 行（画像情報・ロット情報）: 表示項目の行。place が None なら動かせない（拡大の窓の右の欄など）。num: 値を右寄せの等幅。
@@ -672,25 +675,17 @@ pub fn pin_row(pid: &str, label: &str, value: &str, num: Option<f64>, place: Opt
         Some(true) => row = row.border_b_2().border_color(rgb(pal::ACC)),
         None => {}
     }
-    let (p1, p2) = (pid.to_string(), pid.to_string());
+    let p2 = pid.to_string();
     row = row
         .child(
             div()
-                .id(ElementId::Name(format!("rx-{place}-{pid}").into()))
+                .relative()
                 .flex_none()
-                .w(u(18.))
-                .text_center()
-                .text_color(rgb(pal::SUB))
-                .cursor_pointer()
-                .hover(|s| s.text_color(rgb(pal::NG)))
-                .tooltip(tip("表示から外す"))
-                .on_click(move |_, w, cx| {
-                    cx.stop_propagation();
-                    unpin(vec![p1.clone()], w, cx)
-                })
-                .child("×"),
+                .w(px(36.))
+                .h(u(17.))
+                .child(edit_btn(pid, place, group.clone()).top(px(1.)).left(px(2.)))
+                .child(x_btn(pid, place, group).top(px(1.)).right(px(0.))),
         )
-        .child(edit_btn(pid, place, group).top(px(4.)).right(px(22.)))
         .cursor_grab()
         .tooltip(tip("ドラッグで並べ替え・移動／ダブルクリックで名前と書式"))
         .on_click(move |e, w, cx| {
@@ -843,6 +838,18 @@ impl Render for DataItems {
     }
 }
 
+/// 場面: 指を (x, y) に乗せる。
+fn hover_at(x: f32, y: f32, w: &mut Window, cx: &mut App) {
+    let e = gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
+        position: gpui::point(px(x), px(y)),
+        pressed_button: None,
+        modifiers: Default::default(),
+    });
+    w.defer(cx, move |w, cx| {
+        w.dispatch_event(e, cx);
+    });
+}
+
 /// 撮影の場面（examples/shoot.rs が撮る）。
 pub fn scenes() -> Vec<Scene> {
     vec![
@@ -877,6 +884,18 @@ pub fn scenes() -> Vec<Scene> {
                 }
             },
             settle_ms: 600,
+        },
+        // 札・行に指を乗せた（× と ✎ が出る）
+        Scene { name: "pins-hover", run: |w, cx| hover_at(632., 136., w, cx), settle_ms: 400 },
+        // 2 段目の札（1280 の幅でだけ 2 段になる）
+        Scene { name: "pins-hover-2nd", run: |w, cx| hover_at(632., 164., w, cx), settle_ms: 400 },
+        Scene {
+            name: "pins-hover-row",
+            run: |w, cx| {
+                let x = f32::from(w.viewport_size().width) - 150.;
+                hover_at(x, 206., w, cx)
+            },
+            settle_ms: 400,
         },
         Scene { name: "pin-reset", run: |w, cx| reset_pins(w, cx), settle_ms: 800 },
     ]

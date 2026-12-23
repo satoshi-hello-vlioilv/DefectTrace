@@ -170,6 +170,12 @@ pub fn empty(text: impl Into<SharedString>) -> Div {
     div().flex().flex_1().items_center().justify_center().p(u(30.)).text_color(rgb(pal::SUB)).child(text.into())
 }
 
+/// 置き場の枠の線。置き場の最初の子に置く（枠を置き場の border で描くと、中の札の角の ✎・× の上に線が重なる。
+/// 置き場の border は透明にし、ドラッグの目安の色だけに使う）。
+pub fn zone_frame(line: u32, dashed: bool) -> Div {
+    div().absolute().inset(px(-1.)).rounded(u(4.)).border_1().when(dashed, |d| d.border_dashed()).border_color(rgb(line))
+}
+
 /// ドロップ先の欄（点線の枠・左に小さな名前「一覧」「画像表示」など）。over: 持って来ている間（緑）。
 pub fn drop_zone(label: impl Into<SharedString>, over: bool) -> Div {
     let d = div()
@@ -180,10 +186,11 @@ pub fn drop_zone(label: impl Into<SharedString>, over: bool) -> Div {
         .min_h(u(24.))
         .px(u(4.))
         .py(u(2.))
+        .relative()
         .border_1()
-        .border_dashed()
-        .border_color(rgb(pal::LINE))
+        .border_color(gpui::transparent_black())
         .rounded(u(4.))
+        .child(zone_frame(pal::LINE, true))
         .child(div().text_size(u(fs::XS)).text_color(rgb(pal::SUB)).font_weight(FontWeight::BOLD).mr(u(2.)).child(label.into()));
     if over {
         d.bg(rgb(pal::DROP)).border_color(rgb(pal::OK))

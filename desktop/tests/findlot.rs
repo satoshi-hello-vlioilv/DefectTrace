@@ -22,7 +22,7 @@ fn setup(tag: &str) -> (Arc<App>, Vec<(String, PathBuf)>, PathBuf) {
 
 fn ask(lot_no: &str, from: Option<(i32, u32, u32)>, to: Option<(i32, u32, u32)>, max_lots: usize) -> Ask {
     let d = |x: (i32, u32, u32)| NaiveDate::from_ymd_opt(x.0, x.1, x.2).unwrap();
-    Ask { lot_no: lot_no.into(), from: from.map(d), to: to.map(d), max_lots, today: d((2026, 12, 16)) }
+    Ask { lot_no: lot_no.into(), from: from.map(d), to: to.map(d), max_lots, part: false, all: false, today: d((2026, 12, 16)) }
 }
 
 fn names(v: &Value) -> Vec<String> {
@@ -44,6 +44,20 @@ fn finds_the_same_lot_number_newest_first() {
     assert_eq!(v["lots"][0]["time"], "22:03:53");
     // 見つかったら SAME_LOT_DAYS（3 日）前までで止める: 2026/10/23 の DL2 のロットは読む（3 日以内）
     assert_eq!(v["scanned"], 3, "{v}");
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// 番号の一部でも見つかる（どのロットかを答えに付ける）。全部の回を探すときは、近い日で止めない
+#[test]
+fn a_part_of_the_number_finds_lots_when_asked() {
+    let (app, roots, root) = setup("part");
+    let part = |no: &str, part: bool, all: bool| find(&app, &roots, &re(), &Ask { part, all, ..ask(no, None, None, 3000) });
+    assert!(names(&part("0042", false, false)).is_empty(), "いつもは全部の字が合う物だけ（計算の結び付け）");
+    let v = part("0042", true, false);
+    assert_eq!(names(&v).len(), 2, "{v}");
+    assert_eq!(v["lots"][0]["lot_no"], "L2610-0042");
+    let v = part("L2610-0042", true, true);
+    assert_eq!((names(&v).len(), v["complete"].as_bool()), (2, Some(true)), "{v}");
     let _ = std::fs::remove_dir_all(root);
 }
 

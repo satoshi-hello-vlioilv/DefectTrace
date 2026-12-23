@@ -891,6 +891,25 @@ pub fn scenes() -> Vec<Scene> {
         Scene { name: "release", run: |_, cx| open_at(Page::Release, cx), settle_ms: 1200 },
         Scene { name: "settings-history", run: |_, cx| open_at(Page::History, cx), settle_ms: 900 },
         Scene { name: "settings-roles", run: |_, cx| open_at(Page::Roles, cx), settle_ms: 1200 },
+        // 共有の名簿が消え、この PC の写しで決めている
+        Scene {
+            name: "settings-roles-lost",
+            run: |_, cx| {
+                open_at(Page::Roles, cx);
+                views(cx).settings.update(cx, |_, cx| {
+                    cx.spawn(async move |this, cx| {
+                        cx.background_executor().timer(std::time::Duration::from_millis(600)).await;
+                        let _ = this.update(cx, |me: &mut SettingsWindow, cx| {
+                            me.roles = Some(Ok(serde_json::json!({"developers": ["yamada", "suzuki"], "shared": true, "copy": true, "lost": true,
+                                "users": [], "me": {"login": "yamada", "developer": true}, "setBy": "yamada", "setAt": "2026-12-01T09:00:00"})));
+                            cx.notify();
+                        });
+                    })
+                    .detach()
+                });
+            },
+            settle_ms: 1200,
+        },
     ]
 }
 

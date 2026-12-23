@@ -246,6 +246,9 @@ pub struct DesktopBars {
     sc_busy: bool,
     /// 作った結果（作れたか・言葉）
     sc_result: Option<(bool, String)>,
+    /// 読めなかった設定などの知らせ（dt_core::keep::problems）と、閉じた物（直す所のファイル）
+    problems: Vec<Value>,
+    hidden: Vec<String>,
     _beat: Task<()>,
 }
 
@@ -263,6 +266,10 @@ impl DesktopBars {
         .detach();
         // 心拍（20 秒ごと）。閉じるときは left（心拍が途切れても、使っていない扱いになる）
         let beat = cx.spawn(async move |this, cx| loop {
+            let t = cx.update(|cx| api(cx).get(cx, "/api/problems", String::new()));
+            if let Ok(r) = t.await {
+                let _ = this.update(cx, |me, cx| me.set_problems(r["problems"].as_array().cloned().unwrap_or_default(), cx));
+            }
             let t = cx.update(|cx| api(cx).send(cx, "POST", "/api/heartbeat", json!({})));
             if let Ok(r) = t.await {
                 if this.update(cx, |me, cx| me.on_beat(r, cx)).is_err() {
@@ -277,7 +284,17 @@ impl DesktopBars {
             async {}
         })
         .detach();
-        DesktopBars { me: Value::Null, nudge: None, nudge_busy: false, sc_ask: false, sc_busy: false, sc_result: None, _beat: beat }
+        DesktopBars {
+            me: Value::Null,
+            nudge: None,
+            nudge_busy: false,
+            sc_ask: false,
+            sc_busy: false,
+            sc_result: None,
+            problems: vec![],
+            hidden: vec![],
+            _beat: beat,
+        }
     }
 
     fn on_beat(&mut self, r: Value, cx: &mut Context<Self>) {
@@ -288,9 +305,35 @@ impl DesktopBars {
         cx.notify();
     }
 
+    fn set_problems(&mut self, p: Vec<Value>, cx: &mut Context<Self>) {
+        if self.problems != p {
+            // 閉じた知らせは、直ってからまた起きたら出し直す
+            self.hidden.retain(|h| p.iter().any(|x| x["look"] == json!(h)));
+            self.problems = p;
+            cx.notify();
+        }
+    }
+
+    /// いま見せる知らせ（閉じていない最初の 1 つ）と、残りの数。
+    fn problem(&self) -> Option<(&Value, usize)> {
+        let mut open = self.problems.iter().filter(|p| !self.hidden.iter().any(|h| p["look"] == json!(h)));
+        open.next().map(|p| (p, open.count()))
+    }
+
+    /// 直すファイル・残した壊れた物を開く（窓の答え）。
+    fn look(look: String, cx: &mut App) {
+        let t = api(cx).send(cx, "POST", "/__desktop/look", json!({"look": look}));
+        cx.spawn(async move |cx| {
+            if let Err(e) = t.await {
+                cx.update(|cx| model(cx).update(cx, |m, cx| m.set_status(e, true, cx)));
+            }
+        })
+        .detach();
+    }
+
     /// 出している帯の高さ（px。画面の配置のメニューの位置）。
     pub fn height(&self) -> f32 {
-        BAR_H * (self.nudge.is_some() as u8 + self.sc_ask as u8) as f32
+        BAR_H * (self.nudge.is_some() as u8 + self.sc_ask as u8 + self.problem().is_some() as u8) as f32
     }
 
     /// ショートカットを作れた（設定の窓で作ったときも帯を畳む）。
@@ -386,6 +429,48 @@ fn bar(id: &'static str, warn: bool) -> gpui::Stateful<gpui::Div> {
 impl Render for DesktopBars {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mut col = div().flex().flex_col().flex_none();
+        if let Some((p, more)) = self.problem() {
+            let s = |k: &str| p[k].as_str().unwrap_or("").to_string();
+            let (look, look2, page) = (s("look"), s("look"), p["page"].is_string());
+            let text = format!("{}（{}）{}。{}", s("what"), s("file"), s("why"), s("now"));
+            col = col.child(
+                bar("probBar", true)
+                    .child(div().font_weight(FontWeight::BOLD).child("⚠"))
+                    .child(
+                        div()
+                            .id("probWhy")
+                            .min_w_0()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .tooltip(tip(if page { text.clone() } else { format!("{text}\n{look}") }))
+                            .child(text),
+                    )
+                    .children((p["shared"] != true).then(|| {
+                        btn(
+                            "probLook",
+                            match (p["byHand"] == true, page) {
+                                (true, _) => "メモ帳で直す",
+                                (_, true) => "名簿を置き直す…",
+                                _ => "フォルダを開く",
+                            },
+                        )
+                        .py(u(1.))
+                        .on_click(move |_, _, cx| {
+                            if page {
+                                views(cx).settings.update(cx, |s, cx| s.open_roles(cx))
+                            } else {
+                                Self::look(look.clone(), cx)
+                            }
+                        })
+                    }))
+                    .child(btn_link("probHide", if more > 0 { format!("次へ（あと {more} 件）") } else { "閉じる".into() }).on_click(
+                        cx.listener(move |me, _, _, cx| {
+                            me.hidden.push(look2.clone());
+                            cx.notify();
+                        }),
+                    )),
+            );
+        }
         if let Some(n) = &self.nudge {
             let by = n["by"].as_str().filter(|s| !s.is_empty()).map(|b| format!("（{b}）")).unwrap_or_default();
             let at = n["at"].as_str().unwrap_or("").to_string();
@@ -461,6 +546,66 @@ pub fn scenes() -> Vec<Scene> {
     vec![
         // 更新ありの札（見出しの右）とショートカットの帯。作り物の答え（fake.json）は 4.0.0 → 4.0.1 を取り込み済み
         Scene { name: "update-badge", run: |_, _| {}, settle_ms: 600 },
+        // 設定の書き間違いで読めなかった知らせの帯
+        Scene {
+            name: "problem-bar",
+            run: |_, cx| {
+                views(cx).desktop_bars.update(cx, |b, cx| {
+                    b.problems = vec![json!({"what": "この PC の設定", "file": "config.json", "why": "を読めません: 12 行目の 3 文字目あたりに書き間違いがあります",
+                        "now": "前に読めた物で動いています（直して開き直すと反映されます）", "look": "C:\\Users\\sato\\AppData\\Local\\DefectTrace\\config.json", "byHand": true})];
+                    cx.notify();
+                });
+            },
+            settle_ms: 300,
+        },
+        // 項目の名前の書き間違い（長い知らせ）
+        Scene {
+            name: "problem-name",
+            run: |_, cx| {
+                views(cx).desktop_bars.update(cx, |b, cx| {
+                    b.problems = vec![json!({"what": "この PC の設定", "file": "config.json",
+                        "why": "を読めません: release_user という項目はありません（release_users の書き間違いではありませんか）",
+                        "now": "前に読めた物で動いています（直して開き直すと反映されます）", "look": "C:\\Users\\sato\\AppData\\Local\\DefectTrace\\config.json", "byHand": true})];
+                    cx.notify();
+                });
+            },
+            settle_ms: 300,
+        },
+        // 共有のフィルタが無くなった
+        Scene {
+            name: "problem-shared",
+            run: |_, cx| {
+                views(cx).desktop_bars.update(cx, |b, cx| {
+                    b.problems = vec![json!({"what": "共有のフィルタ", "file": "filters-shared.json", "why": "が共有の置き場から無くなっています",
+                        "shared": true, "now": "この PC の写しで続けています（だれかが共有のフィルタを保存すると、共有へ戻ります）", "look": "C:\\Users\\sato\\AppData\\Local\\DefectTrace\\backup\\shared-filters.json"})];
+                    cx.notify();
+                });
+            },
+            settle_ms: 300,
+        },
+        // 開発者の名簿が共有から無くなった知らせ・決めたことを残せなかった知らせ
+        Scene {
+            name: "problem-roles",
+            run: |_, cx| {
+                views(cx).desktop_bars.update(cx, |b, cx| {
+                    b.problems = vec![json!({"what": "開発者の名簿", "file": "roles.json", "why": "が共有から無くなったか、壊れています", "page": "roles",
+                        "now": "この PC の写しで決めています（写しの無い PC では、だれでも開発者になることがあります）", "look": "page:roles"})];
+                    cx.notify();
+                });
+            },
+            settle_ms: 400,
+        },
+        Scene {
+            name: "problem-save",
+            run: |_, cx| {
+                views(cx).desktop_bars.update(cx, |b, cx| {
+                    b.problems = vec![json!({"what": "いま決めたこと", "file": "pins.json", "why": "を残せません",
+                        "now": "閉じると元に戻ります（空き容量と、書けるかを確かめてください）", "look": "C:\\Users\\sato\\AppData\\Local\\DefectTrace\\pins.json"})];
+                    cx.notify();
+                });
+            },
+            settle_ms: 400,
+        },
         // 管理者からの更新のお願いの帯（心拍の答えに nudge がある形）
         Scene {
             name: "update-nudge",

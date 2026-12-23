@@ -504,6 +504,7 @@ const SWEEP_FIRST: Duration = Duration::from_secs(60);
 const SWEEP_EVERY: Duration = Duration::from_secs(3600);
 /// 利用者が設定の画面で選んだ片付けの決まり（作業場所の housekeep.json。設定 config.json より先に効く）
 pub const HOUSEKEEP_FILE: &str = "housekeep.json";
+pub const HOUSEKEEP_WHAT: &str = "片付けの決まり";
 
 impl Images {
     pub fn new(cfg: Arc<Config>) -> Arc<Images> {
@@ -538,7 +539,8 @@ impl Images {
     /// 片付けの決まり（設定 config.json に、利用者が選んだ housekeep.json を重ねる）
     pub fn policy(&self) -> housekeep::Policy {
         let mut v = self.cfg.v.clone();
-        if let Some(Value::Object(m)) = crate::update::read_json(&self.cfg.home.join(HOUSEKEEP_FILE)) {
+        let mine = crate::keep::load(&self.cfg.home.join(HOUSEKEEP_FILE), HOUSEKEEP_WHAT, crate::keep::By::App, crate::keep::object);
+        if let Some(Value::Object(m)) = mine.value {
             for (k, x) in m {
                 v[k] = x;
             }

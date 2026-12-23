@@ -27,16 +27,18 @@ pub struct InspLot {
     pub date: String,
     /// 22:03:53
     pub time: String,
+    /// 条件の XML のロット番号（逆引きで見つけた物だけ）
+    pub lot_no: String,
 }
 
 impl InspLot {
-    fn parse(v: &Value) -> InspLot {
+    pub fn parse(v: &Value) -> InspLot {
         let s = |k: &str| v[k].as_str().unwrap_or("").to_string();
-        InspLot { path: s("path"), eq: s("eq"), name: s("name"), date: s("date"), time: s("time") }
+        InspLot { path: s("path"), eq: s("eq"), name: s("name"), date: s("date"), time: s("time"), lot_no: s("lot_no") }
     }
 
     fn of_open(l: &crate::model::Lot) -> InspLot {
-        InspLot { path: l.path.clone(), eq: l.eq.clone(), name: l.name.clone(), date: l.date(), time: l.time() }
+        InspLot { path: l.path.clone(), eq: l.eq.clone(), name: l.name.clone(), date: l.date(), time: l.time(), lot_no: String::new() }
     }
 
     /// 短い名前（「LS3 2026/10/25 22:03」）。

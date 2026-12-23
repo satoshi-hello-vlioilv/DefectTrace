@@ -185,11 +185,6 @@ impl MainView {
                         })
                     }),
             )
-            .child(
-                btn_ghost("btnReset", "表示設定を初期化")
-                    .tooltip(tip("表示項目を初期値に戻す"))
-                    .on_click(|_, w, cx| crate::views::pins::reset_pins(w, cx)),
-            )
     }
 
     /// 「転写・ピッチ計算」のタブに添える、開いているロットの工程の先取りの様子（取得中・✓ 取得済み・未取得）。読めなくても騒がず、

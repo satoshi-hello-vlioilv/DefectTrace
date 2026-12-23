@@ -15,7 +15,7 @@
 //! ページの中で動かす手順（PAGE_SCRIPT）は LotScope の lotdsp_direct.js と同じ物を、Rust の字として持つ（リポジトリは Rust だけ）。
 
 use super::http;
-use crate::guard::{rest, Hold};
+use crate::guard::Hold;
 use serde_json::{json, Value};
 use std::io::{Read, Write};
 use std::net::TcpStream;
@@ -1463,7 +1463,7 @@ mod tests {
         fn sleep(&self, s: f64) {
             let g = self.now.hold();
             let target = *g + s;
-            let _ = rest(self.cv.wait_timeout_while(g, Duration::from_millis(200), |n| *n < target));
+            let _ = crate::guard::rest(self.cv.wait_timeout_while(g, Duration::from_millis(200), |n| *n < target));
         }
 
         /// 時計を進め、見張りが進んだ時刻で測り直すのを待つ

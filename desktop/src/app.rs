@@ -184,9 +184,18 @@ fn pyfloat(s: &str) -> Option<f64> {
     }
 }
 
+/// この PC に置く、利用者の決めた物の呼び名（知らせの帯にも出す）。
+const CLASSES: &str = "仕分けのグループ";
+const SCALES: &str = "物差し";
+
 /// この PC の、利用者の決めた物（仕分けのグループ・物差し など）を読む。壊れていれば控えで続ける（keep.rs）。
 fn my_file(p: &Path, what: &'static str) -> crate::keep::Loaded {
-    crate::keep::load(p, what, crate::keep::By::App, Value::is_object)
+    let shape: crate::keep::Shape = match what {
+        CLASSES => |v| crate::keep::objects(&v["groups"]),
+        SCALES => |v| crate::keep::object(v).and_then(|()| crate::keep::objects(&v.as_object().unwrap().values().cloned().collect())),
+        _ => crate::keep::object,
+    };
+    crate::keep::load(p, what, crate::keep::By::App, shape)
 }
 
 /// 書く前に読む（中身が無ければ None）。よけられない物は上書きせず断る。
@@ -264,7 +273,7 @@ impl App {
         let who = self.who();
         v["me"] = json!({"login": who.login, "developer": who.developer});
         v["configUsers"] = json!(self.cfg.strs("release_users"));
-        v["everyone"] = json!(who.users.is_empty());
+        v["everyone"] = json!(who.users.is_empty() && who.developer);
         Ok(Reply::json(&v))
     }
 
@@ -425,13 +434,13 @@ impl App {
         let home = &self.cfg.home;
         match (method, path) {
             ("GET", "/api/classes") => {
-                Ok(Reply::json(&my_file(&home.join("classes.json"), "仕分けのグループ").value.unwrap_or_else(|| json!({"groups": []}))))
+                Ok(Reply::json(&my_file(&home.join("classes.json"), CLASSES).value.unwrap_or_else(|| json!({"groups": []}))))
             }
             ("POST", "/api/classes") => {
                 let groups = b["groups"].as_array().cloned().ok_or_else(|| Reply::error(400, "groups がありません"))?;
                 let p = home.join("classes.json");
-                writable(&p, "仕分けのグループ")?;
-                crate::update::write_json(&p, &json!({"groups": groups})).map_err(|e| Reply::error(500, &e))?;
+                writable(&p, CLASSES)?;
+                crate::keep::save(&p, &json!({"groups": groups})).map_err(|e| Reply::error(500, &e))?;
                 Ok(Reply::json(&json!({"ok": true})))
             }
             ("GET", "/api/classify/feat") => {
@@ -497,7 +506,7 @@ impl App {
             }
             ("GET", "/api/scale") => {
                 let calib =
-                    my_file(&home.join("scales.json"), "物差し").value.and_then(|v| v[a.get("eq").unwrap_or("")].as_object().cloned());
+                    my_file(&home.join("scales.json"), SCALES).value.and_then(|v| v[a.get("eq").unwrap_or("")].as_object().cloned());
                 if let Some(c) = calib {
                     return Ok(Reply::json(&json!({"x": c["x"], "y": c["y"], "from": "calib", "at": c["at"]})));
                 }
@@ -507,7 +516,7 @@ impl App {
             ("POST", "/api/scale") => {
                 let eq = b["eq"].as_str().filter(|e| !e.is_empty()).ok_or_else(|| Reply::error(400, "設備がありません"))?;
                 let p = home.join("scales.json");
-                let mut all = writable(&p, "物差し")?.unwrap_or_else(|| json!({}));
+                let mut all = writable(&p, SCALES)?.unwrap_or_else(|| json!({}));
                 match (b["x"].as_f64(), b["y"].as_f64()) {
                     (Some(x), Some(y)) if x > 0.0 && y > 0.0 => {
                         all[eq] = json!({"x": x, "y": y, "at": chrono::Local::now().format("%Y-%m-%d %H:%M").to_string()});
@@ -516,7 +525,7 @@ impl App {
                         all.as_object_mut().unwrap().remove(eq);
                     }
                 }
-                crate::update::write_json(&p, &all).map_err(|e| Reply::error(500, &e))?;
+                crate::keep::save(&p, &all).map_err(|e| Reply::error(500, &e))?;
                 Ok(Reply::json(&json!({"ok": true})))
             }
             _ => Err(Reply::error(404, "知らない問い合わせです")),
@@ -621,7 +630,11 @@ impl App {
             ("GET", "/img") => self.image(&a, false),
             ("GET", "/thumb") => self.image(&a, true),
             // 読めなかった設定などの知らせ（見出しの下の帯）
-            ("GET", "/api/problems") => Ok(Reply::json(&json!({"problems": crate::keep::problems()}))),
+            ("GET", "/api/problems") => {
+                let mut all = crate::keep::problems().as_array().cloned().unwrap_or_default();
+                all.extend(crate::roles::trouble(&self.cfg));
+                Ok(Reply::json(&json!({"problems": all})))
+            }
             ("GET", "/api/pins") => Ok(Reply::json(&json!(self.pins.snapshot()))),
             (m, p) if p == "/api/housekeep" || p.starts_with("/api/housekeep/") => self.housekeep_api(m, &b, p),
             ("POST", "/api/pins") => {
@@ -1242,14 +1255,14 @@ impl App {
             }
             ("POST", "/api/housekeep/limit") => {
                 let p = self.cfg.home.join(images::HOUSEKEEP_FILE);
-                let mut v = writable(&p, "片付けの決まり")?.unwrap_or_else(|| json!({}));
+                let mut v = writable(&p, images::HOUSEKEEP_WHAT)?.unwrap_or_else(|| json!({}));
                 if let Some(mb) = b["maxMb"].as_u64() {
                     v["cache_max_mb"] = json!(mb.clamp(256, 1 << 20));
                 }
                 if let Some(d) = b["maxDays"].as_u64() {
                     v["cache_max_days"] = json!(d.min(3650));
                 }
-                crate::update::write_json(&p, &v).map_err(|e| Reply::error(500, &e))?;
+                crate::keep::save(&p, &v).map_err(|e| Reply::error(500, &e))?;
                 let r = self.images.housekeep(true).map(|r| r.json()).unwrap_or(Value::Null);
                 Ok(Reply::json(&json!({"report": r, "status": self.images.housekeep_status()})))
             }

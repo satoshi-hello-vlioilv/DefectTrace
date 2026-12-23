@@ -20,7 +20,7 @@ impl Prefs {
     /// 作業場所の ui-prefs.json を読む（path が None なら覚えない〈撮影・試験〉）。
     pub fn load(path: Option<PathBuf>) -> Prefs {
         let Some(p) = path else { return Prefs { path: None, map: Map::new() } };
-        let got = keep::load(&p, "画面の覚え", By::App, Value::is_object);
+        let got = keep::load(&p, "画面の覚え", By::App, keep::object);
         let map = got.value.and_then(|v| v.as_object().cloned()).unwrap_or_default();
         Prefs { path: got.writable.then_some(p), map }
     }
@@ -50,8 +50,8 @@ impl Prefs {
 
     /// 覚えがまだ無い（初めての起動）ときだけ、版 4.x の画面の localStorage（名前 → 字）を引き継いで書く。引き継いだ数を返す。
     pub fn adopt_legacy(path: &std::path::Path, ls: impl IntoIterator<Item = (String, String)>) -> usize {
-        if path.exists() {
-            return 0;
+        if keep::known(path) {
+            return 0; // 本体だけが消えたときは、控えから戻す（古い版の覚えで上書きしない）
         }
         let map = legacy_map(ls);
         let n = map.len();
@@ -63,7 +63,7 @@ impl Prefs {
 
     fn save(&self) {
         let Some(p) = &self.path else { return };
-        let _ = keep::write_json_quick(p, &Value::Object(self.map.clone()));
+        let _ = keep::save_quick(p, &Value::Object(self.map.clone()));
     }
 }
 

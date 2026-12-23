@@ -8,6 +8,9 @@
 //! ロット表の窓では、押した節を開いて表の範囲にする（今の範囲の節を押したときだけ畳む）。画像の窓では開く・畳むだけ。
 //! 数万のロットでも止まらないよう、見えている行だけを描く（uniform_list）。
 
+mod find;
+
+use self::find::Find;
 use crate::api::{api, q};
 use crate::model::{last_lot, model, Lot, Mode, ModelEvent};
 use crate::prefs::{pref, set_pref};
@@ -15,7 +18,8 @@ use crate::theme::{fs, mono_font, pal, u};
 use crate::views::layout::block;
 use crate::views::pins::{self, dragging, pin_text};
 use crate::views::{views, Scene};
-use crate::widgets::{btn_mini, flag, hint, measure, tip, Tone};
+use crate::widgets::{btn_link, btn_mini, flag, hint, measure, tip, Tone};
+use dt_core::findlot::RECENT_DAYS;
 use gpui::prelude::*;
 use gpui::{
     div, px, rgb, uniform_list, AnyElement, App, AppContext, Context, ElementId, Entity, FontWeight, ScrollStrategy, Task,
@@ -187,6 +191,9 @@ pub struct TreeView {
     /// 最後に押したフォルダ（ロット表の範囲）
     folder: Option<usize>,
     filter: Entity<InputState>,
+    /// ロットNo で探す様子（find.rs）
+    find: Find,
+    find_task: Option<Task<()>>,
     /// 一覧の表示項目の置き場を出す（項目▾）
     list_cfg: bool,
     scroll: UniformListScrollHandle,
@@ -210,11 +217,11 @@ const ROW_H: f32 = 20.0;
 
 impl TreeView {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let filter = cx.new(|cx| InputState::new(window, cx).placeholder("絞込（ロットNo・時刻など）"));
-        cx.subscribe(&filter, |_, _, e: &InputEvent, cx| {
-            if matches!(e, InputEvent::Change) {
-                cx.notify();
-            }
+        let filter = cx.new(|cx| InputState::new(window, cx).placeholder("ロットNo・時刻・材質で探す"));
+        cx.subscribe_in(&filter, window, |me, _, e: &InputEvent, w, cx| match e {
+            InputEvent::Change => me.find_clear(cx),
+            InputEvent::PressEnter { .. } => me.enter(w, cx),
+            _ => {}
         })
         .detach();
         let m = model(cx);
@@ -239,6 +246,8 @@ impl TreeView {
             roots: vec![],
             folder: None,
             filter,
+            find: Find::None,
+            find_task: None,
             list_cfg: pref::<String>(cx, "listCfg").as_deref() == Some("1"),
             scroll: UniformListScrollHandle::new(),
             restoring: None,
@@ -295,6 +304,41 @@ impl TreeView {
             });
         })
         .detach();
+    }
+
+    /// 絞り込みに残っている、読み込んだロット。
+    fn hits(&self, f: &str) -> Vec<usize> {
+        let lots = |r: &Row| match r {
+            Row::Node(i) if self.nodes[*i].kind == Kind::Lot => Some(*i),
+            _ => None,
+        };
+        self.visible_rows_for(Some(f)).iter().filter_map(lots).collect()
+    }
+
+    /// ロットの行に出ているロットNo（一覧の表示項目に無ければ None）。
+    fn lot_no(&self, i: usize, cx: &App) -> Option<String> {
+        let items = &self.nodes[i].sum.as_ref()?.items;
+        let no = items.iter().find(|x| pins::pin_of(&x.0, cx).is_some_and(|p| pins::is_lot_no_pin(&p)))?.2.trim().to_string();
+        (!no.is_empty()).then_some(no)
+    }
+
+    fn open_node(&self, i: usize, cx: &mut Context<Self>) {
+        let lot = Lot::from_path(&self.nodes[i].path, &self.nodes[i].eq);
+        model(cx).update(cx, |m, cx| m.open_lot(lot, cx));
+    }
+
+    /// 絞込の欄の Enter: 木に 1 つだけ残っていればそれを開き、ほかは全部のロットから探す。
+    fn enter(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let f = self.filter.read(cx).value().trim().to_lowercase();
+        match self.hits(&f)[..] {
+            _ if f.is_empty() => {}
+            [i] => self.open_node(i, cx),
+            _ if f.contains(':') => {} // 時刻で絞った（ロットNo ではない）
+            ref h => {
+                let all = !h.is_empty();
+                self.find(f.to_uppercase(), RECENT_DAYS, all, w, cx)
+            }
+        }
     }
 
     fn push(&mut self, n: Node) -> usize {
@@ -565,10 +609,13 @@ impl TreeView {
                     "▶"
                 };
                 // 日などの行: ロットの数と、多量・画像なしのロットの数
-                let lots: Vec<&Node> = n.kids.iter().flatten().map(|&k| &self.nodes[k]).filter(|k| k.kind == Kind::Lot).collect();
+                let all: Vec<usize> = n.kids.iter().flatten().copied().filter(|&k| self.nodes[k].kind == Kind::Lot).collect();
+                // 絞っている間は、残ったロットだけを数える（「開いている日には無し」と数が食い違わない）
+                let f = self.filter.read(cx).value().trim().to_lowercase();
+                let lots: Vec<&Node> = all.iter().map(|&k| &self.nodes[k]).filter(|k| self.lot_hit(k, &f)).collect();
                 let ovl = lots.iter().filter(|l| l.sum.as_ref().is_some_and(|s| overload(&s.flags))).count();
                 let nimg = lots.iter().filter(|l| l.sum.as_ref().is_some_and(|s| no_image(&s.flags))).count();
-                let cnt = (!lots.is_empty()).then(|| {
+                let cnt = (!all.is_empty()).then(|| {
                     div()
                         .flex()
                         .flex_none()
@@ -746,6 +793,53 @@ fn lot_flags(f: &Value, i: usize) -> Vec<AnyElement> {
     out
 }
 
+impl TreeView {
+    /// 欄の下の、Enter で起きること（木に 1 件だけならそのロットを開く。ほかは、まだ開いていない日・ほかの設備も含めて探す）。
+    fn enter_row(&self, f: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let hits = self.hits(f);
+        let one = match hits[..] {
+            [i] => Some(i),
+            _ => None,
+        };
+        let text = match one {
+            Some(i) => {
+                let l = Lot::from_path(&self.nodes[i].path, &self.nodes[i].eq);
+                format!("▸ この 1 件（{} {}）を開く", l.date(), l.time().get(..5).unwrap_or(""))
+            }
+            None if f.contains(':') => return None, // 時刻で絞った（ロットNo ではないので、ほかの日は探せない）
+            None if hits.is_empty() => format!("⌕ 開いている日には無し。直近 {RECENT_DAYS} 日から探す"),
+            None => format!("⌕ 下に {} 件。ほかの日からも探す", hits.len()),
+        };
+        let go = div()
+            .id("findAll")
+            .flex()
+            .items_center()
+            .gap(u(6.))
+            .px(u(8.))
+            .h(u(26.))
+            .rounded(u(4.))
+            .border_1()
+            .border_color(rgb(pal::ACC))
+            .bg(rgb(pal::ACCBG))
+            .text_color(rgb(pal::ACC))
+            .text_size(u(fs::SM))
+            .whitespace_nowrap()
+            .cursor_pointer()
+            .tooltip(tip("全部の設備を、新しい順に探します（ロットNo の一部でも探せます）"))
+            .on_click(cx.listener(move |me, _, w, cx| me.enter(w, cx)))
+            .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().child(text))
+            .child(div().flex_none().text_size(u(fs::XS)).child("Enter"));
+        // 1 件だけのときも、同じロットのほかの日・ほかの設備の検査を探す道を残す
+        let more = one.and_then(|i| self.lot_no(i, cx)).map(|no| {
+            let t = format!("⌕ {no} をほかの日からも探す");
+            div()
+                .flex()
+                .child(btn_link("findMore", t).on_click(cx.listener(move |me, _, w, cx| me.find(no.clone(), RECENT_DAYS, true, w, cx))))
+        });
+        div().flex().flex_col().gap(u(4.)).child(go).children(more).into_any_element().into()
+    }
+}
+
 impl Render for TreeView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let f = self.filter.read(cx).value().trim().to_lowercase();
@@ -764,6 +858,16 @@ impl Render for TreeView {
         let drag_list = dragging(cx).is_some_and(|d| pins::ok(&d.scope, "list"));
         let show_zone = self.list_cfg || drag_list;
         let open = self.list_cfg;
+        let list_btn = btn_mini("listCfg", if open { "項目▴" } else { "項目▾" })
+            .text_size(u(fs::XS))
+            .when(open, |b| b.bg(rgb(pal::ACCBG)).text_color(rgb(pal::ACC)).border_color(rgb(pal::ACC)))
+            .tooltip(tip("ロット一覧の表示項目（ドラッグ中は自動で開きます）"))
+            .on_click(cx.listener(|me, _, _, cx| {
+                me.list_cfg = !me.list_cfg;
+                set_pref(cx, "listCfg", if me.list_cfg { "1" } else { "0" });
+                me.reveal_open();
+                cx.notify();
+            }));
         let head = div()
             .flex()
             .flex_col()
@@ -779,19 +883,10 @@ impl Render for TreeView {
                     .items_center()
                     .gap(u(4.))
                     .child(div().flex_1().min_w_0().child(Input::new(&self.filter).cleanable(true)))
-                    .child(
-                        btn_mini("listCfg", if open { "項目▴" } else { "項目▾" })
-                            .text_size(u(fs::XS))
-                            .when(open, |b| b.bg(rgb(pal::ACCBG)).text_color(rgb(pal::ACC)).border_color(rgb(pal::ACC)))
-                            .tooltip(tip("ロット一覧の表示項目（ドラッグ中は自動で開きます）"))
-                            .on_click(cx.listener(|me, _, _, cx| {
-                                me.list_cfg = !me.list_cfg;
-                                set_pref(cx, "listCfg", if me.list_cfg { "1" } else { "0" });
-                                me.reveal_open();
-                                cx.notify();
-                            })),
-                    ),
+                    .child(list_btn),
             )
+            .children((!f.is_empty() && self.find == Find::None).then(|| self.enter_row(&f, cx)).flatten())
+            .children(self.find_result(cx))
             .when(show_zone, |d| {
                 d.child(
                     div()
@@ -858,6 +953,26 @@ impl Render for TreeView {
     }
 }
 
+/// 場面: ロットNo を打つ。
+fn scene_type(no: &'static str, w: &mut Window, cx: &mut App) {
+    let i = views(cx).tree.read(cx).filter.clone();
+    i.update(cx, |s, cx| s.set_value(no, w, cx));
+}
+
+/// 場面: 打って、探した様子にする（字を変えた知らせが様子を消すので、その後に）。
+fn scene_find(f: fn(String) -> Find, w: &mut Window, cx: &mut App) {
+    scene_type("L2609-0107", w, cx);
+    let t = views(cx).tree;
+    w.defer(cx, move |w, cx| {
+        w.defer(cx, move |_, cx| {
+            t.update(cx, |t, cx| {
+                t.find = f("L2609-0107".into());
+                cx.notify();
+            })
+        })
+    });
+}
+
 /// 撮影の場面（examples/shoot.rs が撮る）。
 pub fn scenes() -> Vec<Scene> {
     vec![
@@ -871,6 +986,64 @@ pub fn scenes() -> Vec<Scene> {
                 t.update(cx, |_, cx| cx.notify());
             },
             settle_ms: 400,
+        },
+        // ロットNo を打った（まだ探していない）
+        Scene { name: "find-typed", run: |w, cx| scene_type("L2609-0107", w, cx), settle_ms: 500 },
+        // 木に何件か残った・1 件だけ残った（時刻で・ロットNo で。Enter でそれを開く）
+        Scene { name: "find-some", run: |w, cx| scene_type("L2610", w, cx), settle_ms: 500 },
+        Scene { name: "find-one", run: |w, cx| scene_type("08:15", w, cx), settle_ms: 500 },
+        // 探している・2 件見つかった・見つからない
+        Scene { name: "find-asking", run: |w, cx| scene_find(|no| Find::Asking { no, days: 120 }, w, cx), settle_ms: 500 },
+        Scene {
+            name: "find-found",
+            run: |w, cx| {
+                scene_find(
+                    |no| Find::Found {
+                        more: false,
+                        no,
+                        lots: [("LS3", "2026_10_25_22_03_53"), ("DL2", "2026_10_24_08_15_10")]
+                            .map(|(eq, n)| {
+                                let l = Lot::from_path(n, eq);
+                                crate::views::calc::link::InspLot::parse(
+                                    &json!({"path": n, "eq": eq, "name": n, "date": l.date(), "time": l.time()}),
+                                )
+                            })
+                            .to_vec(),
+                    },
+                    w,
+                    cx,
+                )
+            },
+            settle_ms: 500,
+        },
+        // 番号の一部で探した（多ければ中で送る）
+        Scene {
+            name: "find-part",
+            run: |w, cx| {
+                scene_find(
+                    |_| Find::Found {
+                        no: "L2609".into(),
+                        more: true,
+                        lots: (0..dt_core::findlot::HITS)
+                            .map(|i| {
+                                let n = format!("2026_09_{:02}_08_{:02}_10", 28 - i, 10 + i);
+                                let eq = ["LS3", "DL2"][i % 2];
+                                let l = Lot::from_path(&n, eq);
+                                crate::views::calc::link::InspLot::parse(&json!({"path": n, "eq": eq, "name": n, "date": l.date(),
+                                    "time": l.time(), "lot_no": format!("L2609-{:04}", 140 - i * 3)}))
+                            })
+                            .collect(),
+                    },
+                    w,
+                    cx,
+                )
+            },
+            settle_ms: 500,
+        },
+        Scene {
+            name: "find-none",
+            run: |w, cx| scene_find(|no| Find::NotFound { no, days: 120, scanned: 1284, complete: true }, w, cx),
+            settle_ms: 500,
         },
         Scene {
             name: "tree-list",

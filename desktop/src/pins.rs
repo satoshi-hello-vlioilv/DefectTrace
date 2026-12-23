@@ -184,12 +184,13 @@ impl Pins {
     pub fn load(dir: &Path, first: impl FnOnce() -> Vec<Value>) -> Pins {
         let (path, meta) = (dir.join("pins.json"), dir.join("pins_meta.json"));
         let defs = defaults();
-        let got = keep::load(&path, "表示項目", By::App, Value::is_array);
+        let got = keep::load(&path, "表示項目", By::App, keep::objects);
         let mut pins: Vec<Value> = match got.value {
             None => first(),
             Some(v) => {
                 let mut pins: Vec<Value> = v.as_array().cloned().unwrap_or_default();
-                let seen: Vec<String> = keep::read_json(&meta)
+                let seen: Vec<String> = keep::load(&meta, "表示項目の覚え", By::App, keep::object)
+                    .value
                     .and_then(|m| m["seen_defaults"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()))
                     .unwrap_or_else(|| V33.iter().map(|s| s.to_string()).collect());
                 for (i, d) in defs.iter().enumerate() {
@@ -229,14 +230,14 @@ impl Pins {
         pins.retain(Value::is_object);
         let me = Pins { list: Mutex::new(pins), path: got.writable.then_some(path) };
         if got.writable {
-            let _ = write_json(&meta, &json!({"seen_defaults": defs.iter().map(id).collect::<Vec<_>>()}));
+            let _ = keep::save(&meta, &json!({"seen_defaults": defs.iter().map(id).collect::<Vec<_>>()}));
         }
         me.save(&me.list.hold());
         me
     }
 
     pub fn save(&self, pins: &[Value]) {
-        if let Some(Err(e)) = self.path.as_ref().map(|p| write_json(p, &json!(pins))) {
+        if let Some(Err(e)) = self.path.as_ref().map(|p| keep::save(p, &json!(pins))) {
             crate::guard::log(&format!("KEEP 表示項目を残せません: {e}"));
         }
     }
@@ -350,6 +351,8 @@ impl Pins {
 
 /// 開発者の初期値のファイルの名前（共有の置き場と、この PC の写し）。
 const INITIAL_FILE: &str = "pins-default.json";
+/// 開発者が初期値をやめた印（印が無いのに初期値のファイルも無ければ、事故で消えた）。
+const CLEARED_FILE: &str = "pins-default.cleared";
 
 /// 初期値のファイルを読む: Ok(None)＝無い、Err＝読めない・形が違う。
 fn read_initial(f: &Path) -> Result<Option<Value>, String> {
@@ -392,8 +395,9 @@ impl Initial<'_> {
     pub fn get(&self) -> Value {
         let copy = self.home.join(INITIAL_FILE);
         let builtin = |problem: Option<String>| json!({"source": "builtin", "pins": defaults(), "problem": problem});
-        let mut out = match self.shared.map(|d| read_initial(&d.join(INITIAL_FILE))) {
+        let mut out = match self.shared.filter(|d| keep::reachable(d)).map(|d| read_initial(&d.join(INITIAL_FILE))) {
             Some(Ok(Some(mut v))) => {
+                self.shared.inspect(|d| keep::back(&d.join(INITIAL_FILE)));
                 if read_initial(&copy).ok().flatten().as_ref() != Some(&v) {
                     let _ = write_json(&copy, &v);
                 }
@@ -401,22 +405,43 @@ impl Initial<'_> {
                 v["copy"] = json!(false);
                 v
             }
+            Some(Ok(None)) if self.lost(&copy) => {
+                let mut v = read_initial(&copy).ok().flatten().unwrap_or_default();
+                v["source"] = json!("developer");
+                v["copy"] = json!(true);
+                v
+            }
             Some(Ok(None)) => {
+                self.shared.inspect(|d| keep::back(&d.join(INITIAL_FILE)));
                 let _ = std::fs::remove_file(&copy);
                 builtin(None)
             }
-            Some(Err(e)) => builtin(Some(e)),
-            None => match read_initial(&copy) {
-                Ok(Some(mut v)) => {
-                    v["source"] = json!("developer");
-                    v["copy"] = json!(true);
-                    v
+            // 届かない・読めない（書き間違い・同期の途中）: 写しで続ける
+            other => {
+                let problem = other.and_then(Result::err);
+                match read_initial(&copy) {
+                    Ok(Some(mut v)) => {
+                        v["source"] = json!("developer");
+                        v["copy"] = json!(true);
+                        v["problem"] = json!(problem);
+                        v
+                    }
+                    _ => builtin(problem),
                 }
-                _ => builtin(None),
-            },
+            }
         };
         out["shared"] = json!(self.shared.is_some());
         out
+    }
+
+    /// 開発者がやめていないのに共有から消えたか（写しがあれば知らせて、写しで続ける）。
+    fn lost(&self, copy: &Path) -> bool {
+        let Some(d) = self.shared.filter(|d| !d.join(CLEARED_FILE).exists()) else { return false };
+        let lost = matches!(read_initial(copy), Ok(Some(_)));
+        if lost {
+            keep::gone("表示の初期値", &d.join(INITIAL_FILE), copy, "開発者が「設定」の「この PC」で決め直せます");
+        }
+        lost
     }
 
     /// 初期値の表示項目だけ（新しい PC の始め・初期化）。
@@ -437,6 +462,7 @@ impl Initial<'_> {
         let v = json!({"schema": 1, "pins": pins, "setBy": by, "setAt": chrono::Local::now().format("%Y-%m-%dT%H:%M:%S").to_string(),
                        "version": env!("CARGO_PKG_VERSION")});
         write_json(&dir.join(INITIAL_FILE), &v)?;
+        let _ = std::fs::remove_file(dir.join(CLEARED_FILE));
         Ok(self.get())
     }
 
@@ -446,6 +472,7 @@ impl Initial<'_> {
             return Err("表示の初期値を決められるのは開発者だけです".into());
         }
         let dir = self.shared.ok_or("共有の置き場に届きません")?;
+        write_json(&dir.join(CLEARED_FILE), &json!({"at": chrono::Local::now().format("%Y-%m-%dT%H:%M:%S").to_string()}))?;
         match std::fs::remove_file(dir.join(INITIAL_FILE)) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -481,6 +508,14 @@ mod tests {
         // 共有の置き場に届かない PC は、この PC の写しを使う
         let off = Initial { home: &home, shared: None };
         assert_eq!((off.get()["copy"].as_bool(), off.pins()), (Some(true), mine.clone()));
+        // ファイルだけが事故で消えたら、写しで続ける
+        std::fs::remove_file(shared.join(INITIAL_FILE)).unwrap();
+        assert_eq!((ini.get()["copy"].as_bool(), ini.pins()), (Some(true), mine.clone()));
+        std::fs::remove_dir_all(&shared).unwrap();
+        assert_eq!((ini.get()["copy"].as_bool(), ini.pins()), (Some(true), mine.clone()), "フォルダごとでも");
+        let far = d.join("no").join("a").join("b").join("shared");
+        let far = Initial { home: &home, shared: Some(&far) };
+        assert_eq!((far.get()["copy"].as_bool(), far.pins()), (Some(true), mine.clone()), "届かない置き場では写しを消さない");
         // 開発者がやめたら、写しも消えてアプリに入った物に戻る
         assert_eq!(ini.clear(true).unwrap()["source"], "builtin");
         assert_eq!(off.pins(), defaults());

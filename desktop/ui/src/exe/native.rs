@@ -67,6 +67,18 @@ pub struct Native {
     pub info: Value,
 }
 
+/// ファイルをメモ帳で開く（hand）・置いてあるフォルダを開く。
+fn open_for_user(p: &std::path::Path, hand: bool) -> Result<(), String> {
+    let folder = p.parent().unwrap_or(p);
+    let (exe, arg) = match (cfg!(windows), hand) {
+        (true, true) => ("notepad.exe", p),
+        (true, false) => ("explorer.exe", folder),
+        (false, true) => ("xdg-open", p),
+        (false, false) => ("xdg-open", folder),
+    };
+    std::process::Command::new(exe).arg(arg).spawn().map(|_| ()).map_err(|e| format!("{} を開けません: {e}", p.display()))
+}
+
 fn reply_of(r: Result<Value, (u16, String)>) -> Reply {
     match r {
         Ok(v) => Reply::json(&v),
@@ -93,6 +105,15 @@ impl Native {
             }
             ("GET", "/__desktop/info") => Reply::json(&self.info),
             ("GET", "/__desktop/update") => Reply::json(&upd.status()),
+            // 読めなかった設定・残した壊れた物を開く（帯の「メモ帳で直す」「フォルダを開く」）
+            ("POST", "/__desktop/look") => {
+                let p = std::path::PathBuf::from(s("look"));
+                let r = match dt_core::keep::look_ok(&p) {
+                    None => Err("その場所は開けません".to_string()),
+                    Some(hand) => open_for_user(&p, hand),
+                };
+                reply_of(r.map(|_| json!({"ok": true})).map_err(|e| (400, e)))
+            }
             ("POST", "/__desktop/update/check") => {
                 upd.wake();
                 Reply::json(&json!({"ok": true}))

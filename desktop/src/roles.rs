@@ -11,7 +11,7 @@
 
 use crate::config::{Config, Who};
 use crate::guard::Hold;
-use crate::keep::write_json;
+use crate::keep::{self, write_json};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -27,11 +27,26 @@ pub struct Roles<'a> {
     pub shared: Option<&'a Path>,
 }
 
-fn read(f: &Path) -> Result<Option<Value>, String> {
+/// 名簿のファイルの様子。
+enum Got {
+    List(Value),
+    /// 無い
+    Gone,
+    /// 中身が壊れている・名簿の形（`{developers: [...]}`）でない（置き直してよい）
+    Broken(String),
+    /// 開けない（使用中・権限・届かない。中身は正しいかもしれない）
+    Shut(String),
+}
+
+fn read(f: &Path) -> Got {
     match std::fs::read(f) {
-        Ok(b) => serde_json::from_slice::<Value>(&b).map(Some).map_err(|e| format!("{}: 読めません（{e}）", f.display())),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(format!("{}: 読めません（{e}）", f.display())),
+        Ok(b) => match keep::parse(&b) {
+            Ok(v) if v["developers"].as_array().is_some_and(|a| a.iter().all(Value::is_string)) => Got::List(v),
+            Ok(_) => Got::Broken(format!("{}: 名簿の形ではありません", f.display())),
+            Err(e) => Got::Broken(format!("{}: 読めません（{e}）", f.display())),
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Got::Gone,
+        Err(e) => Got::Shut(format!("{}: 開けません（{e}）", f.display())),
     }
 }
 
@@ -54,18 +69,21 @@ fn names_of(v: &Value) -> Vec<String> {
 
 impl Roles<'_> {
     /// いまの共有の名簿: {developers, setBy, setAt, shared（届くか）, copy（写しを使った）,
-    /// lost（届くのに名簿のファイルが無い。決め直せば〈set〉共有にも置き直る）, problem}。
+    /// lost（届くのに名簿のファイルが無い・壊れている。決め直せば〈set〉共有にも置き直る）,
+    /// unknown（共有の名簿はあるのに読めず、写しも無い。だれが開発者か分からない）, problem}。
     /// 共有の置き場に届けば、写しをそろえる。
     pub fn get(&self) -> Value {
         let copy = self.home.join(FILE);
         let from_copy = |problem: Option<String>, lost: bool| {
             let mut v = match read(&copy) {
-                Ok(Some(mut v)) => {
+                Got::List(mut v) => {
                     v["copy"] = json!(true);
                     v["lost"] = json!(lost);
                     v
                 }
-                _ => json!({}),
+                Got::Gone => json!({"unknown": problem.is_some()}),
+                // 写しはあった（名簿を決めてある）のに読めない
+                _ => json!({"unknown": true}),
             };
             if let Some(e) = problem {
                 v["problem"] = json!(e);
@@ -73,18 +91,18 @@ impl Roles<'_> {
             v
         };
         let mut out = match self.shared.map(|d| read(&d.join(FILE))) {
-            Some(Ok(Some(v))) => {
-                if read(&copy).ok().flatten().as_ref() != Some(&v) {
+            Some(Got::List(mut v)) => {
+                if !matches!(read(&copy), Got::List(c) if c == v) {
                     let _ = write_json(&copy, &v);
                 }
-                let mut v = v;
                 v["copy"] = json!(false);
                 v
             }
             // 1 度決めた名簿が共有から消えた（移動・消し間違い・同期の途中）: 写しで決め続ける。「だれも決めていない」と取り違えると、
             // 全員が開発者になる。名簿をやめるときは、空の名簿を書く（set）ので、ファイルが無いことは「やめた」の印にならない
-            Some(Ok(None)) => from_copy(None, true),
-            Some(Err(e)) => from_copy(Some(e), false),
+            Some(Got::Gone) => from_copy(None, true),
+            Some(Got::Broken(e)) => from_copy(Some(e), true),
+            Some(Got::Shut(e)) => from_copy(Some(e), false),
             None => from_copy(None, false),
         };
         out["developers"] = json!(names_of(&out));
@@ -117,7 +135,7 @@ impl Roles<'_> {
 }
 
 /// 読んだ共有の名簿の覚え（作業場所ごと: 読んだ時刻・名簿）。
-static CACHE: Mutex<Option<(PathBuf, Instant, Vec<String>)>> = Mutex::new(None);
+static CACHE: Mutex<Option<(PathBuf, Instant, Value)>> = Mutex::new(None);
 
 /// 覚えを捨てる（名簿を決めた後）。
 pub fn forget() {
@@ -137,25 +155,36 @@ pub fn shared_dir(cfg: &Config) -> Option<PathBuf> {
     }
 }
 
-/// 共有の名簿の開発者（`TTL` の間は覚えから）。
-pub fn shared_developers(cfg: &Config) -> Vec<String> {
-    {
-        let c = CACHE.hold();
-        if let Some((home, at, list)) = c.as_ref() {
-            if *home == cfg.home && at.elapsed() < TTL {
-                return list.clone();
-            }
+/// いまの共有の名簿（`TTL` の間は覚えから）。
+fn current(cfg: &Config) -> Value {
+    if let Some((home, at, v)) = CACHE.hold().as_ref() {
+        if *home == cfg.home && at.elapsed() < TTL {
+            return v.clone();
         }
     }
     let shared = shared_dir(cfg);
-    let list = Roles { home: &cfg.home, shared: shared.as_deref() }.developers();
-    *CACHE.hold() = Some((cfg.home.clone(), Instant::now(), list.clone()));
-    list
+    let v = Roles { home: &cfg.home, shared: shared.as_deref() }.get();
+    *CACHE.hold() = Some((cfg.home.clone(), Instant::now(), v.clone()));
+    v
 }
 
-/// だれか・開発者か（共有の名簿と設定の release_users を合わせて決める）。
+/// 名簿が無くなった・壊れた知らせ（見出しの下の帯。直せる開発者にだけ出す）。
+pub fn trouble(cfg: &Config) -> Option<Value> {
+    (current(cfg)["lost"] == true && who(cfg).developer).then(|| {
+        json!({"what": "開発者の名簿", "file": FILE, "why": "が共有から無くなったか、壊れています", "page": "roles", "look": "page:roles",
+               "now": "この PC の写しで決めています（写しの無い PC では、だれでも開発者になることがあります）"})
+    })
+}
+
+/// だれか・開発者か（共有の名簿と設定の release_users を合わせて決める）。名簿があるのに読めない PC では、だれも決めていないのとは
+/// 分けて、利用者として扱う（写しのある PC の開発者が「権限」の頁で置き直せる。名簿のファイルを消せば、決めていない状態に戻る）。
 pub fn who(cfg: &Config) -> Who {
-    cfg.who_with(&shared_developers(cfg))
+    let v = current(cfg);
+    let mut w = cfg.who_with(&names_of(&v));
+    if v["unknown"] == true && w.users.is_empty() {
+        w.developer = false;
+    }
+    w
 }
 
 #[cfg(test)]
@@ -202,6 +231,22 @@ mod tests {
         r.set(&names_of(&r.get()), &who("dev", true)).unwrap();
         assert!(shared.join(FILE).exists());
         assert_eq!(r.get()["copy"], false);
+        // 壊れた・名簿の形でない物は、写しを汚さず、写しで決める
+        for bad in ["{}", "null", "[]", "\"x\"", "{\"developers\": \"sato\"}", "{\"dev", "{\"developers\": [1, 2]}"] {
+            std::fs::write(shared.join(FILE), bad).unwrap();
+            let v = r.get();
+            assert_eq!(names_of(&v), vec!["dev", "Sato"], "{bad}");
+            assert_eq!((&v["lost"], v["problem"].is_string()), (&json!(true), true), "{bad}");
+        }
+        // 写しも無ければ「分からない」（全員が開発者にしない）
+        assert_eq!(Roles { home: &d.join("new"), shared: Some(&shared) }.get()["unknown"], true);
+        let no_copy = d.join("bad-copy");
+        std::fs::create_dir_all(&no_copy).unwrap();
+        std::fs::write(no_copy.join(FILE), "{").unwrap();
+        assert_eq!(Roles { home: &no_copy, shared: Some(&d.join("empty")) }.get()["unknown"], true, "写しまで壊れた");
+        // メモ帳で直した名簿（BOM つき）は読める
+        std::fs::write(shared.join(FILE), "\u{feff}{\"developers\": [\"Ito\"]}").unwrap();
+        assert_eq!(r.developers(), vec!["Ito"]);
         let _ = std::fs::remove_dir_all(d);
     }
 

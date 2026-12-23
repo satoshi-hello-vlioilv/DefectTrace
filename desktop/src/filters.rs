@@ -10,6 +10,7 @@
 //! 書くときは、書く直前に読み直して 1 つだけ入れ替え（ほかの人が同じ時に保存した物を消さない）、一時ファイルに書いてから置き換える。
 
 use crate::dat::{Dat, Rec};
+use crate::keep;
 use serde_json::{json, Map, Value};
 use std::path::PathBuf;
 
@@ -22,6 +23,10 @@ pub struct Store {
     pub home: PathBuf,
     /// 共有の置き場（届かなければ None。既定・共有は読めず、書けない）
     pub shared: Option<PathBuf>,
+}
+
+fn shape(v: &Value) -> Result<(), String> {
+    keep::objects(&v["filters"])
 }
 
 impl Store {
@@ -39,18 +44,54 @@ impl Store {
 
     fn read(&self, scope: &str) -> Result<Vec<Value>, String> {
         let f = self.file(scope)?;
+        let list = |v: &Value| v["filters"].as_array().cloned().unwrap_or_default();
+        if scope == "mine" {
+            // 自分の物は控えで守る（共有の物は、壊れたら上書きを断り、フィルタの窓で言う）
+            let got = keep::load(&f, "自分のフィルタ", keep::By::App, shape);
+            return match got.writable {
+                true => Ok(got.value.as_ref().map(list).unwrap_or_default()),
+                false => Err(format!("{}: 開けません", f.display())),
+            };
+        }
+        // 共有の物が無くなったら、この PC の写しで続け、次の保存で共有へ戻す（消すときもファイルは残るので、無いのは事故）。
+        // at: 写した元（置き場を変えたら、前の置き場の物を持ち込まない）
+        let copy = self.home.join(keep::BACKUP).join(if scope == "def" { "shared-filters-default.json" } else { "shared-filters.json" });
         match std::fs::read(&f) {
-            Ok(b) => serde_json::from_slice::<Value>(b.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&b))
-                .map(|v| v["filters"].as_array().cloned().unwrap_or_default())
-                .map_err(|e| format!("{}: 形が違います（{e}）", f.display())),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(vec![]),
+            Ok(b) => {
+                let v = keep::parse(&b)
+                    .map_err(|e| e.to_string())
+                    .and_then(|v| shape(&v).map(|()| v))
+                    .map_err(|e| format!("{}: 形が違います（{e}）", f.display()))?;
+                keep::back(&f);
+                let mine = json!({"at": f, "filters": v["filters"]});
+                if keep::read_json(&copy).as_ref() != Some(&mine) {
+                    let _ = keep::write_json(&copy, &mine);
+                }
+                Ok(list(&v))
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let had = keep::read_json(&copy).filter(|v| v["at"] == json!(f)).map(|v| list(&v)).unwrap_or_default();
+                if !had.is_empty() && f.parent().is_some_and(keep::reachable) {
+                    let (what, fix) = match scope {
+                        "def" => ("既定のフィルタ", "開発者が既定のフィルタを保存すると、共有へ戻ります"),
+                        _ => ("共有のフィルタ", "だれかが共有のフィルタを保存すると、共有へ戻ります"),
+                    };
+                    keep::gone(what, &f, &copy, fix);
+                }
+                Ok(had)
+            }
             Err(e) => Err(format!("{}: 読めません（{e}）", f.display())),
         }
     }
 
     fn write(&self, scope: &str, list: &[Value]) -> Result<(), String> {
         let f = self.file(scope)?;
-        crate::keep::write_json(&f, &json!({"schema": 1, "filters": list}))
+        let v = json!({"schema": 1, "filters": list});
+        if scope == "mine" {
+            keep::save(&f, &v)
+        } else {
+            keep::write_json(&f, &v)
+        }
     }
 
     /// 全部の置き場のフィルタ（scope を付ける）と、読めなかった理由。
@@ -231,6 +272,50 @@ mod tests {
         assert_eq!(f["conds"][0], json!({"field": "length_mm", "op": "between", "v": 5.0, "v2": 20.0}), "字の数も読み、範囲は小さい順に");
         assert_eq!(f["all"], true, "つなぎ方の既定は「すべて満たす」");
         assert!(f.get("junk").is_none());
+    }
+
+    /// 自分のフィルタが壊れた・消えたとき: 控えで続ける（黙って上書きしない）
+    #[test]
+    fn my_filters_come_back_from_the_copy() {
+        let d = std::env::temp_dir().join(format!("dt-filters-keep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let s = Store { home: d.clone(), shared: None };
+        let f = |n: &str| json!({"name": n, "conds": [{"field": "length_mm", "op": ">=", "v": 10}]});
+        s.save("mine", &f("a"), "u", false).unwrap();
+        let p = d.join("filters.json");
+        for bad in [None, Some("{\"filters\": ["), Some("{}"), Some("{\"filters\": [1]}")] {
+            match bad {
+                None => std::fs::remove_file(&p).unwrap(),
+                Some(b) => std::fs::write(&p, b).unwrap(),
+            }
+            let names: Vec<Value> = s.read("mine").unwrap().iter().map(|x| x["name"].clone()).collect();
+            assert_eq!(names, vec![json!("a")], "{bad:?}");
+        }
+        s.save("mine", &f("b"), "u", false).unwrap();
+        assert_eq!(s.read("mine").unwrap().len(), 2);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// 共有のフィルタのファイルが消えたとき: 写しで続け、次の保存で全部戻る。置き場を変えたときは持ち込まない
+    #[test]
+    fn shared_filters_that_vanish_come_back_with_the_next_save() {
+        let d = std::env::temp_dir().join(format!("dt-filters-gone-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let s = Store { home: d.join("home"), shared: Some(d.join("shared")) };
+        let f = |n: &str| json!({"name": n, "conds": [{"field": "length_mm", "op": ">=", "v": 10}]});
+        assert!(s.read("share").unwrap().is_empty(), "初めては空");
+        s.save("share", &f("a"), "u", false).unwrap();
+        s.list();
+        let p = d.join("shared").join("filters-shared.json");
+        let told = || keep::problems().as_array().unwrap().iter().any(|x| x["what"] == "共有のフィルタ");
+        std::fs::remove_dir_all(p.parent().unwrap()).unwrap(); // フォルダごと
+        assert_eq!(s.read("share").unwrap().len(), 1);
+        assert!(told());
+        s.save("share", &f("b"), "u", false).unwrap();
+        assert_eq!(s.read("share").unwrap().len(), 2);
+        assert!(!told());
+        assert!(Store { home: d.join("home"), shared: Some(d.join("other")) }.read("share").unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(d);
     }
 
     #[test]

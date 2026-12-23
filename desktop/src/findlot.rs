@@ -7,6 +7,7 @@
 //! - 新しい順に少しずつ（`BATCH` 件ずつ）読む。設備をまたいでも新しい順（設備ごとの並びを、次の 1 件どうしで比べて混ぜる）
 //! - 探す日の範囲（`Ask::from`〜`to`）の外の年・月・日のフォルダは開かない（名前の頭の数字で分かる）
 //! - 1 件見つかったら、そのロットの日から `SAME_LOT_DAYS` 日前までを見て止める（同じロット番号を別の設備・別の回で検査した物を拾う）
+//!   番号の一部で探すとき（`Ask::part`）・全部の回を探すとき（`Ask::all`）は、止めずに `HITS` 件まで拾う
 //! - 読む件数の上限（`Ask::max_lots`）で止める（止めたときは complete が false）
 //!
 //! 読んだロット番号は一覧の値の覚え（lotstore）に残るので、2 度目からは読まずに比べる。
@@ -28,6 +29,8 @@ pub const SAME_LOT_DAYS: u64 = 3;
 pub const RECENT_DAYS: u64 = 120;
 /// 読むロットの数の上限の既定。
 pub const MAX_LOTS: usize = 3000;
+/// 番号の一部で探すとき・全部の回を探すときに拾う数の上限。
+pub const HITS: usize = 20;
 /// 名前の付いた設備の置き場の下を、何段まで降りるか（設備 > 年 > 年月 > 日 > ロット。間に作業のフォルダがあっても届く深さ）。
 const DEPTH: usize = 6;
 
@@ -50,6 +53,10 @@ pub struct Ask {
     pub from: Option<NaiveDate>,
     pub to: Option<NaiveDate>,
     pub max_lots: usize,
+    /// 番号の一部だけでも当てる（全部の字が合う物が見つかれば、いつもどおり近い日で止める）
+    pub part: bool,
+    /// 近い日で止めずに、範囲の全部の回を探す
+    pub all: bool,
     /// 今日（試験で日を決めるため）
     pub today: NaiveDate,
 }
@@ -63,6 +70,8 @@ impl Ask {
             from: date("from"),
             to: date("to"),
             max_lots: b["max_lots"].as_u64().map(|n| n as usize).unwrap_or(MAX_LOTS).max(1),
+            part: b["part"] == true,
+            all: b["all"] == true,
             today,
         }
     }
@@ -150,13 +159,13 @@ fn lot_date(p: &Path) -> Option<NaiveDate> {
 }
 
 /// 見つけたロット 1 件。
-fn hit(path: &Path, eq: &str) -> Value {
+fn hit(path: &Path, eq: &str, lot_no: &str) -> Value {
     let (date, time) = crate::lot::lot_dt(&name_of(path));
-    json!({"path": path.display().to_string(), "eq": eq, "name": name_of(path), "date": date, "time": time})
+    json!({"path": path.display().to_string(), "eq": eq, "name": name_of(path), "date": date, "time": time, "lot_no": lot_no})
 }
 
 /// 設備の置き場 roots（名前・場所）の下から、ロット番号が ask.lot_no のロットを探す（新しい順）。
-/// → {lot_no, lots: [{path, eq, name, date, time}], scanned: 読んだ数, complete: 範囲を見終えたか}
+/// → {lot_no, lots: [{path, eq, name, date, time, lot_no}], scanned: 読んだ数, complete: 範囲を見終えたか}
 pub fn find(app: &App, roots: &[(String, PathBuf)], lot_re: &Regex, ask: &Ask) -> Value {
     let want = norm(&ask.lot_no);
     if want.is_empty() {
@@ -200,14 +209,16 @@ pub fn find(app: &App, roots: &[(String, PathBuf)], lot_re: &Regex, ask: &Ask) -
         scanned += batch.len();
         for ((eq, p), key) in batch.iter().zip(&paths) {
             let v = vals[key][0].as_str().unwrap_or("");
-            if !v.is_empty() && norm(v) == want {
-                found.push(hit(p, eq));
-                if stop_below.is_none() {
+            let n = norm(v);
+            let same = n == want;
+            if (same || (ask.part && n.contains(&want))) && (!(ask.part || ask.all) || found.len() < HITS) {
+                found.push(hit(p, eq, v));
+                if same && !ask.all && stop_below.is_none() {
                     stop_below = lot_date(p).and_then(|d| d.checked_sub_days(Days::new(SAME_LOT_DAYS)));
                 }
             }
         }
-        if scanned >= ask.max_lots {
+        if scanned >= ask.max_lots || ((ask.part || ask.all) && found.len() >= HITS) {
             break;
         }
     }

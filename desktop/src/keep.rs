@@ -1,6 +1,7 @@
 //! JSON の読み書き（どのファイルも同じ書き方・同じ壊れ方の扱い）。
 //!
 //! - `write_json`: 一時ファイル → 名前の付け替え。途中で止まっても、前か後のどちらかが残る
+//! - `save`: 利用者の決めた物を書く（控えも一緒に）
 //! - `load`: 利用者の決めた物（設定・表示項目・画面の覚え・仕分けのグループ など）を読む。読めたら控えを作業場所の `backup\<名前>` に置き、
 //!   壊れていたら控えで続ける。壊れた物は消さずに残し（機械が書く物は `backup\<名前>.broken-<日時>` へ移す。人が直す config.json は
 //!   その場に置いたまま）、何が起きたかを `problems` に出す（画面の見出しの下の帯。ui/src/views/desktop.rs）
@@ -21,9 +22,13 @@ pub const BACKUP: &str = "backup";
 const KEEP_BROKEN: usize = 5;
 /// 使用中（ウイルス対策の検査・同期・終わる途中のプロセス）で断られた名前の付け替えを待つ長さ。
 const BUSY_WAIT: Duration = Duration::from_millis(3000);
+/// `save_quick` が控えを書き直す間。
+const COPY_EVERY: Duration = Duration::from_secs(60);
+const UNSAVED: &str = "閉じると元に戻ります（空き容量と、書けるかを確かめてください）";
 const BUSY_STEP: Duration = Duration::from_millis(150);
 
-fn parse(b: &[u8]) -> serde_json::Result<Value> {
+/// JSON を読む（メモ帳が付ける BOM は外す）。
+pub fn parse(b: &[u8]) -> serde_json::Result<Value> {
     serde_json::from_slice(b.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(b))
 }
 
@@ -65,9 +70,58 @@ pub fn write_json(p: &Path, v: &Value) -> Result<(), String> {
     write(p, v, true)
 }
 
-/// `write_json` と同じ。ディスクに届くのは待たない（画面の糸から何度も書く物。壊れても控えに戻れる）。
-pub fn write_json_quick(p: &Path, v: &Value) -> Result<(), String> {
-    write(p, v, false)
+/// 利用者の決めた物を書く: 本体 → 控えの順（どちらかは必ず読める。本体が壊れても、いま決めた分まで戻れる）。
+pub fn save(p: &Path, v: &Value) -> Result<(), String> {
+    if let Err(e) = write(p, v, true) {
+        return Err(not_saved(p, e));
+    }
+    if let Err(e) = write(&good_of(p), v, true) {
+        log(&format!("KEEP 控えを{e}"));
+    }
+    saved(p);
+    Ok(())
+}
+
+/// 何度も書く物（画面の覚え）を書く。ディスクに届くのは待たず、控えは COPY_EVERY ごと。
+pub fn save_quick(p: &Path, v: &Value) -> Result<(), String> {
+    if let Err(e) = write(p, v, false) {
+        return Err(not_saved(p, e));
+    }
+    let good = good_of(p);
+    let old = std::fs::metadata(&good).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_none_or(|e| e > COPY_EVERY);
+    if old {
+        let _ = write(&good, v, false);
+    }
+    saved(p);
+    Ok(())
+}
+
+/// 書けなかったことを画面へ（ディスクがいっぱい・権限が無い など。黙っていると、決めた物が次に開いたとき消えている）。
+fn not_saved(p: &Path, e: String) -> String {
+    log(&format!("KEEP {e}"));
+    report(Problem {
+        what: "いま決めたこと",
+        path: p.to_path_buf(),
+        why: "を残せません".into(),
+        now: UNSAVED.into(),
+        by: By::App,
+        look: p.to_path_buf(),
+    });
+    e
+}
+
+fn saved(p: &Path) {
+    PROBLEMS.hold().retain(|x| x.path != p || x.now != UNSAVED);
+}
+
+/// 前に決めた物があるか（本体か控え）。無ければ初めて。
+pub fn known(p: &Path) -> bool {
+    p.exists() || good_of(p).exists()
+}
+
+/// 控えの場所。
+fn good_of(p: &Path) -> PathBuf {
+    p.parent().unwrap_or(Path::new(".")).join(BACKUP).join(p.file_name().unwrap_or_default())
 }
 
 fn write(p: &Path, v: &Value, sync: bool) -> Result<(), String> {
@@ -102,10 +156,12 @@ pub struct Problem {
     /// 何の（「この PC の設定」）
     pub what: &'static str,
     pub path: PathBuf,
-    /// なぜ（「12 行目の 3 文字目あたりで読めません」）
+    /// 何が起きたか。what に続く言葉（「を読めません: 12 行目の 3 文字目あたりに書き間違いがあります」）
     pub why: String,
-    /// どうしたか（「前に読めた設定で動いています」）
+    /// どうしたか（「前に読めた物で動いています（直して開き直すと反映されます）」）
     pub now: String,
+    /// 人が直すファイルか（look を直せばよい）
+    pub by: By,
     /// 利用者が見に行く所（直すファイル・残した壊れた物）
     pub look: PathBuf,
 }
@@ -117,9 +173,14 @@ pub fn problems() -> Value {
     let all = PROBLEMS.hold();
     Value::Array(
         all.iter()
-            .map(|p| json!({"what": p.what, "file": p.path.file_name().map(|n| n.to_string_lossy()), "why": p.why, "now": p.now, "look": p.look}))
+            .map(|p| json!({"what": p.what, "file": p.path.file_name().map(|n| n.to_string_lossy()), "why": p.why, "now": p.now, "look": p.look, "byHand": p.by == By::Hand, "shared": p.by == By::Shared}))
             .collect(),
     )
+}
+
+/// 知らせに出した所か（窓が開いてよいファイル。知らせに無い場所は開かない）。→ 人が直すファイルか
+pub fn look_ok(look: &Path) -> Option<bool> {
+    PROBLEMS.hold().iter().find(|p| p.look == look).map(|p| p.by == By::Hand)
 }
 
 fn report(p: Problem) {
@@ -127,19 +188,39 @@ fn report(p: Problem) {
     if all.contains(&p) {
         return;
     }
-    all.retain(|x| x.path != p.path);
-    log(&format!("KEEP {}（{}）: {}。{}", p.what, p.path.display(), p.why, p.now));
+    // 同じファイルの前の知らせと入れ替える（「残せません」は別の話なので、読めなかった知らせを消さない）
+    all.retain(|x| x.path != p.path || (x.now == UNSAVED) != (p.now == UNSAVED));
+    log(&format!("KEEP {}（{}）{}。{}", p.what, p.path.display(), p.why, p.now));
     all.push(p);
 }
 
-fn clear(path: &Path) {
-    PROBLEMS.hold().retain(|x| x.path != path);
+/// 共有の置き場に届いているか（置き場のフォルダごと消えたのと、ドライブやネットワークに届かないのを見分ける: 上の 2 段までが見えるか）。
+pub fn reachable(d: &Path) -> bool {
+    d.ancestors().take(3).any(|p| !p.as_os_str().is_empty() && p.is_dir())
+}
+
+/// 共有の置き場から無くなった物を知らせる（この PC の写し copy で続ける）。戻ったら [`back`]。
+pub fn gone(what: &'static str, p: &Path, copy: &Path, fix: &str) {
+    let now = format!("この PC の写しで続けています（{fix}）");
+    report(Problem {
+        what,
+        path: p.to_path_buf(),
+        why: "が共有の置き場から無くなっています".into(),
+        now,
+        by: By::Shared,
+        look: copy.to_path_buf(),
+    });
+}
+
+/// 共有の物がまた読めた（無くなった知らせを消す）。
+pub fn back(p: &Path) {
+    PROBLEMS.hold().retain(|x| x.path != p);
 }
 
 /// 読んだ結果。
 #[derive(Debug, PartialEq)]
 pub struct Loaded {
-    /// 中身（壊れていれば控え。ファイルも控えも無ければ None）
+    /// 中身（壊れている・消えたときは控え。ファイルも控えも無ければ None）
     pub value: Option<Value>,
     /// ファイルが無かった（初めて）。壊れていて控えも無いとき（false）と分ける
     pub missing: bool,
@@ -148,48 +229,92 @@ pub struct Loaded {
 }
 
 /// だれが書くファイルか。
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum By {
     /// アプリが書く（壊れたら backup へ移し、控えで書き直せる）
     App,
     /// 人が直す（書きかけ・書き間違いをその場に残す）
     Hand,
+    /// 共有の置き場の物（この PC に、直すために開くファイルは無い）
+    Shared,
 }
 
-/// 利用者の決めた物を読む。ok: 中身の形（{…}・[…]）が合うか。
-pub fn load(p: &Path, what: &'static str, by: By, ok: fn(&Value) -> bool) -> Loaded {
+/// 中身の形の確かめ（合わなければ、画面で言う訳）。
+pub type Shape = fn(&Value) -> Result<(), String>;
+
+fn shape(ok: bool) -> Result<(), String> {
+    ok.then_some(()).ok_or_else(|| "中身の形が違います".into())
+}
+
+/// `{…}`
+pub fn object(v: &Value) -> Result<(), String> {
+    shape(v.is_object())
+}
+
+/// `[{…}, …]`
+pub fn objects(v: &Value) -> Result<(), String> {
+    shape(v.as_array().is_some_and(|a| a.iter().all(Value::is_object)))
+}
+
+/// 利用者の決めた物を読む。ok: 中身の形が合うか。人が直すファイルの形だけが違い、控えも無いときは、読めたままを返す（使える所は使う）。
+pub fn load(p: &Path, what: &'static str, by: By, ok: Shape) -> Loaded {
     let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let dir = p.parent().unwrap_or(Path::new(".")).join(BACKUP);
-    let good = dir.join(&name);
+    let good = good_of(p);
+    // 人が直して読めるようになったら、知らせを消す（消えて戻したことの知らせは、気づくまで残す）
+    let fixed = || PROBLEMS.hold().retain(|x| x.path != p || x.by == By::App);
     // broken: 中身が壊れている（よけてよい）。開けないだけ（使用中・権限）の物は、壊れていないかもしれないので触らない
+    let mut partly = None;
     let (why, broken) = match read_patiently(p) {
         Ok(b) => match parse(&b) {
-            Ok(v) if ok(&v) => {
-                if read_json(&good).as_ref() != Some(&v) {
-                    let _ = write_json(&good, &v);
+            Ok(v) => match ok(&v) {
+                Ok(()) => {
+                    if read_json(&good).as_ref() != Some(&v) {
+                        let _ = write_json(&good, &v);
+                    }
+                    fixed();
+                    return Loaded { value: Some(v), missing: false, writable: true };
                 }
-                if by == By::Hand {
-                    clear(p); // 人が直した
+                Err(why) => {
+                    partly = (by == By::Hand && v.is_object()).then_some(v);
+                    (why, true)
                 }
-                return Loaded { value: Some(v), missing: false, writable: true };
-            }
-            Ok(_) => ("中身の形が違います".to_string(), true),
+            },
             Err(_) if b.iter().all(|c| c.is_ascii_whitespace() || *c == 0) => ("中身が空です".to_string(), true),
-            Err(e) => (format!("{} 行目の {} 文字目あたりで読めなくなっています", e.line(), e.column()), true),
+            Err(e) => (format!("{} 行目の {} 文字目あたりに書き間違いがあります", e.line(), e.column()), true),
         },
         Err(e) if e.kind() == ErrorKind::NotFound => {
-            if by == By::Hand {
-                clear(p);
+            fixed();
+            // 控えがあるなら、初めてではなく消えた（移動・消し間違い・片付けの道具）。控えで書き直して続ける
+            let value = read_json(&good).filter(|v| ok(v).is_ok());
+            if good.exists() {
+                let now = match &value {
+                    Some(v) => {
+                        let _ = write_json(p, v);
+                        format!("控えから戻しました（初めからにするときは、{BACKUP} フォルダの控えも消してください）")
+                    }
+                    None => "控えも読めないので、初期値で動いています".into(),
+                };
+                report(Problem { what, path: p.to_path_buf(), why: "が無くなっていました".into(), now, by: By::App, look: good });
             }
-            return Loaded { value: None, missing: true, writable: true };
+            return Loaded { missing: value.is_none(), value, writable: true };
         }
-        Err(e) => (format!("開けません（{e}）"), false),
+        Err(e) => {
+            log(&format!("KEEP {}: {e}", p.display()));
+            ("ほかのソフトが使っているか、権限がありません".to_string(), false)
+        }
     };
-    let value = read_json(&good).filter(ok);
+    let copy = read_json(&good).filter(|v| ok(v).is_ok());
+    let told = match (&copy, &partly) {
+        (Some(_), _) => "前に読めた物",
+        (None, Some(_)) => "ほかの所はそのまま",
+        _ => "初期値",
+    };
+    let value = copy.or(partly);
     let (look, writable) = match by {
         By::Hand => (p.to_path_buf(), false),
         By::App if !broken => (p.to_path_buf(), false),
-        By::App => {
+        _ => {
             let to = dir.join(format!("{name}.broken-{}", chrono::Local::now().format("%Y%m%d-%H%M%S%3f")));
             let moved = std::fs::create_dir_all(&dir).is_ok() && rename_patiently(p, &to).is_ok();
             trim_broken(&dir, &name);
@@ -200,15 +325,15 @@ pub fn load(p: &Path, what: &'static str, by: By, ok: fn(&Value) -> bool) -> Loa
         }
     };
     let now = format!(
-        "{}で動いています{}",
-        if value.is_some() { "前に読めたときの控え" } else { "初期値" },
+        "{}で動いています（{}）",
+        told,
         match (by, writable) {
-            (By::Hand, _) => "。直して開き直すと元に戻ります",
-            (By::App, true) => "。壊れた物は消さずに残しました",
-            (By::App, false) => "。元のファイルを守るため、この間の変更は残りません",
+            (By::Hand, _) => "直して開き直すと反映されます",
+            (By::App | By::Shared, true) => "壊れた物は消さずに残しました",
+            (By::App | By::Shared, false) => "この間の変更は残りません",
         }
     );
-    report(Problem { what, path: p.to_path_buf(), why, now, look });
+    report(Problem { what, path: p.to_path_buf(), why: format!("を読めません: {why}"), now, by, look });
     Loaded { value, missing: false, writable }
 }
 
@@ -247,7 +372,7 @@ mod tests {
     fn a_broken_file_comes_back_from_the_copy_and_is_kept() {
         let d = tmp("app");
         let p = d.join("a.json");
-        let read = || load(&p, "試し", By::App, Value::is_object);
+        let read = || load(&p, "試し", By::App, object);
         assert_eq!(read(), Loaded { value: None, missing: true, writable: true });
         write_json(&p, &json!({"a": 1})).unwrap();
         assert_eq!(read().value, Some(json!({"a": 1})));
@@ -276,16 +401,48 @@ mod tests {
     }
 
     #[test]
+    fn a_file_that_disappears_comes_back_from_the_copy() {
+        for by in [By::App, By::Hand] {
+            let d = tmp(&format!("gone-{by:?}"));
+            let p = d.join("g.json");
+            save(&p, &json!({"a": 1})).unwrap();
+            std::fs::remove_file(&p).unwrap();
+            for _ in 0..2 {
+                assert_eq!(load(&p, "試し", by, object), Loaded { value: Some(json!({"a": 1})), missing: false, writable: true });
+                assert!(reported(&p).is_some(), "戻したことを言う");
+            }
+            assert!(p.exists());
+            // 控えごと消せば、初めから
+            std::fs::remove_dir_all(&d).unwrap();
+            assert!(load(&p, "試し", by, object).missing);
+        }
+    }
+
+    #[test]
+    fn a_save_that_fails_is_told_until_one_succeeds() {
+        let d = tmp("full");
+        let p = d.join("s.json");
+        std::fs::create_dir_all(p.join("in-the-way")).unwrap(); // 同じ名前のフォルダがあって置けない
+        assert!(save(&p, &json!({"a": 1})).is_err());
+        assert_eq!(reported(&p).unwrap().now, UNSAVED);
+        assert!(!known(&p.with_file_name("other.json")));
+        std::fs::remove_dir_all(&p).unwrap();
+        save(&p, &json!({"a": 1})).unwrap();
+        assert!(reported(&p).is_none());
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
     fn a_hand_written_file_stays_where_it_is() {
         let d = tmp("hand");
         let p = d.join("c.json");
         std::fs::write(&p, "{\n \"a\": 1,\n}").unwrap();
-        let l = load(&p, "設定", By::Hand, Value::is_object);
+        let l = load(&p, "設定", By::Hand, object);
         assert_eq!((l.value, l.writable), (None, false));
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "{\n \"a\": 1,\n}");
-        assert!(reported(&p).unwrap().why.starts_with("3 行目"));
+        assert!(reported(&p).unwrap().why.starts_with("を読めません: 3 行目"));
         std::fs::write(&p, "{}").unwrap();
-        assert_eq!(load(&p, "設定", By::Hand, Value::is_object).value, Some(json!({})));
+        assert_eq!(load(&p, "設定", By::Hand, object).value, Some(json!({})));
         assert!(reported(&p).is_none(), "直れば知らせも消える");
         let _ = std::fs::remove_dir_all(d);
     }
