@@ -428,7 +428,8 @@ pub fn norm(s: &str) -> String {
     dt_core::masters::norm(s)
 }
 
-/// 判定の言葉と種類（LotScope の matchOf: 発見・AN・一致・対象外）。
+/// 判定の言葉と種類（LotScope の matchOf: 発見・AN・一致・対象外）。対象外は「許容外」と言う（計算の対象ではないという意味に読め、
+/// 最有力の起点に「対象外」が並ぶと食い違って見えるため。版 5.7.0）。
 pub fn match_of(p: &Value) -> Option<(&'static str, MatchTone)> {
     match p.get("equipment_flag").and_then(Value::as_i64) {
         Some(2) => return Some(("発見", MatchTone::Found)),
@@ -437,9 +438,17 @@ pub fn match_of(p: &Value) -> Option<(&'static str, MatchTone)> {
     }
     match p.get("transfer_match") {
         Some(Value::Bool(true)) => Some(("一致", MatchTone::Ok)),
-        Some(Value::Bool(false)) => Some(("対象外", MatchTone::No)),
+        Some(Value::Bool(false)) => Some(("許容外", MatchTone::No)),
         _ => None,
     }
+}
+
+/// 許容の誤差 tol（%）を何 % 超えているか（予測と実転写距離の差 ÷ 実転写距離。中身の transfer_match と同じ決まり）。0.1 % 刻みで
+/// 切り上げる（あと 0 % と書かない）。許容の中・比べられないときは None。
+pub fn over_tol(pred: Option<f64>, actual: Option<f64>, tol: f64) -> Option<String> {
+    let (p, a) = (pred?, actual.filter(|a| *a > 0.0)?);
+    let over = (p - a).abs() / a * 100.0 - tol;
+    (over >= 0.0).then(|| format!("{:.1}", ((over * 10.0 - 1e-6).ceil() / 10.0).max(0.1)))
 }
 
 /// 判定の札の種類。
@@ -677,7 +686,13 @@ mod tests {
     fn verdicts_and_csv() {
         assert_eq!(match_of(&json!({"equipment_flag": 2})), Some(("発見", MatchTone::Found)));
         assert_eq!(match_of(&json!({"equipment_flag": 0, "transfer_match": true})), Some(("一致", MatchTone::Ok)));
+        assert_eq!(match_of(&json!({"equipment_flag": 0, "transfer_match": false})), Some(("許容外", MatchTone::No)));
         assert_eq!(match_of(&json!({"equipment_flag": 0, "transfer_match": null})), None);
+        // 許容 5 % をあと何 % 超えているか（0.1 % 刻みで切り上げ。一致の行には出さない）
+        assert_eq!(over_tol(Some(12.871), Some(13.925), 5.0).as_deref(), Some("2.6"));
+        assert_eq!(over_tol(Some(105.01), Some(100.0), 5.0).as_deref(), Some("0.1"));
+        assert_eq!(over_tol(Some(99.0), Some(100.0), 5.0), None);
+        assert_eq!(over_tol(None, Some(100.0), 5.0), None);
         assert_eq!(head_tail(Some(&json!(1))), "頭");
         let rows = rows_of(&[json!({"no": 1, "equipment": "HOT", "thickness": 7.0, "width": 1200.0, "weight": 6220.0})]);
         let res = json!({"processes": [{"no": 1, "transfer_distance_m": 1.23456, "transfer_match": true, "equipment_flag": 0,

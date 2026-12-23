@@ -106,10 +106,12 @@ impl Render for SummaryBar {
             .px(u(6.))
             .py(u(4.))
             .bg(rgb(pal::PANE))
+            .relative()
             .border_1()
-            .border_color(rgb(pal::LINE))
+            .border_color(gpui::transparent_black())
             .rounded(u(4.))
             .tooltip(tip("ロットサマリ（ロット情報をここへドラッグ）"))
+            .child(crate::widgets::zone_frame(pal::LINE, false))
             .child(div().mr(u(2.)).text_size(u(fs::XS)).text_color(rgb(pal::SUB)).font_weight(FontWeight::BOLD).child("サマリ"))
             .children(chips);
         drop_target(z, "summary")

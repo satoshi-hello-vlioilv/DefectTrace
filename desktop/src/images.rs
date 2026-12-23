@@ -13,6 +13,7 @@
 
 use crate::cab::Cab;
 use crate::config::Config;
+use crate::guard::{guard, rest, Hold};
 use crate::housekeep;
 use crate::lot::{is_image, name_of};
 use crate::pool::Pool;
@@ -292,13 +293,13 @@ impl Job {
 
     /// 読んだ名前を入れる。
     fn set_names(&self, i: usize, r: Result<Vec<String>, String>, made: Vec<String>) {
-        let mut us = self.units.lock().unwrap();
+        let mut us = self.units.hold();
         let u = &mut us[i];
         match r {
             Ok(v) => {
                 let made: std::collections::HashSet<String> = made.into_iter().collect();
                 let have: Vec<&String> = v.iter().filter(|n| made.contains(n.as_str())).collect();
-                let mut th = self.thumbs.lock().unwrap();
+                let mut th = self.thumbs.hold();
                 for n in &have {
                     th.done.insert(key(&u.group, &u.unit.stem, n), Ok(()));
                 }
@@ -322,21 +323,21 @@ impl Job {
     /// 全部の塊の名前が分かるまで待つ（limit まで）。対応付け（欠陥データ）は全部の名前がそろってから作る。
     pub fn wait_named(&self, limit: Duration) {
         let end = Instant::now() + limit;
-        let mut us = self.units.lock().unwrap();
+        let mut us = self.units.hold();
         while us.iter().any(|u| u.named == State::Pending) {
             let now = Instant::now();
             if now >= end {
                 return;
             }
-            us = self.named_cv.wait_timeout(us, end - now).unwrap().0;
+            us = rest(self.named_cv.wait_timeout(us, end - now)).0;
         }
     }
 
     /// 縮小画像が 1 枚済んだ（作れなかった物も）。初めてなら塊の数を進める。
     fn mark(&self, g: &str, stem: &str, name: &str, r: Result<(), String>) {
-        let first = self.thumbs.lock().unwrap().done.insert(key(g, stem, name), r).is_none();
+        let first = self.thumbs.hold().done.insert(key(g, stem, name), r).is_none();
         if first {
-            if let Some(u) = self.units.lock().unwrap().iter_mut().find(|u| u.group == g && u.unit.stem == stem) {
+            if let Some(u) = self.units.hold().iter_mut().find(|u| u.group == g && u.unit.stem == stem) {
                 u.ready += 1;
             }
         }
@@ -347,12 +348,12 @@ impl Job {
     }
 
     fn unit(&self, g: &str, stem: &str) -> Option<Unit> {
-        self.units.lock().unwrap().iter().find(|u| u.group == g && u.unit.stem == stem).map(|u| u.unit.clone())
+        self.units.hold().iter().find(|u| u.group == g && u.unit.stem == stem).map(|u| u.unit.clone())
     }
 
     /// 画像フォルダ g の [(塊, 名前)] と、全部の名前が分かったか。
     pub fn names(&self, g: &str) -> (Vec<(String, Vec<String>)>, bool) {
-        let us = self.units.lock().unwrap();
+        let us = self.units.hold();
         let v = us.iter().filter(|u| u.group == g).map(|u| (u.unit.stem.clone(), u.images.clone())).collect();
         (v, us.iter().filter(|u| u.group == g).all(|u| u.named != State::Pending))
     }
@@ -360,7 +361,7 @@ impl Job {
     /// 画面へ（GET /api/status）。版 3.8 と同じ形に、縮小画像の進み（thumbs・thumbs_total）と名前が分かったか（named）を足した。
     /// brief なら画像の名前（images）を省いて数（n）だけにする（名前を受け取り済みの画面が、読み込み中に何度も問う。2 万枚で約 250KB → 数 KB）。
     pub fn status(&self, brief: bool) -> Value {
-        let us = self.units.lock().unwrap();
+        let us = self.units.hold();
         let mut kinds: BTreeMap<&str, usize> = BTreeMap::new();
         let mut cabs = vec![];
         let (mut thumbs_ready, mut total_images) = (0, 0);
@@ -393,15 +394,16 @@ impl Job {
     /// 縮小画像を 1 枚作って書き、済んだことを知らせる。
     fn store_thumb(&self, g: &str, stem: &str, name: &str, src: &[u8], size: usize) {
         let src = &*self.orient(src);
-        let r =
-            thumb::thumb_bytes(src, size).and_then(|j| thumb::write_atomic(&self.thumb_path(g, stem, name), &j).map_err(|e| e.to_string()));
-        self.thumbs.lock().unwrap().heads.insert(key(g, stem, name), thumb::bmp_size(src));
+        let r = guard("縮小画像づくり", || thumb::thumb_bytes(src, size))
+            .and_then(|r| r)
+            .and_then(|j| thumb::write_atomic(&self.thumb_path(g, stem, name), &j).map_err(|e| e.to_string()));
+        self.thumbs.hold().heads.insert(key(g, stem, name), thumb::bmp_size(src));
         self.mark(g, stem, name, r);
         self.cv.notify_all();
     }
 
     fn set_work(&self, g: &str, stem: &str, s: State, err: Option<String>) {
-        let mut us = self.units.lock().unwrap();
+        let mut us = self.units.hold();
         if let Some(u) = us.iter_mut().find(|u| u.group == g && u.unit.stem == stem) {
             u.work = s;
             if err.is_some() {
@@ -410,9 +412,14 @@ impl Job {
         }
     }
 
+    /// 塊の画像の名前。
+    fn names_of(&self, g: &str, stem: &str) -> Vec<String> {
+        self.units.hold().iter().find(|x| x.group == g && x.unit.stem == stem).map(|x| x.images.clone()).unwrap_or_default()
+    }
+
     /// まだの塊を「走っている」にする（できたら true）。
     fn claim(&self, g: &str, stem: &str) -> bool {
-        let mut us = self.units.lock().unwrap();
+        let mut us = self.units.hold();
         match us.iter_mut().find(|u| u.group == g && u.unit.stem == stem) {
             Some(u) if u.work == State::Pending => {
                 u.work = State::Running;
@@ -425,7 +432,7 @@ impl Job {
     /// 縮小画像が済むまで待つ（limit まで）。
     fn wait_thumb(&self, k: &str, limit: Duration) -> Option<Result<(), String>> {
         let end = Instant::now() + limit;
-        let mut th = self.thumbs.lock().unwrap();
+        let mut th = self.thumbs.hold();
         loop {
             if let Some(r) = th.done.get(k) {
                 return Some(r.clone());
@@ -434,7 +441,7 @@ impl Job {
             if now >= end {
                 return None;
             }
-            th = self.cv.wait_timeout(th, end - now).unwrap().0;
+            th = rest(self.cv.wait_timeout(th, end - now)).0;
         }
     }
 }
@@ -497,6 +504,7 @@ const SWEEP_FIRST: Duration = Duration::from_secs(60);
 const SWEEP_EVERY: Duration = Duration::from_secs(3600);
 /// 利用者が設定の画面で選んだ片付けの決まり（作業場所の housekeep.json。設定 config.json より先に効く）
 pub const HOUSEKEEP_FILE: &str = "housekeep.json";
+pub const HOUSEKEEP_WHAT: &str = "片付けの決まり";
 
 impl Images {
     pub fn new(cfg: Arc<Config>) -> Arc<Images> {
@@ -521,7 +529,7 @@ impl Images {
         std::thread::spawn(move || {
             std::thread::sleep(SWEEP_FIRST);
             while let Some(i) = me.upgrade() {
-                i.housekeep(true);
+                let _ = guard("作業場所の片付け", || i.housekeep(true));
                 drop(i);
                 std::thread::sleep(SWEEP_EVERY);
             }
@@ -531,7 +539,8 @@ impl Images {
     /// 片付けの決まり（設定 config.json に、利用者が選んだ housekeep.json を重ねる）
     pub fn policy(&self) -> housekeep::Policy {
         let mut v = self.cfg.v.clone();
-        if let Some(Value::Object(m)) = crate::update::read_json(&self.cfg.home.join(HOUSEKEEP_FILE)) {
+        let mine = crate::keep::load(&self.cfg.home.join(HOUSEKEEP_FILE), HOUSEKEEP_WHAT, crate::keep::By::App, crate::keep::object);
+        if let Some(Value::Object(m)) = mine.value {
             for (k, x) in m {
                 v[k] = x;
             }
@@ -543,20 +552,14 @@ impl Images {
     pub fn housekeep(&self, force: bool) -> Option<housekeep::Report> {
         let _g = self.sweeping.try_lock().ok()?;
         let now = housekeep::now_secs();
-        if !force && self.swept.lock().unwrap().as_ref().is_some_and(|r| now < r.at + SWEEP_GAP) {
+        if !force && self.swept.hold().as_ref().is_some_and(|r| now < r.at + SWEEP_GAP) {
             return None;
         }
-        let busy: Vec<PathBuf> = self
-            .jobs
-            .lock()
-            .unwrap()
-            .values()
-            .filter(|j| now < j.opened.load(Ordering::SeqCst) + IN_USE)
-            .map(|j| j.cache.clone())
-            .collect();
+        let busy: Vec<PathBuf> =
+            self.jobs.hold().values().filter(|j| now < j.opened.load(Ordering::SeqCst) + IN_USE).map(|j| j.cache.clone()).collect();
         let r = housekeep::sweep(&self.cfg.cache_dir(), &self.policy(), now, &|p| busy.iter().any(|b| b == p));
         housekeep::sweep_temp(&std::env::temp_dir(), "dt-cab-", now);
-        *self.swept.lock().unwrap() = Some(r.clone());
+        *self.swept.hold() = Some(r.clone());
         Some(r)
     }
 
@@ -572,7 +575,7 @@ impl Images {
             "maxMb": p.max_bytes >> 20,
             "maxDays": p.max_days,
             "maxLots": p.max_lots,
-            "last": self.swept.lock().unwrap().as_ref().map(housekeep::Report::json),
+            "last": self.swept.hold().as_ref().map(housekeep::Report::json),
         })
     }
 
@@ -590,7 +593,7 @@ impl Images {
     /// ロットの仕事（無ければ作る。start なら裏の仕事を並べる）。
     pub fn job(self: &Arc<Self>, lot: &Path, start: bool) -> Result<Arc<Job>, String> {
         let k = lot.display().to_string();
-        if let Some(j) = self.jobs.lock().unwrap().get(&k) {
+        if let Some(j) = self.jobs.hold().get(&k) {
             if start && j.generation.load(Ordering::SeqCst) == 0 {
                 self.start(j);
             }
@@ -603,7 +606,7 @@ impl Images {
             return Err("lot not found".into());
         }
         let fresh = Arc::new(Job::new(lot, self.cache_of(lot), self.cfg.v["bmp_rows_as_stored"].as_bool().unwrap_or(true)));
-        let j = self.jobs.lock().unwrap().entry(k).or_insert(fresh.clone()).clone();
+        let j = self.jobs.hold().entry(k).or_insert(fresh.clone()).clone();
         if Arc::ptr_eq(&j, &fresh) {
             let (me, j2) = (self.clone(), j.clone());
             std::thread::spawn(move || me.name_units(&j2));
@@ -629,14 +632,14 @@ impl Images {
     /// （CAB を丸ごと読む縮小画像づくりと並べると、名前が待たされ、一覧の長さがなかなか決まらない）。
     /// 画面が欲しがった縮小画像（最優先）は待たない。
     fn name_units(self: &Arc<Self>, j: &Arc<Job>) {
-        let todo: Vec<(String, Unit)> = j.units.lock().unwrap().iter().map(|u| (u.group.clone(), u.unit.clone())).collect();
+        let todo: Vec<(String, Unit)> = j.units.hold().iter().map(|u| (u.group.clone(), u.unit.clone())).collect();
         let next = std::sync::atomic::AtomicUsize::new(0);
         std::thread::scope(|s| {
             for _ in 0..todo.len().min(16) {
                 s.spawn(|| loop {
                     let i = next.fetch_add(1, Ordering::SeqCst);
                     let Some((g, u)) = todo.get(i) else { break };
-                    let (r, made) = j.read_names(g, u);
+                    let (r, made) = guard("画像の名前の読み取り", || j.read_names(g, u)).unwrap_or_else(|e| (Err(e), vec![]));
                     j.set_names(i, r, made);
                 });
             }
@@ -661,8 +664,7 @@ impl Images {
     fn submit_job(self: &Arc<Self>, j: &Arc<Job>, generation: u64) {
         let todo: Vec<(usize, String, Unit)> = j
             .units
-            .lock()
-            .unwrap()
+            .hold()
             .iter()
             .enumerate()
             .filter(|(_, u)| u.named == State::Done && u.work == State::Pending)
@@ -686,16 +688,19 @@ impl Images {
                 j.set_work(&g, &u.stem, State::Pending, None);
                 return;
             }
-            me.run_unit(&j, &g, &u, pri);
+            // 途中で止まったら、その塊だけを「読めない」にする（画面を待たせ続けない）
+            if let Err(e) = guard("画像の展開", || me.run_unit(&j, &g, &u, pri)) {
+                j.set_work(&g, &u.stem, State::Error, Some(e.clone()));
+                me.fail_unit(&j, &g, &u.stem, &j.names_of(&g, &u.stem), &e);
+            }
         });
     }
 
     fn run_unit(self: &Arc<Self>, j: &Arc<Job>, g: &str, u: &Unit, pri: i64) {
         let size = self.cfg.v["thumb_size"].as_u64().unwrap_or(256) as usize;
-        let names: Vec<String> =
-            j.units.lock().unwrap().iter().find(|x| x.group == g && x.unit.stem == u.stem).map(|x| x.images.clone()).unwrap_or_default();
+        let names = j.names_of(g, &u.stem);
         let order: HashMap<String, usize> = names.iter().enumerate().map(|(i, n)| (n.clone(), i)).collect();
-        let pending = |n: &str| !j.thumbs.lock().unwrap().done.contains_key(&key(g, &u.stem, n));
+        let pending = |n: &str| !j.thumbs.hold().done.contains_key(&key(g, &u.stem, n));
         // 配った縮小の数＋1（伸ばしている間の分）。伸ばし終える前に配った分が全部済んでも、塊を「済んだ」にしない
         let left = Arc::new(AtomicU64::new(1));
         let finish = {
@@ -761,12 +766,12 @@ impl Images {
     /// CAB を伸ばして画像を返す（最近伸ばした CAB はそのまま）。画像ごとの XML（画像情報に出す・小さい）は作業場所に書く。
     fn unpacked(&self, j: &Job, g: &str, u: &Unit) -> Result<Unpacked, String> {
         let k = format!("{}|{g}|{}", j.lot.display(), u.stem);
-        if let Some(v) = self.recent.lock().unwrap().get(&k) {
+        if let Some(v) = self.recent.hold().get(&k) {
             return Ok(v);
         }
-        let lock = self.unpacking.lock().unwrap().entry(k.clone()).or_default().clone();
-        let _g = lock.lock().unwrap();
-        if let Some(v) = self.recent.lock().unwrap().get(&k) {
+        let lock = self.unpacking.hold().entry(k.clone()).or_default().clone();
+        let _g = lock.hold();
+        if let Some(v) = self.recent.hold().get(&k) {
             return Ok(v);
         }
         let data = std::fs::read(&u.path).map_err(|e| format!("CAB を読めません: {e}"))?;
@@ -781,7 +786,7 @@ impl Images {
             }
         })?;
         let v: Unpacked = Arc::new(m);
-        self.recent.lock().unwrap().put(k, v.clone());
+        self.recent.hold().put(k, v.clone());
         Ok(v)
     }
 
@@ -824,7 +829,7 @@ impl Images {
 
     /// 原寸の幅・高さ・ビット数（画像情報）。縮小画像を作ったときに控えた物、無ければ原寸の頭を読む。
     pub fn image_head(&self, j: &Job, g: &str, stem: &str, name: &str) -> (i64, i64, i64) {
-        if let Some(h) = j.thumbs.lock().unwrap().heads.get(&key(g, stem, name)) {
+        if let Some(h) = j.thumbs.hold().heads.get(&key(g, stem, name)) {
             return *h;
         }
         self.original(j, g, stem, name).map(|(_, b)| thumb::bmp_size(&b)).unwrap_or((0, 0, 0))

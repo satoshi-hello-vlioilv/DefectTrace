@@ -1,0 +1,571 @@
+{
+ "title": "版 5.7.0: 壊れたファイル・異常終了で、利用者の決めた物とアプリを失わない",
+ "rule": "2026-10-17",
+ "evaluator": "採点の係（別のエージェント。案を作っていない）。作業ツリー（未コミット・案 E を組んだ物）で cargo run -q --example faultbench を 3 回流し、残り・元・知らせの数が 3 回とも同じこと、書く時間だけが揺れること（E 0.86〜1.14ms・今 0.53〜0.56ms）を確かめた。道具の作りも読んだ: 本物の dt_core::keep を使うのは E だけで、A〜D は道具の中の真似。壊れ方 4 つは全部『保存の直後に中身が壊れる』で、『ファイルが消える』が無い（頼みには入っている。E に不利な所が測られていない）ので、同じ道具の写しに『消えた』を足して全案を測り（/tmp/claude-0/s/563643501172/scratchpad/probe-keep の fault5）、Pins・Config・Roles の本物にも消失・形違いを当てた（同 probe）。D の『書く途中の化け』を見つける利点も道具には出ない（読むときの守りが無いので順位は変わらない）。異常終了の数（0 対 7）は守り方と別に 1 度だけ測るので、A〜D の差にはせず、今だけに減点した。keep.rs・guard.rs・roles.rs・pins.rs・config.rs を読み、試験は keep 18・roles 2・pins 7・config 2・guard 1・ui の prefs 2 が通った。画像は problem-bar-1728.png・1280.png を Read で直接見た（採点者が撮った物ではなく、渡された物）。今と A・C・D は帯の無い同じ画面、B は同じ帯で『保存を止めた』と言う想定で付けた。ソースは書き換えていない。 ／2 回目は、また別の採点の係（案を作っていない。1 回目の採点者とも別）。faultbench を 3 回流し、残り・元・知らせ・置き場が 3 回とも同じことを確かめた。道具の作りも読んだ: 本物の keep を使うのは E だけで C・F・G・H は道具の中の真似。E の知らせはファイルの名前 pins.json だけで数え、前の壊れ方の知らせが同じプロセスに残るので、2 つめ以降は出ていなくても出たと数えうる（E に有利な偏り）。そこで壊れ方ごとに別の名前で測り直し、E の知らせが 5 つとも本当に出ることを確かめた（probe-keep2 の extra の I）。1 回目の採点者の確かめ（probe）を写して再び流し、extra（名簿・表示項目の要素の形違い、写しも壊れ、知らせの消え方、フォルダごと、両方壊れ）と legacy（4.x の覚えの引き継ぎ）を足した。試験は keep 4・roles 2・pins 6・config 2・guard 1・ui の prefs 2 が通った（keep:: に掛かる housekeep の 5 つも通過）。画像は渡された 4 枚を Read で直接見た（自分では撮っていない）。F・G・H は同じ帯と頁で知らせる想定、C は帯の無い画面として付けた。ソースは書き換えていない。 ／3 回目は、また別の採点の係（案を作っていない。1・2 回目の採点者とも別）。作業ツリー wtk（80674ca）で faultbench を 3 回流し、残り・元・知らせ・置き場が 3 回とも同じことを確かめた。道具の作り: E の知らせは壊れ方ごとのフォルダで数えるように直り、2 回目に指摘された数え過ぎは無い。G・I・J・K の知らせは道具の中で『知らせた』と決めてある（想定どおり）。J は 1 日に 20 個決める測り方で J に厳しい。壊すのは pins.json だけなので、ほかのファイルの穴は出ない（E に有利）。そこで probe-keep2 を wtk に向けた写し /tmp/claude-0/s/563643501172/scratchpad/probe-keep3 で probe・extra・legacy を流し直し（legacy は直す前の手順の写しなので、keep::known を見る今の手順でも測った）、more（控えも壊れ・控えを書けない など）と filt（自分のフィルタ・config の値の形）を足した。試験は --lib の keep 4（ほかに housekeep 5）・roles 2・pins 6・config 2・guard 1 が通った。ui の試験は組まず、ui の prefs.rs・desktop.rs・native.rs と images.rs の policy は読んで確かめた。画像は渡された 8 枚を Read で直接見た（自分では撮っていない）。ソースは書き換えていない。 ／作った後は、また別の採点の係（作っていない。1〜3 回目の採点者とも別）。作業ツリー wtk（d004471）で faultbench を 2 回流し、残り・元・知らせ・置き場が 2 回とも同じことを確かめた。試験は defecttrace-desktop の --lib が 115 通過・失敗 0。3 回目の確かめの写し /tmp/claude-0/s/563643501172/scratchpad/probe-built で probe・extra・legacy・filt・more を今のコードに当て直し、built（config.json の書き間違い 14 種 × 控えあり・なし、配る設定、共有のフィルタの消失・壊れ、写しの無い PC、両方壊れ、pins_meta）を足した。帯の出し直し・名簿の頁・配る版の panic の扱いは読みで確かめた。画像は渡された 8 枚を Read で直接見た（自分では撮っていない。ui は組んでいない）。値の書き方の違いを言う新しい帯の画像は無い。ソースは書き換えていない。 ／作った後の 1 回目は 78.9 点（減点 2 件: config.json の項目名の書き間違いを知らせない −3、共有のフィルタと表示の初期値が共有から消えても知らせない −3）。直した後の 2 回目は、また別の採点の係（作っていない。前の採点者のだれとも別）。作業ツリー wtk（8d168d7）で faultbench を 2 回流し、残り・元・知らせ・置き場が 2 回とも同じことを確かめた。試験は --lib が 116 通過・失敗 0。前の確かめの写し /tmp/claude-0/s/563643501172/scratchpad/probe-built2 で built・filt・more・extra を流し直し、second（項目名 28 種、共有の物をファイル・shared フォルダ・アプリのフォルダごと消す、2 台の書き合い、共有のフィルタの壊れ）を足した。画像は渡された 12 枚を Read で直接見た（自分では撮っていない。ui は組まず、読みで確かめた）。ソースは書き換えていない。 ／作った後の 2 回目は 80.9 点（減点 1 件: 共有のフォルダごと消えると、表示の初期値が知らせ無しに組み込みへ戻る −3。考えさせない 8）。その直しの 3 回目は、2 回目と同じ採点の係（作っていない）が、直した wtk（90346b9）で付けた。faultbench を 2 回流し、試験は --lib が 116 通過・失敗 0。/tmp/claude-0/s/563643501172/scratchpad/probe-built2 で second・built・filt を流し直し、third（shared から上の 5 段をそれぞれ動かして戻す × 置き場の形 2 通り、やめた後にフォルダごと消える）を足した。画像は直した帯の 4 枚を Read で直接見て、ほかの帯と名簿の頁は 2 回目に見た物で付けた。ui は組まず、帯の変更は読みで確かめた。ソースは書き換えていない。",
+ "rounds": [
+  {
+   "name": "1 回目",
+   "images": "/tmp/claude-0/s/563643501172/scratchpad/prop/v1（problem-bar-1728.png・problem-bar-1280.png）。数は faultbench 3 回と、『消えた』を足した写し・本物に当てた確かめ /tmp/claude-0/s/563643501172/scratchpad/probe-keep",
+   "self_check": "作った者が、直す前の 4 件（名簿が消えると全員開発者・pins.json の上書き・config.json の無通知・裏の仕事の異常終了で窓ごと落ちる）を再現してから E を組み、faultbench と試験で確かめ、知らせの帯を 1728・1536・1280 で見た。直したこと: 壊れた物をよけた後の 2 回目の読みが『無い』になる → 控えで書き直す。控えを読めたときだけでなく保存のたびにも書く。ただし『ファイルが消えた』を確かめていなかった（採点の係が見つけた）。",
+   "proposals": {
+    "A よけるだけ": {
+     "score": {
+      "order": 5,
+      "chunk": 5,
+      "hierarchy": 5,
+      "visual": 1,
+      "steps": 2,
+      "effortless": 2,
+      "intuitive": 3,
+      "form": 6,
+      "place": 4,
+      "layout": 7,
+      "tone": 7
+     },
+     "minus": [
+      {
+       "kind": "lost",
+       "where": "faultbench: 4 つの壊れ方とも残り 0/20（元はあるが、0 で埋まった物は中身が無く拾えない）"
+      },
+      {
+       "kind": "lost",
+       "where": "faultbench に『消えた』を足した写し（fault5）: pins.json が消えると残り 0/20・元なし・知らせ無し"
+      },
+      {
+       "kind": "hidden_state",
+       "where": "画面に何も出ない（problem-bar-1728.png の 2 段目の黄色い帯が、この案には無い）。知らせ 0/4"
+      },
+      {
+       "kind": "more_steps",
+       "where": "戻すには作業場所を自分で探し、壊れた JSON を手で直して置き直す（20 個を拾い直す）手が要る"
+      }
+     ],
+     "seen": "書く 0.47〜0.61ms（今と同じ）。残り 0/20 が 4 つとも・元あり 4/4・知らせ 0/4。上書きで消すことだけは止まるが、利用者から見れば表示項目が黙って既定に戻るのは今と同じ。元が残っていることも伝わらない"
+    },
+    "B 保存を止めて知らせる": {
+     "score": {
+      "order": 7,
+      "chunk": 7,
+      "hierarchy": 7,
+      "visual": 7,
+      "steps": 2,
+      "effortless": 3,
+      "intuitive": 4,
+      "form": 8,
+      "place": 7,
+      "layout": 8,
+      "tone": 9
+     },
+     "minus": [
+      {
+       "kind": "lost",
+       "where": "faultbench: 残り 0/20 が 4 つとも。直すまで、その間に足した物も保存されない"
+      },
+      {
+       "kind": "lost",
+       "where": "faultbench に『消えた』を足した写し（fault5）: pins.json が消えると残り 0/20・元なし・知らせ無し"
+      },
+      {
+       "kind": "more_steps",
+       "where": "戻すには作業場所を自分で探し、壊れた JSON を手で直して置き直す（20 個を拾い直す）手が要る"
+      }
+     ],
+     "seen": "書く 0.49〜0.50ms。元あり 4/4・知らせ 4/4。problem-bar の帯で起きたことは分かるが、機械が書く pins.json を利用者に手で直させる。0 で埋まった物は直しようが無く、直すまで何を決めても残らない"
+    },
+    "C 世代を 5 つ": {
+     "score": {
+      "order": 5,
+      "chunk": 5,
+      "hierarchy": 5,
+      "visual": 1,
+      "steps": 8,
+      "effortless": 7,
+      "intuitive": 5,
+      "form": 6,
+      "place": 4,
+      "layout": 7,
+      "tone": 7
+     },
+     "minus": [
+      {
+       "kind": "hidden_state",
+       "where": "画面に何も出ない（problem-bar-1728.png の 2 段目の黄色い帯が、この案には無い）。知らせ 0/4。1 つ前へ戻ったことも、最後の 1 つが消えたことも言わない"
+      }
+     ],
+     "seen": "書く 0.62〜0.72ms（今の 1.2〜1.3 倍）。残り 19/20 が 4 つとも（最後の保存 1 回分を失う）・元あり 4/4・知らせ 0/4。『消えた』でも 19/20 が戻る唯一の案。壊れた物も世代に入り、保存 5 回で押し出される。人が直す config.json の書き間違いには、何行目かを言えない"
+    },
+    "D 書いて読み返す": {
+     "score": {
+      "order": 5,
+      "chunk": 5,
+      "hierarchy": 5,
+      "visual": 1,
+      "steps": 2,
+      "effortless": 2,
+      "intuitive": 3,
+      "form": 6,
+      "place": 4,
+      "layout": 7,
+      "tone": 7
+     },
+     "minus": [
+      {
+       "kind": "lost",
+       "where": "faultbench: 4 つの壊れ方とも残り 0/20・元なし。書いた後に壊れた物には効かない"
+      },
+      {
+       "kind": "lost",
+       "where": "faultbench に『消えた』を足した写し（fault5）: pins.json が消えると残り 0/20・元なし・知らせ無し"
+      },
+      {
+       "kind": "hidden_state",
+       "where": "画面に何も出ない（problem-bar-1728.png の 2 段目の黄色い帯が、この案には無い）。知らせ 0/4"
+      }
+     ],
+     "seen": "書く 0.50〜0.55ms。残り・元・知らせとも今と同じ 0。書いた瞬間の化けは見つけられるが、一時ファイル → 付け替えの今の書き方ではそもそも起きにくく、頼み（後から壊れた・人が書き間違えた）を解かない"
+    },
+    "E 控え＋よける＋知らせ": {
+     "score": {
+      "order": 8,
+      "chunk": 8,
+      "hierarchy": 8,
+      "visual": 8,
+      "steps": 9,
+      "effortless": 8,
+      "intuitive": 9,
+      "form": 9,
+      "place": 8,
+      "layout": 8,
+      "tone": 9
+     },
+     "minus": [
+      {
+       "kind": "lost",
+       "where": "fault5・probe 1・2（keep.rs の load の NotFound の枝）: pins.json が消えると控えを見ずに初期値で始め、続く保存で控えまで初期値に上書きする（残り 0/20・控えからも消える）。config.json も、消えて 2 回目の起動で控えが配る既定に変わる"
+      },
+      {
+       "kind": "hidden_state",
+       "where": "probe 1・3: pins.json が消えて初期値に戻っても知らせは空（problems = []）。共有の roles.json が {}・null・developers が字 のときは写しを上書きして開発者 0 人（＝全員が開発者）になり、problem も lost も出ない"
+      }
+     ],
+     "seen": "faultbench: 残り 20/20・元あり・知らせ 4/4 が 4 つの壊れ方全部で、いちばん良い。書く 0.86〜1.14ms（今の約 2 倍だが体感に出ない）。異常終了 1 件でも残り 7 つが終わる。problem-bar-1728・1280: 見出しの下の黄色い帯 1 段に、何の・どのファイル・何行目何文字目・いまどう動いているか・直すボタンが 1 行に並び、1280 でも切れない。同じ帯の形（⌂ のショートカットの帯）と揃い、⚠ と字があり色だけに頼らない。惜しい所: 1 文が長い、帯が 2〜3 段重なると一覧が下がる、画像の『前に読めた設定で』と実装の『前に読めた物で』の言葉が違う。壊れた物には強いが、『消えた』の守りは名簿だけで、表示項目と設定は控えごと失う"
+    }
+   },
+   "baseline": {
+    "今（5.6.0）": {
+     "score": {
+      "order": 5,
+      "chunk": 5,
+      "hierarchy": 5,
+      "visual": 1,
+      "steps": 2,
+      "effortless": 2,
+      "intuitive": 2,
+      "form": 6,
+      "place": 4,
+      "layout": 7,
+      "tone": 7
+     },
+     "minus": [
+      {
+       "kind": "lost",
+       "where": "faultbench: 4 つの壊れ方とも残り 0/20・元なし（次の保存で上書き）。config.json の書き間違いも、配る既定で上書きする（811b7d1 の config.rs の load）"
+      },
+      {
+       "kind": "lost",
+       "where": "faultbench に『消えた』を足した写し（fault5）: pins.json が消えると残り 0/20・元なし・知らせ無し。共有の roles.json が消えると写しも消し、全員が開発者になる"
+      },
+      {
+       "kind": "lost",
+       "where": "faultbench: 異常終了 1 件で残りの仕事が 0/8。配る版は panic=abort で窓ごと落ちる"
+      },
+      {
+       "kind": "hidden_state",
+       "where": "画面に何も出ない（problem-bar-1728.png の 2 段目の黄色い帯が、この案には無い）。知らせ 0/4"
+      }
+     ],
+     "seen": "書く 0.53〜0.56ms。壊れても消えても黙って既定に戻り、元も残らない。書き間違えた人には、設定が効かない理由が分からない"
+    }
+   }
+  },
+  {
+   "name": "2 回目",
+   "images": "/tmp/claude-0/s/563643501172/scratchpad/prop/keep2（problem-bar・settings-roles-lost × 1728/1280）。数は faultbench 3 回と、本物に当てた確かめ /tmp/claude-0/s/563643501172/scratchpad/probe-keep2（probe・extra・legacy）",
+   "self_check": "作った者が、1 回目の指摘（消えた・形違い・書けないとき・BOM）を直して試験を足し、faultbench に『消えた』と、案 F・G・H・溜まり方の数を足した。帯と『権限』の頁を 1728・1280 で見て、知らせの言葉を『…を読めません: なぜ。どうしたか』の形にそろえ、『権限』の表で『外す』が枠からはみ出していたのを直した。",
+   "proposals": {
+    "C 世代を 5 つ": {
+     "score": {
+      "order": 5,
+      "chunk": 5,
+      "hierarchy": 5,
+      "visual": 1,
+      "steps": 8,
+      "effortless": 7,
+      "intuitive": 5,
+      "form": 6,
+      "place": 4,
+      "layout": 7,
+      "tone": 7
+     },
+     "minus": [
+      {
+       "kind": "hidden_state",
+       "where": "画面に何も出ない（problem-bar-1728.png の 2 段目の黄色い帯が、この案には無い）。知らせ 0/5"
+      },
+      {
+       "kind": "lost",
+       "where": "probe-keep2 の legacy（keep.rs の本物に main.rs の adopt_legacy_prefs と同じ手順を当てた）: 版 4.x の WebView2 の覚え（%LOCALAPPDATA%\\local.defecttrace.desktop\\EBWebView。消す所が無く残り続ける）がある PC で ui-prefs.json が消えると、控えを見る前に 4.x の古い値を『初めての起動』として書き、控えまで古い値で上書きする。いまのロット表の読み替えルール・保存した列の設定が知らせ無しで失われる（知らせ = []）。引き継ぎは案の外の共通の呼び手なので、守りを変える案の全部に同じに引く"
+      }
+     ],
+     "seen": "1 回目から持ち越し。書く 0.57〜0.83ms・置き場 5 個 2085B。5 つの壊れ方とも残り 19/20（最後の保存 1 回分を失う）・知らせ 0/5。守りはあるが、1 つ前へ戻ったことを言わない"
+    },
+    "E 控え＋よける＋知らせ": {
+     "score": {
+      "order": 8,
+      "chunk": 8,
+      "hierarchy": 8,
+      "visual": 8,
+      "steps": 9,
+      "effortless": 9,
+      "intuitive": 9,
+      "form": 9,
+      "place": 8,
+      "layout": 8,
+      "tone": 9
+     },
+     "minus": [
+      {
+       "kind": "lost",
+       "where": "probe-keep2 の legacy（keep.rs の本物に main.rs の adopt_legacy_prefs と同じ手順を当てた）: 版 4.x の WebView2 の覚え（%LOCALAPPDATA%\\local.defecttrace.desktop\\EBWebView。消す所が無く残り続ける）がある PC で ui-prefs.json が消えると、控えを見る前に 4.x の古い値を『初めての起動』として書き、控えまで古い値で上書きする。いまのロット表の読み替えルール・保存した列の設定が知らせ無しで失われる（知らせ = []）。引き継ぎは案の外の共通の呼び手なので、守りを変える案の全部に同じに引く"
+      },
+      {
+       "kind": "hidden_state",
+       "where": "共有の roles.json が消えた・壊れたことは、設定の『権限』の頁を開いた開発者にしか見えない（settings-roles-lost-1728・1280）。roles.rs は keep の知らせに出さず、画面の上の帯には何も出ない（\"lost\" を読むのは ui/src/views/settings/roles.rs だけ）。その間、写しの無い PC では全員が開発者になる"
+      }
+     ],
+     "seen": "faultbench: 5 つの壊れ方とも残り 20/20・知らせ 5/5・置き場 1 個 492B。書く 1.02〜1.17ms（全案でいちばん遅いが体感に出ない）。1 回目の欠陥は直った（probe を再び流した: pins.json・config.json が消えても控えから戻り、控えも残り、知らせが出る。roles.json の {}・null・[]・\"x\"・developers が字・壊れ・空の 7 つとも写しの sato で決め続ける）。problem-bar は 1280 でも 1 段に収まり、言葉も実装とそろった。settings-roles-lost は同じ黄色の箱で、起きたこと・困ること・直すボタンが隣り合い 1 手で直る。点は引かないが残る所: 控えも本体も形は外側だけを見る（pins.json が [1,2] だと 0 個になり控えも空で上書き、名簿の developers が [1,2] や [{…}] だと全員が開発者で写しも上書き。どちらも知らせ無し）／共有の名簿が消え、この PC の写しも壊れていると全員が開発者（unknown=false）／housekeep.json は images.rs の policy が keep を通さずに読むので、壊れている間は黙って既定の量で片付ける／壊れた知らせの後に保存が 1 度失敗して成功すると、壊れた知らせごと消える／保存できない知らせは字が長く、狭い窓では『閉じると元に戻ります』が … で切れる見込みで、残した物が無いのにボタンは『残した場所を開く』（読みで。画像は無い）"
+    },
+    "F 世代 5＋よける＋知らせ": {
+     "score": {
+      "order": 8,
+      "chunk": 8,
+      "hierarchy": 8,
+      "visual": 8,
+      "steps": 8,
+      "effortless": 7,
+      "intuitive": 8,
+      "form": 9,
+      "place": 8,
+      "layout": 8,
+      "tone": 9
+     },
+     "minus": [
+      {
+       "kind": "lost",
+       "where": "probe-keep2 の legacy（keep.rs の本物に main.rs の adopt_legacy_prefs と同じ手順を当てた）: 版 4.x の WebView2 の覚え（%LOCALAPPDATA%\\local.defecttrace.desktop\\EBWebView。消す所が無く残り続ける）がある PC で ui-prefs.json が消えると、控えを見る前に 4.x の古い値を『初めての起動』として書き、控えまで古い値で上書きする。いまのロット表の読み替えルール・保存した列の設定が知らせ無しで失われる（知らせ = []）。引き継ぎは案の外の共通の呼び手なので、守りを変える案の全部に同じに引く"
+      },
+      {
+       "kind": "hidden_state",
+       "where": "共有の roles.json が消えた・壊れたことは、設定の『権限』の頁を開いた開発者にしか見えない（settings-roles-lost-1728・1280）。roles.rs は keep の知らせに出さず、画面の上の帯には何も出ない（\"lost\" を読むのは ui/src/views/settings/roles.rs だけ）。その間、写しの無い PC では全員が開発者になる"
+      }
+     ],
+     "seen": "書く 0.64〜0.79ms（世代の写しはディスクに届くのを待たないので、その分 E より速く出る）・置き場 5 個 2085B。残り 19/20 が 5 つとも・知らせ 5/5。E と同じ帯で言えるが、最後に決めた 1 つを必ず失い、決め直す手が要る。間違えて保存した物より前へ戻れる利点はあるが、選んで戻す画面が無い"
+    },
+    "G 追記の記録から作り直す": {
+     "score": {
+      "order": 8,
+      "chunk": 8,
+      "hierarchy": 8,
+      "visual": 8,
+      "steps": 9,
+      "effortless": 8,
+      "intuitive": 8,
+      "form": 9,
+      "place": 7,
+      "layout": 8,
+      "tone": 9
+     },
+     "minus": [
+      {
+       "kind": "lost",
+       "where": "probe-keep2 の legacy（keep.rs の本物に main.rs の adopt_legacy_prefs と同じ手順を当てた）: 版 4.x の WebView2 の覚え（%LOCALAPPDATA%\\local.defecttrace.desktop\\EBWebView。消す所が無く残り続ける）がある PC で ui-prefs.json が消えると、控えを見る前に 4.x の古い値を『初めての起動』として書き、控えまで古い値で上書きする。いまのロット表の読み替えルール・保存した列の設定が知らせ無しで失われる（知らせ = []）。引き継ぎは案の外の共通の呼び手なので、守りを変える案の全部に同じに引く"
+      },
+      {
+       "kind": "hidden_state",
+       "where": "共有の roles.json が消えた・壊れたことは、設定の『権限』の頁を開いた開発者にしか見えない（settings-roles-lost-1728・1280）。roles.rs は keep の知らせに出さず、画面の上の帯には何も出ない（\"lost\" を読むのは ui/src/views/settings/roles.rs だけ）。その間、写しの無い PC では全員が開発者になる"
+      }
+     ],
+     "seen": "書く 0.69〜0.96ms。残り 20/20・知らせ 5/5 で E と並ぶ。記録は 20 回の保存で 2615B と E の 5 倍で、保存のたびに全部を 1 行足すので使うほど伸び、切り詰める決まりが要る（何度も書く画面の覚えには合わない）。人が開いて拾うには読みにくく、同じ物が 2 つの形で置かれる"
+    },
+    "H 別の場所へ控えを送る": {
+     "score": {
+      "order": 8,
+      "chunk": 8,
+      "hierarchy": 8,
+      "visual": 8,
+      "steps": 9,
+      "effortless": 7,
+      "intuitive": 6,
+      "form": 9,
+      "place": 6,
+      "layout": 8,
+      "tone": 9
+     },
+     "minus": [
+      {
+       "kind": "lost",
+       "where": "probe-keep2 の legacy（keep.rs の本物に main.rs の adopt_legacy_prefs と同じ手順を当てた）: 版 4.x の WebView2 の覚え（%LOCALAPPDATA%\\local.defecttrace.desktop\\EBWebView。消す所が無く残り続ける）がある PC で ui-prefs.json が消えると、控えを見る前に 4.x の古い値を『初めての起動』として書き、控えまで古い値で上書きする。いまのロット表の読み替えルール・保存した列の設定が知らせ無しで失われる（知らせ = []）。引き継ぎは案の外の共通の呼び手なので、守りを変える案の全部に同じに引く"
+      },
+      {
+       "kind": "hidden_state",
+       "where": "共有の roles.json が消えた・壊れたことは、設定の『権限』の頁を開いた開発者にしか見えない（settings-roles-lost-1728・1280）。roles.rs は keep の知らせに出さず、画面の上の帯には何も出ない（\"lost\" を読むのは ui/src/views/settings/roles.rs だけ）。その間、写しの無い PC では全員が開発者になる"
+      }
+     ],
+     "seen": "書く 0.91〜1.04ms（道具では隣のフォルダ。本物の共有はもっと遅い）。残り 20/20・知らせ 5/5。作業場所のフォルダごと消えたときに残るのはこの案だけ（E は probe-keep2 の F で u1=false・知らせ無しを確かめた）。ただし共有に届かない間は控えが古くなり、戻した中身が古いことに気づきにくい。人の設定を共有へ出し、フォルダを消して初めからやり直しても前の設定が戻る"
+    }
+   },
+   "baseline": {
+    "今（5.6.0）": {
+     "score": {
+      "order": 5,
+      "chunk": 5,
+      "hierarchy": 5,
+      "visual": 1,
+      "steps": 2,
+      "effortless": 2,
+      "intuitive": 2,
+      "form": 6,
+      "place": 4,
+      "layout": 7,
+      "tone": 7
+     },
+     "minus": [
+      {
+       "kind": "lost",
+       "where": "faultbench: 消えた以外の 4 つの壊れ方とも残り 0/20・元なし（次の保存で上書き）"
+      },
+      {
+       "kind": "lost",
+       "where": "faultbench の『消えた』: 残り 0/20。共有の roles.json が消えると写しも消し、全員が開発者になる"
+      },
+      {
+       "kind": "lost",
+       "where": "faultbench: 異常終了 1 件で残りの仕事が 0/8。配る版は panic=abort で窓ごと落ちる"
+      },
+      {
+       "kind": "hidden_state",
+       "where": "画面に何も出ない（problem-bar-1728.png の 2 段目の黄色い帯が、この案には無い）。知らせ 0/5"
+      }
+     ],
+     "seen": "書く 0.38〜0.53ms。5 つの壊れ方とも残り 0/20・知らせ 0/5。1 回目と同じ"
+    }
+   }
+  },
+  {
+   "name": "3 回目",
+   "images": "/tmp/claude-0/s/563643501172/scratchpad/prop/keep3（problem-bar・problem-roles・problem-save・settings-roles-lost × 1728/1280）。数は faultbench 3 回と、本物に当てた確かめ /tmp/claude-0/s/563643501172/scratchpad/probe-keep3（probe・extra・legacy・more・filt）",
+   "self_check": "作った者が、2 回目の指摘（版 4.x の覚え・名簿の帯・[1,2] の形・写しまで壊れた名簿・housekeep.json・知らせの消え方・帯の長さ）を直し、faultbench の偏り（知らせの数え方・世代の写しがディスクを待たない）を直して案 I・J・K を足した。帯 3 種と『権限』の頁を 1728・1280 で見て、1280 でも 1 段に収まることを確かめた。",
+   "proposals": {
+    "E 控え＋よける＋知らせ（直した物）": {
+     "score": {
+      "order": 8,
+      "chunk": 8,
+      "hierarchy": 8,
+      "visual": 8,
+      "steps": 9,
+      "effortless": 9,
+      "intuitive": 9,
+      "form": 9,
+      "place": 8,
+      "layout": 8,
+      "tone": 9
+     },
+     "minus": [
+      {
+       "kind": "lost",
+       "where": "probe-keep3 の filt（filters.rs の Store の本物）: 利用者が作った『自分』のフィルタ filters.json は keep::load・save を通らず控えが無い。20 個作って消すと残り 0/20・帯の知らせ無しで、次の保存も通る。形が違う（{\"_\":1}）ときも残り 0/20 で、知らせ無しに上書き。途中で切れた・0 で埋まったときは残り 0/20 で、上書きは断り理由はフィルタの窓にだけ出る。守りに入れていないのは読み手の側なので、どの案にも同じに引く"
+      },
+      {
+       "kind": "hidden_state",
+       "where": "probe-keep3 の filt・extra の E（config.rs の load は Value::is_object だけを見る）: 人が直す config.json で release_users を配列でなく字（\"sato\"）で書くと、JSON としては読めるので知らせが出ず、開発者 0 人の扱いで全員が開発者になり（developer=true）、控えも書き間違いで上書きする。値の形の確かめは守り方と別の所なので、どの案にも同じに引く"
+      }
+     ],
+     "seen": "faultbench 3 回とも 5 つの壊れ方で残り 20/20・元が残る・知らせ 5/5・置き場 1 個 492B。書く 0.86〜1.16ms（今の約 2 倍。体感に出ない）。2 回目に減点・指摘された 7 件は本物に当てて直ったことを確かめた: 4.x の覚えは控えがあれば引き継がず控えから戻る／名簿が無くなった・壊れたことが開発者の帯に出て 1 手で『権限』へ行ける（problem-roles）／pins の [1,2]・[null]・[[]] は控えから戻る／名簿の [1,2]・[{…}] は写しで決め、写しまで壊れても全員開発者にならない（unknown）／housekeep.json も keep を通る（読みで）／残せない知らせが解けても壊れた知らせは残る／残せない帯は 1280 でも切れず、ボタンも『フォルダを開く』（problem-save）。画像 8 枚に切れ・重なり・折れは無い。点は引かないが残る所: classes.json・scales.json・ui-prefs.json は {…} かだけを見るので、{} などに変わると控えも上書き・知らせ無し（道具の『中身の形が違う』は配列の pins.json だけに当てている）／本体が消え控えも壊れていると知らせ無しで初期値（more の a）／控えを書けないことは記録にも残らない（more の d）／帯を閉じると同じファイルの『残せません』は開き直すまで二度と出ない（hidden を戻さない。読みで）／残せない知らせは最大 20 秒遅れる／使用中で開けないときの帯は字が長く、狭い窓では大事な終わりが … になる見込み（画像なし）／作業場所ごと消えると戻らず知らせも無い（extra の F）"
+    },
+    "G 追記の記録から作り直す": {
+     "score": {
+      "order": 8,
+      "chunk": 8,
+      "hierarchy": 8,
+      "visual": 8,
+      "steps": 9,
+      "effortless": 8,
+      "intuitive": 8,
+      "form": 9,
+      "place": 7,
+      "layout": 8,
+      "tone": 9
+     },
+     "minus": [
+      {
+       "kind": "lost",
+       "where": "probe-keep3 の filt（filters.rs の Store の本物）: 利用者が作った『自分』のフィルタ filters.json は keep::load・save を通らず控えが無い。20 個作って消すと残り 0/20・帯の知らせ無しで、次の保存も通る。形が違う（{\"_\":1}）ときも残り 0/20 で、知らせ無しに上書き。途中で切れた・0 で埋まったときは残り 0/20 で、上書きは断り理由はフィルタの窓にだけ出る。守りに入れていないのは読み手の側なので、どの案にも同じに引く"
+      },
+      {
+       "kind": "hidden_state",
+       "where": "probe-keep3 の filt・extra の E（config.rs の load は Value::is_object だけを見る）: 人が直す config.json で release_users を配列でなく字（\"sato\"）で書くと、JSON としては読めるので知らせが出ず、開発者 0 人の扱いで全員が開発者になり（developer=true）、控えも書き間違いで上書きする。値の形の確かめは守り方と別の所なので、どの案にも同じに引く"
+      }
+     ],
+     "seen": "同じ帯・同じ頁で知らせる想定。残り 20/20・知らせ 5/5 で E と並び、書く 0.77〜0.84ms。置き場は 20 回の保存で 2615B と E の 5 倍で、保存のたびに全部を 1 行足すので切り詰める決まりが要る（何度も書く画面の覚えに合わない）。同じ物が 2 つの形で置かれ、人が拾うには読みにくい"
+    },
+    "I 2 つのファイルへ交互に書く": {
+     "score": {
+      "order": 8,
+      "chunk": 8,
+      "hierarchy": 8,
+      "visual": 8,
+      "steps": 8,
+      "effortless": 7,
+      "intuitive": 7,
+      "form": 9,
+      "place": 7,
+      "layout": 8,
+      "tone": 9
+     },
+     "minus": [
+      {
+       "kind": "lost",
+       "where": "probe-keep3 の filt（filters.rs の Store の本物）: 利用者が作った『自分』のフィルタ filters.json は keep::load・save を通らず控えが無い。20 個作って消すと残り 0/20・帯の知らせ無しで、次の保存も通る。形が違う（{\"_\":1}）ときも残り 0/20 で、知らせ無しに上書き。途中で切れた・0 で埋まったときは残り 0/20 で、上書きは断り理由はフィルタの窓にだけ出る。守りに入れていないのは読み手の側なので、どの案にも同じに引く"
+      },
+      {
+       "kind": "hidden_state",
+       "where": "probe-keep3 の filt・extra の E（config.rs の load は Value::is_object だけを見る）: 人が直す config.json で release_users を配列でなく字（\"sato\"）で書くと、JSON としては読めるので知らせが出ず、開発者 0 人の扱いで全員が開発者になり（developer=true）、控えも書き間違いで上書きする。値の形の確かめは守り方と別の所なので、どの案にも同じに引く"
+      }
+     ],
+     "seen": "同じ帯・同じ頁で知らせる想定。書く 0.42〜0.57ms で守る案ではいちばん速い（今と同じ）・置き場 1 個 467B。ただし 5 つとも残り 19/20 で、最後に決めた 1 つを必ず失い決め直す手が要る。本当に交互に書くと、どちらが今の中身か名前で分からず、人が直す config.json（メモ帳で直す）には使えないので、守り方が 2 通りになる。道具では本体の名前を常に新しい方にした真似で、付け替えの間に止まると本体が無い時がある"
+    },
+    "J 日ごとの写し": {
+     "score": {
+      "order": 8,
+      "chunk": 8,
+      "hierarchy": 8,
+      "visual": 8,
+      "steps": 5,
+      "effortless": 5,
+      "intuitive": 5,
+      "form": 9,
+      "place": 7,
+      "layout": 8,
+      "tone": 9
+     },
+     "minus": [
+      {
+       "kind": "lost",
+       "where": "faultbench: 5 つの壊れ方とも残り 1/20（その日の初めの写しより後に決めた 19 個を失う）。道具は 1 日のうちに 20 個決めるので、この案にいちばん厳しい測り方。普段でも、その日に決めた物は全部失う"
+      },
+      {
+       "kind": "lost",
+       "where": "probe-keep3 の filt（filters.rs の Store の本物）: 利用者が作った『自分』のフィルタ filters.json は keep::load・save を通らず控えが無い。20 個作って消すと残り 0/20・帯の知らせ無しで、次の保存も通る。形が違う（{\"_\":1}）ときも残り 0/20 で、知らせ無しに上書き。途中で切れた・0 で埋まったときは残り 0/20 で、上書きは断り理由はフィルタの窓にだけ出る。守りに入れていないのは読み手の側なので、どの案にも同じに引く"
+      },
+      {
+       "kind": "hidden_state",
+       "where": "probe-keep3 の filt・extra の E（config.rs の load は Value::is_object だけを見る）: 人が直す config.json で release_users を配列でなく字（\"sato\"）で書くと、JSON としては読めるので知らせが出ず、開発者 0 人の扱いで全員が開発者になり（developer=true）、控えも書き間違いで上書きする。値の形の確かめは守り方と別の所なので、どの案にも同じに引く"
+      }
+     ],
+     "seen": "同じ帯・同じ頁で知らせる想定。書く 0.42〜0.60ms・置き場 1 個 26B。前の日までの物は残り、間違えて保存した物より前へ戻れる利点はあるが、決めた直後に壊れるとその日の分が戻らず、帯で言われても自分で決め直すしかない"
+    },
+    "K 控え＋別の場所にも控え": {
+     "score": {
+      "order": 8,
+      "chunk": 8,
+      "hierarchy": 8,
+      "visual": 8,
+      "steps": 9,
+      "effortless": 7,
+      "intuitive": 6,
+      "form": 9,
+      "place": 6,
+      "layout": 8,
+      "tone": 9
+     },
+     "minus": [
+      {
+       "kind": "lost",
+       "where": "probe-keep3 の filt（filters.rs の Store の本物）: 利用者が作った『自分』のフィルタ filters.json は keep::load・save を通らず控えが無い。20 個作って消すと残り 0/20・帯の知らせ無しで、次の保存も通る。形が違う（{\"_\":1}）ときも残り 0/20 で、知らせ無しに上書き。途中で切れた・0 で埋まったときは残り 0/20 で、上書きは断り理由はフィルタの窓にだけ出る。守りに入れていないのは読み手の側なので、どの案にも同じに引く"
+      },
+      {
+       "kind": "hidden_state",
+       "where": "probe-keep3 の filt・extra の E（config.rs の load は Value::is_object だけを見る）: 人が直す config.json で release_users を配列でなく字（\"sato\"）で書くと、JSON としては読めるので知らせが出ず、開発者 0 人の扱いで全員が開発者になり（developer=true）、控えも書き間違いで上書きする。値の形の確かめは守り方と別の所なので、どの案にも同じに引く"
+      }
+     ],
+     "seen": "同じ帯・同じ頁で知らせる想定。残り 20/20・知らせ 5/5。作業場所ごと消えても残るのはこの案だけ。書く 1.46〜1.92ms でいちばん遅く、道具では隣のフォルダなので本物の共有では保存がもっと待たされる（道具の中では書けないと止まる）。共有に届かない間は送った控えが古くなり、人の設定を共有へ出す。初めからやり直したくて作業場所を消しても前の設定が戻る。2 か所の控えのどちらで戻したかも言う必要がある"
+    }
+   },
+   "baseline": {
+    "今（5.6.0）": {
+     "score": {
+      "order": 5,
+      "chunk": 5,
+      "hierarchy": 5,
+      "visual": 1,
+      "steps": 2,
+      "effortless": 2,
+      "intuitive": 2,
+      "form": 6,
+      "place": 4,
+      "layout": 7,
+      "tone": 7
+     },
+     "minus": [
+      {
+       "kind": "lost",
+       "where": "faultbench: 消えた以外の 4 つの壊れ方とも残り 0/20・元なし（次の保存で上書き）"
+      },
+      {
+       "kind": "lost",
+       "where": "faultbench の『消えた』: 残り 0/20。共有の roles.json が消えると写しも消し、全員が開発者になる"
+      },
+      {
+       "kind": "lost",
+       "where": "faultbench: 異常終了 1 件で残りの仕事が 0/8。配る版は panic=abort で窓ごと落ちる"
+      },
+      {
+       "kind": "hidden_state",
+       "where": "画面に何も出ない（problem-bar-1728.png の 2 段目の黄色い帯が、この案には無い）。知らせ 0/5"
+      },
+      {
+       "kind": "lost",
+       "where": "probe-keep3 の filt（filters.rs の Store の本物）: 利用者が作った『自分』のフィルタ filters.json は keep::load・save を通らず控えが無い。20 個作って消すと残り 0/20・帯の知らせ無しで、次の保存も通る。形が違う（{\"_\":1}）ときも残り 0/20 で、知らせ無しに上書き。途中で切れた・0 で埋まったときは残り 0/20 で、上書きは断り理由はフィルタの窓にだけ出る。守りに入れていないのは読み手の側なので、どの案にも同じに引く"
+      },
+      {
+       "kind": "hidden_state",
+       "where": "probe-keep3 の filt・extra の E（config.rs の load は Value::is_object だけを見る）: 人が直す config.json で release_users を配列でなく字（\"sato\"）で書くと、JSON としては読めるので知らせが出ず、開発者 0 人の扱いで全員が開発者になり（developer=true）、控えも書き間違いで上書きする。値の形の確かめは守り方と別の所なので、どの案にも同じに引く"
+      }
+     ],
+     "seen": "書く 0.49〜0.59ms。5 つの壊れ方とも残り 0/20・知らせ 0/5。前の回と同じ点で、今回見つけた 2 件（フィルタ・config の値の形）は今にもあるので同じに引いた"
+    }
+   }
+  }
+ ],
+ "built": {
+  "name": "作った後（3 回目）",
+  "images": "/tmp/claude-0/s/563643501172/scratchpad/prop/built（problem-shared・problem-bar × 1728/1280）。変えていない所は 2 回目に見た prop/keep4（problem-name・problem-roles・problem-save × 1728/1280）と prop/keep3（settings-roles-lost × 1728/1280）。数は faultbench 2 回と、本物に当てた確かめ /tmp/claude-0/s/563643501172/scratchpad/probe-built2（third・second・built・filt）",
+  "result": {
+   "score": {
+    "order": 8,
+    "chunk": 8,
+    "hierarchy": 8,
+    "visual": 8,
+    "steps": 9,
+    "effortless": 9,
+    "intuitive": 9,
+    "form": 9,
+    "place": 8,
+    "layout": 8,
+    "tone": 9
+   },
+   "minus": [],
+   "seen": "faultbench は 2 回とも 5 つの壊れ方で残り 20/20・元が残る・知らせ 5/5・置き場 1 個 492B、書く 0.86〜1.09ms（今 0.35〜0.45ms）。異常終了 1 件で残り 7/8 が終わる（今は 0）。前の減点は本物に当てて直ったことを確かめた: shared フォルダごと・アプリのフォルダごと消しても、開発者の初期値 3 個とフィルタは写しで続き、写しは消えず、初期値・既定のフィルタ・共有のフィルタの 3 つとも知らせが出る。戻すと知らせは消える。もっと上（置き場ごと・その上）を動かしても写しは消えず、戻せば元どおり。開発者がやめた初期値は、その後フォルダごと消えても戻ってこない。帯の言葉は既定と共有で分かれ、それぞれだれが何をすると戻るかを正しく言う。直らないボタンは無くなり、problem-shared は 1280 でも 1 段（考えさせないを 9 に戻した）。人が直す config.json の帯のボタンは残っている（problem-bar）。項目名の書き間違いの知らせも変わらず効く。点は引かないが残る所: 3 字以上違う名前（release_uesr）や別の言葉（developers・users・release）は言わず、名簿が共有に無ければ全員が開発者になり、控えも上書き（言わないのは設計の判断で、2 つ重なる打ち間違いはまれ）／同じ項目を 2 度書くと後の方だけが黙って効く／equipments・calculation の中の名前と値の間違いは言わない／控えがまだ無い PC で release_users を書き間違えると全員が開発者（帯は出る）／写しの無い新しい PC では名簿が消えていると全員が開発者（写しのある開発者の帯が言う）／版 5.6.0 の PC で初期値をやめると印が無く、5.7.0 の PC では『無くなった』と言って写しで続く（版が混ざる間だけ。コードの読みで）／共有のフィルタが壊れたときはフィルタの窓だけで言い、写しは使わず 0 個になる（上書きは断る）／pins.json が []・pins_meta.json が {}・ui-prefs.json が {} に変わると控えも上書き／作業場所ごと消えると戻らず知らせも無い／置き場の上の 3 段（shared・アプリ・置き場）が全部見えないときは、届かないのと見分けが付かないので知らせず、写しで続く／やめた時に開いていなかった PC は、その後 shared ごと消えると印も無くなるので、やめた初期値で続ける（コードの読みで。まれ）／初期値の帯には設定へ行くボタンが無く、名簿の帯（『名簿を置き直す…』）と違う"
+  }
+ }
+}

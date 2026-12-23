@@ -11,6 +11,7 @@
 
 use crate::app::App;
 use crate::dat;
+use crate::guard::Hold;
 use crate::lot::{self, name_of, LotRes};
 use crate::lotstore;
 use crate::pyfmt::natcmp;
@@ -238,7 +239,7 @@ pub fn values(app: &App, paths: &[String], cols: &[Value], refresh: bool, cached
                         Err(e) => json!({"error": e}),
                     }
                 };
-                out.lock().unwrap().insert(p.clone(), v);
+                out.hold().insert(p.clone(), v);
             });
         }
     });

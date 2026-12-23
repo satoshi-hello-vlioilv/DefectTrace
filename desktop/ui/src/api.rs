@@ -10,6 +10,7 @@
 //! ```
 
 use dt_core::app::Reply;
+use dt_core::guard::guard;
 use gpui::{App, Global, Image, ImageFormat, Task};
 use serde_json::Value;
 use std::sync::Arc;
@@ -59,10 +60,15 @@ pub fn json_of(r: Reply) -> Res<Value> {
 }
 
 impl Api {
+    /// 問い合わせる。答える側が途中で止まっても（panic）、窓は続け、その問い合わせだけを失敗にする。
+    fn call(&self, method: &str, path: &str, query: &str, body: &[u8]) -> Reply {
+        guard(&format!("処理（{path}）"), || self.0.call(method, path, query, body)).unwrap_or_else(|e| Reply::error(500, &e))
+    }
+
     /// 今の糸で答えを待つ（小さな問い合わせ・試験だけ。画面からは get・send を使う）。
     pub fn call_json(&self, method: &str, path: &str, query: &str, body: Option<&Value>) -> Res<Value> {
         let body = body.map(|b| serde_json::to_vec(b).unwrap_or_default()).unwrap_or_default();
-        json_of(self.0.call(method, path, query, &body))
+        json_of(self.call(method, path, query, &body))
     }
 
     /// GET（裏の糸で）。
@@ -94,14 +100,14 @@ impl Api {
     /// 本文がバイトのまま（ZIP を置く など）。query も渡せる。
     pub fn send_bytes(&self, cx: &App, method: &str, path: &str, query: String, body: Vec<u8>) -> Task<Res<Value>> {
         let (me, method, path) = (self.clone(), method.to_string(), path.to_string());
-        cx.background_executor().spawn(async move { json_of(me.0.call(&method, &path, &query, &body)) })
+        cx.background_executor().spawn(async move { json_of(me.call(&method, &path, &query, &body)) })
     }
 
     /// 画像（/thumb・/img）を GPUI の画像にする（裏の糸で。形は答えの Content-Type から）。
     pub fn image(&self, cx: &App, path: &str, query: String) -> Task<Res<Arc<Image>>> {
         let (me, path) = (self.clone(), path.to_string());
         cx.background_executor().spawn(async move {
-            let r = me.0.call("GET", &path, &query, &[]);
+            let r = me.call("GET", &path, &query, &[]);
             if r.status >= 400 {
                 return Err(json_of(r).err().unwrap_or_default());
             }
@@ -126,6 +132,22 @@ fn format_of(ctype: &str, body: &[u8]) -> ImageFormat {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stopped_answer_is_only_an_error() {
+        struct Stops;
+        impl Backend for Stops {
+            fn call(&self, _: &str, path: &str, _: &str, _: &[u8]) -> Reply {
+                if path == "/api/bad" {
+                    panic!("試験");
+                }
+                Reply::json(&serde_json::json!({"ok": true}))
+            }
+        }
+        let a = Api(Arc::new(Stops));
+        assert!(a.call_json("GET", "/api/bad", "", None).unwrap_err().contains("途中で止まりました"));
+        assert_eq!(a.call_json("GET", "/api/good", "", None).unwrap()["ok"], true);
+    }
 
     #[test]
     fn query_round_trips_through_the_core_parser() {

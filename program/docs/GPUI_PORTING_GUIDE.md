@@ -57,7 +57,7 @@ opt-level = 3
 lto = true
 codegen-units = 1
 strip = true
-panic = "abort"
+# panic = "abort" は書かない（裏の仕事の 1 つの異常終了で、窓ごと落ちる。desktop/src/guard.rs で受け止める）
 ```
 
 - `debug = false` を入れないと、試しの exe が 1 GB を超える（下のトラブル事例）。自分の箱のデバッグ情報は残る。

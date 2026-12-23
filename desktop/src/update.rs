@@ -17,6 +17,7 @@
 //! ```
 //! ここは窓に依らない処理だけ（試験から直に呼ぶ）。窓の係（裏の糸・画面への答え）は src/updater.rs。
 
+pub use crate::keep::{read_json, rename_patiently, write_json};
 use crate::release::{self, newer, parse_version, Release, Scan};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -26,10 +27,6 @@ use std::time::{Duration, UNIX_EPOCH};
 
 /// 展開してよい大きさ（これを超える ZIP は断る）。
 pub const MAX_BYTES: u64 = 1 << 30;
-/// 使用中（ウイルス対策の検査・終わる途中のプロセス）で断られた名前の付け替えを待つ長さ。
-const BUSY_WAIT: Duration = Duration::from_millis(3000);
-const BUSY_STEP: Duration = Duration::from_millis(150);
-
 /// 作業場所の中の置き場。
 #[derive(Debug, Clone)]
 pub struct Paths {
@@ -70,24 +67,6 @@ impl Paths {
     pub fn source_record(&self) -> PathBuf {
         self.work().join("source.json")
     }
-}
-
-pub fn read_json(p: &Path) -> Option<Value> {
-    let b = std::fs::read(p).ok()?;
-    serde_json::from_slice(b.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&b)).ok()
-}
-
-/// JSON を書く（一時ファイル → 名前の付け替え。途中で止まっても前か後のどちらか）。
-pub fn write_json(p: &Path, v: &Value) -> Result<(), String> {
-    if let Some(d) = p.parent() {
-        std::fs::create_dir_all(d).map_err(|e| format!("{} を作れません: {e}", d.display()))?;
-    }
-    let tmp = p.with_extension(format!("tmp-{}", std::process::id()));
-    std::fs::write(&tmp, serde_json::to_vec_pretty(v).unwrap_or_default()).map_err(|e| format!("{} を書けません: {e}", tmp.display()))?;
-    std::fs::rename(&tmp, p).map_err(|e| {
-        let _ = std::fs::remove_file(&tmp);
-        format!("{} を書けません: {e}", p.display())
-    })
 }
 
 /// アプリの版（program/app/version.json の version）。版 4.8.0 までの配る形は version.json を持たないので、
@@ -265,21 +244,6 @@ pub fn stage_release(p: &Paths, rel: &Release, app_id: &str, progress: &dyn Fn(&
     })();
     clean();
     result
-}
-
-/// 名前の付け替え。「使用中」（Windows の 5・32・33）だけは BUSY_WAIT まで待ってやり直す。
-pub fn rename_patiently(from: &Path, to: &Path) -> std::io::Result<()> {
-    let mut waited = Duration::ZERO;
-    loop {
-        match std::fs::rename(from, to) {
-            Ok(()) => return Ok(()),
-            Err(e) if matches!(e.raw_os_error(), Some(5 | 32 | 33)) && waited < BUSY_WAIT => {
-                std::thread::sleep(BUSY_STEP);
-                waited += BUSY_STEP;
-            }
-            Err(e) => return Err(e),
-        }
-    }
 }
 
 /// フォルダ new を app に据える（今の app は old へ。途中で失敗したら戻す）。

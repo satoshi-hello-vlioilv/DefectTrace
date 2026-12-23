@@ -45,3 +45,9 @@ WebView も要らない。
 無ければ配る物の `program/config/config.json` を写して作る。版 3.8 の config.json の項目はそのまま使える（`port` は使わない）。足した項目:
 `update_source`（更新の置き場）・`release_users`（配布できる人。空ならだれでも）・`memory_mb`・`workers`（0 = 芯の数）。
 表示項目（`pins.json`）も同じ場所に置く（版 3.8 の pins.json を写せばそのまま使える）。
+
+**壊れたとき**（`desktop/src/keep.rs`）: 利用者の決めた物（`config.json`・`pins.json`・`filters.json`・`ui-prefs.json`・`classes.json`・`scales.json`・`housekeep.json`）は、
+読めたとき・書いたときに控えを `backup\<名前>` に置き、壊れていたり消えていたりしたら控えで続ける（初めからにするときは控えも消す）。壊れた物は消さず `backup\<名前>.broken-<日時>` へ移す（新しい 5 つまで）。
+人が直す `config.json` はその場に置いたまま、何行目かを画面の帯で知らせる（直して開き直すと反映される）。
+
+**異常終了（panic）**（`desktop/src/guard.rs`）: 画像 1 枚・問い合わせ 1 回の仕事の中で受け止め、窓は続ける。場所と理由は `logs\desktop.log` の `PANIC` の行に残る。

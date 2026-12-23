@@ -64,3 +64,11 @@ fn desktop_has_the_same_version() {
         "desktop/Cargo.toml と desktop/ui/Cargo.toml の version をアプリの版に合わせてください"
     );
 }
+
+/// 配る版が panic を巻き戻す作りであること（abort だと、1 つの仕事の異常終了を src/guard.rs で受け止められず、窓ごと落ちる）。
+#[test]
+fn release_build_unwinds() {
+    let text = std::fs::read_to_string(version::repo().join("desktop/Cargo.toml")).unwrap();
+    let on = |l: &str| l.split('#').next().unwrap().replace(' ', "").starts_with("panic=\"abort\"");
+    assert!(!text.lines().any(on), "Cargo.toml の profile に panic = \"abort\" を書かない");
+}

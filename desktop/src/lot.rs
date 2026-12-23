@@ -4,6 +4,7 @@
 use crate::cache::Lru;
 use crate::config::Config;
 use crate::dat::{self, Dat, Rec, V};
+use crate::guard::Hold;
 use crate::pyfmt::{fixed, fmt_float, natcmp, py_repr, round_to};
 use crate::xml;
 use regex::Regex;
@@ -436,14 +437,14 @@ impl LotRes {
     /// .dat を読む（ロットごとに覚える）。
     /// 覚えの重さ: 読んだ .dat の大きさ＋ファイルの一覧（だいたいのバイト）。
     pub fn bytes(&self) -> usize {
-        4096 + self.rel.len() * 160 + self.dats.lock().unwrap().values().map(|d| d.bytes).sum::<usize>()
+        4096 + self.rel.len() * 160 + self.dats.hold().values().map(|d| d.bytes).sum::<usize>()
     }
 
     /// 欄を選んで読んだ .dat（数えるだけのとき。全部を読んだ物があればそれを使う）。覚えは「名前#欄」で別に持つ。
     pub fn dat_cols(&self, name: &str, cols: &[&str]) -> Arc<Dat> {
         let key = format!("{name}#{}", cols.join(","));
         {
-            let m = self.dats.lock().unwrap();
+            let m = self.dats.hold();
             if let Some(d) = m.get(name).or_else(|| m.get(&key)) {
                 return d.clone();
             }
@@ -453,11 +454,11 @@ impl LotRes {
             (_, None) => Dat::empty(name, "InspectDataInfo.xml が見つかりません"),
             (Some(p), Some(defs)) => dat::read_dat_cols(&p, &defs, name, cols, self.ref_time(), self.cfg.utc_offset()),
         });
-        self.dats.lock().unwrap().entry(key).or_insert(d).clone()
+        self.dats.hold().entry(key).or_insert(d).clone()
     }
 
     pub fn dat(&self, name: &str) -> Arc<Dat> {
-        if let Some(d) = self.dats.lock().unwrap().get(name) {
+        if let Some(d) = self.dats.hold().get(name) {
             return d.clone();
         }
         let d = Arc::new(match (self.find(&format!("{name}.dat")), self.defs()) {
@@ -465,7 +466,7 @@ impl LotRes {
             (_, None) => Dat::empty(name, "InspectDataInfo.xml が見つかりません"),
             (Some(p), Some(defs)) => dat::read_dat(&p, &defs, name, 300_000, self.ref_time(), self.cfg.utc_offset()),
         });
-        self.dats.lock().unwrap().entry(name.to_string()).or_insert(d).clone()
+        self.dats.hold().entry(name.to_string()).or_insert(d).clone()
     }
 
     pub fn xml_labels_for(&self, rel: &str) -> Arc<HashMap<String, String>> {

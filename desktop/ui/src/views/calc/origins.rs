@@ -81,6 +81,8 @@ impl CalcView {
             let is_likely = ready && no == likely;
             let matched = o["match"] == true;
             let rate = data::num(o.get("agreement_percent"));
+            let over =
+                data::over_tol(data::num(o.get("predicted_m")), data::num(r.get("actual_transfer_distance_m")), tol).filter(|_| !matched);
             // 左: 起点の名前と判定
             let head = div()
                 .flex()
@@ -95,31 +97,45 @@ impl CalcView {
                         .whitespace_nowrap()
                         .child(format!("起点 No.{no} {}", data::text(o.get("equipment")))),
                 )
-                .child(
-                    div()
-                        .flex()
-                        .gap(u(4.))
-                        .when(is_likely, |d| d.child(flag("最有力", Tone::Warn)))
-                        .when(ready, |d| d.child(if matched { flag("一致", Tone::Ok) } else { flag("対象外", Tone::Plain) })),
-                );
+                .child(div().flex().gap(u(4.)).when(is_likely, |d| d.child(flag("最有力", Tone::Warn))).when(ready, |d| {
+                    d.child(match matched {
+                        true => flag("一致", Tone::Ok),
+                        _ => flag("許容外", Tone::Plain),
+                    })
+                }));
             // 中: 予測と一致率の棒（許容の線: 100 − 誤差 %）
             let pred = data::fmt_num(data::num(o.get("predicted_m")), 3);
             let fill = rate.map(|e| (e.clamp(0.0, 100.0) / 100.0 * BAR_W as f64) as f32).unwrap_or(0.);
-            let mark = ((100.0 - tol).clamp(0.0, 100.0) / 100.0 * BAR_W as f64) as f32;
+            // 許容の境の一致率: 予測が短い側は 100−誤差、長い側は 100÷(1＋誤差)（一致率は「小さい方 ÷ 大きい方」なので、向きで違う）
+            let long = data::num(o.get("predicted_m")) > data::num(r.get("actual_transfer_distance_m"));
+            let edge = if long { 100.0 / (1.0 + tol / 100.0) } else { 100.0 - tol };
+            let mark = (edge.clamp(0.0, 100.0) / 100.0 * BAR_W as f64) as f32;
             let metric = div()
                 .flex()
                 .flex_col()
                 .flex_none()
-                .w(u(186.))
+                .w(u(196.))
                 .gap(u(2.))
                 .text_size(u(fs::SM))
-                .child(div().flex().gap(u(4.)).child(div().text_color(rgb(pal::SUB)).child("予測")).child(
-                    div().font_family(mono_font()).font_weight(FontWeight::BOLD).child(if pred.is_empty() {
-                        "-".into()
-                    } else {
-                        format!("{pred} m")
-                    }),
-                ))
+                .child(
+                    div()
+                        .flex()
+                        .gap(u(4.))
+                        .child(div().text_color(rgb(pal::SUB)).child("予測"))
+                        .child(div().font_family(mono_font()).font_weight(FontWeight::BOLD).child(if pred.is_empty() {
+                            "-".into()
+                        } else {
+                            format!("{pred} m")
+                        }))
+                        .children(over.filter(|_| is_likely).map(|g| {
+                            // 最有力でも一致ではないとき、許容まであといくつかを、棒の線の上（予測と同じ行）に書く
+                            div()
+                                .text_color(rgb(pal::AMBER_INK))
+                                .font_weight(FontWeight::BOLD)
+                                .whitespace_nowrap()
+                                .child(format!("許容まで {g} %"))
+                        })),
+                )
                 .when(ready, |d| {
                     d.child(
                         div()

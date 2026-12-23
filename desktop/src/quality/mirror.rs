@@ -10,6 +10,7 @@
 //! 移していない物: 背景の糸での周回・作業実績とデータ元の写し・写す進みの数（大きな元の最初の写しは、写し終えるまで答えを待つ）。
 
 use super::sql::sql_err;
+use crate::guard::Hold;
 use rusqlite::{Connection, OpenFlags};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -120,7 +121,7 @@ impl Mirror {
         if !file.is_file() {
             return;
         }
-        let mut st = self.st.lock().unwrap_or_else(|e| e.into_inner());
+        let mut st = self.st.hold();
         st.remote = v["source"].as_str().unwrap_or("").into();
         st.stat = Some((v["size"].as_u64().unwrap_or(0), v["mtime_ns"].as_str().and_then(|s| s.parse().ok()).unwrap_or(0)));
         st.copied = v["copied"].as_u64();
@@ -166,7 +167,7 @@ impl Mirror {
 
     /// 読む写し（要れば写し直す）と、元の様子。remote … 設定の元ファイル。interval … 確かめる間。force … 今すぐ確かめる
     pub fn ensure(&self, remote: &str, interval: Duration, force: bool) -> Result<PathBuf, String> {
-        let mut st = self.st.lock().unwrap_or_else(|e| e.into_inner());
+        let mut st = self.st.hold();
         let same_remote = st.remote == remote;
         if same_remote && !force && st.file.as_ref().is_some_and(|f| f.is_file()) && st.checked.is_some_and(|t| t.elapsed() < interval) {
             return Ok(st.file.clone().unwrap_or_default());
@@ -225,7 +226,7 @@ impl Mirror {
 
     /// 元の様子（画面の「元データ」の札）: 元ファイル・元の更新時刻（秒）・写した時刻（秒）・写せなかった理由
     pub fn info(&self) -> Value {
-        let st = self.st.lock().unwrap_or_else(|e| e.into_inner());
+        let st = self.st.hold();
         json!({
             "source": st.remote,
             "modified": st.stat.map(|s| (s.1 / 1_000_000_000) as u64),

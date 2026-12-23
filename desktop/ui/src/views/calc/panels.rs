@@ -365,7 +365,7 @@ impl CalcView {
                                 .text_color(rgb(pal::SUB))
                                 .child(format!("一致率 {} %", data::fmt_num(data::num(o.get("agreement_percent")), 2))),
                         )
-                        .when(o["match"] == true, |d| d.child(flag("一致", Tone::Ok))),
+                        .child(if o["match"] == true { flag("一致", Tone::Ok) } else { flag("許容外", Tone::Plain) }),
                 );
             }
         } else {

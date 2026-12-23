@@ -14,6 +14,7 @@
 
 use crate::app::Reply;
 use crate::config::Config;
+use crate::guard::Hold;
 use crate::masters::{strip, text, Masters, Resolver, Row};
 use serde_json::{json, Map, Value};
 use std::f64::consts::PI;
@@ -773,7 +774,7 @@ const MASTER_TTL: Duration = Duration::from_secs(10);
 
 impl MasterCache {
     pub fn get(&self, cfg: &Config, program: Option<&Path>, reload: bool) -> Arc<Masters> {
-        let mut g = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let mut g = self.0.hold();
         match g.as_ref() {
             Some((at, m)) if !reload && at.elapsed() < MASTER_TTL => m.clone(),
             _ => {

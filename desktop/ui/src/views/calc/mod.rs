@@ -1031,6 +1031,20 @@ pub fn scenes() -> Vec<Scene> {
             },
             settle_ms: 1500,
         },
+        // いちばん近い起点でも許容の外（最有力だが一致ではない）
+        Scene {
+            name: "calc-near",
+            run: |w, cx| {
+                open_calc(cx);
+                import_fixture(w, cx);
+                let c = crate::views::views(cx).calc;
+                c.update(cx, |c, cx| {
+                    c.set_mode(CalcMode::Transfer, cx);
+                    c.set_soil(Some(100.0), Some(113.925), w, cx);
+                });
+            },
+            settle_ms: 1500,
+        },
         // 基本情報の「詳しく」を開いた（要約の下に全部の項目）
         Scene {
             name: "calc-basic-open",

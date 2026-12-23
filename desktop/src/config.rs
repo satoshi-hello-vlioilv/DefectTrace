@@ -4,6 +4,7 @@
 //! 作業場所の config.json が無ければ、配る物の config.json を写して作る（直す場所を探させない）。
 //! 表示項目（pins.json）も作業場所に置く（版を入れ替えても消えない）。
 
+use crate::keep::{self, By};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
@@ -71,9 +72,66 @@ pub struct Config {
     pub home: PathBuf,
 }
 
-fn read(p: &Path) -> Option<Value> {
-    let b = std::fs::read(p).ok()?;
-    serde_json::from_slice::<Value>(b.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&b)).ok().filter(Value::is_object)
+/// 知っている項目の書き方が既定と同じ種類か（"sato" と ["sato"] の取り違えなど。知らない項目・null は問わない）。
+fn type_ok(k: &str, x: &Value) -> bool {
+    let same = |d: &Value| match d {
+        Value::Array(_) => x.is_array(),
+        Value::Object(_) => x.is_object(),
+        Value::String(_) => x.is_string(),
+        Value::Number(_) => x.is_number(),
+        Value::Bool(_) => x.is_boolean(),
+        Value::Null => true,
+    };
+    let names = k != "release_users" || x.as_array().is_none_or(|a| a.iter().all(Value::is_string));
+    x.is_null() || (defaults().get(k).is_none_or(same) && names)
+}
+
+/// 既定を持たない項目（書いたときだけ効く）。
+const OPTIONAL: [&str; 5] = ["pc_name", "filters_shared_dir", "masters_dir", "product_width_comment", "report_font"];
+
+/// 知らない名前が、知っている名前の書き間違いらしければ、その名前（大文字・区切りの違いか、2 字までの違い）。
+/// 似ていない名前は、前の版の項目かもしれないので問わない。
+fn meant(k: &str, d: &Value) -> Option<String> {
+    let plain = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect::<Vec<_>>();
+    let known: Vec<&str> = d.as_object()?.keys().map(String::as_str).chain(OPTIONAL).collect();
+    if known.contains(&k) {
+        return None;
+    }
+    known.into_iter().find(|n| distance(&plain(k), &plain(n)) <= 2).map(str::to_string)
+}
+
+/// 字の並びの違い（足す・消す・替えるの数）。
+fn distance(a: &[char], b: &[char]) -> usize {
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, x) in a.iter().enumerate() {
+        let mut diag = std::mem::replace(&mut row[0], i + 1);
+        for (j, y) in b.iter().enumerate() {
+            let put = (diag + usize::from(x != y)).min(row[j] + 1).min(row[j + 1] + 1);
+            diag = std::mem::replace(&mut row[j + 1], put);
+        }
+    }
+    row[b.len()]
+}
+
+fn known_types(v: &Value) -> Result<(), String> {
+    keep::object(v)?;
+    let d = defaults();
+    if let Some((k, near)) = v.as_object().into_iter().flatten().find_map(|(k, _)| Some((k, meant(k, &d)?))) {
+        return Err(format!("{k} という項目はありません（{near} の書き間違いではありませんか）"));
+    }
+    match v.as_object().into_iter().flatten().find(|(k, x)| !type_ok(k, x)) {
+        None => Ok(()),
+        Some((k, _)) => Err(format!(
+            "{k} の書き方が違います（{}）",
+            match &d[k] {
+                Value::Array(_) => "[ ] で囲んで並べます",
+                Value::Object(_) => "{ } で囲みます",
+                Value::String(_) => "\" \" で囲んだ字を書きます",
+                Value::Number(_) => "\" \" を付けずに数を書きます",
+                _ => "true か false を書きます",
+            }
+        )),
+    }
 }
 
 fn merge(base: &mut Value, over: &Value) {
@@ -88,19 +146,26 @@ impl Config {
     /// shipped: 配る物の config.json（無くてよい）。home: 作業場所。
     pub fn load(shipped: Option<&Path>, home: &Path) -> Config {
         let mut v = defaults();
-        let shipped_v = shipped.and_then(read);
+        let shipped_v = shipped.and_then(keep::read_json).filter(Value::is_object);
         if let Some(s) = &shipped_v {
             merge(&mut v, s);
         }
         let mine = home.join("config.json");
-        match read(&mine) {
-            Some(m) => merge(&mut v, &m),
-            None => {
-                if let Some(s) = &shipped_v {
-                    let _ = std::fs::create_dir_all(home);
-                    let _ = std::fs::write(&mine, serde_json::to_vec_pretty(s).unwrap_or_default());
+        // 書き間違いで読めないときは、控え（前に読めた設定）で動き、書きかけのファイルには触らない（keep.rs）
+        let got = keep::load(&mine, "この PC の設定", By::Hand, known_types);
+        match (&got.value, &shipped_v) {
+            (Some(m), _) => {
+                // 書き方の違う項目は使わない（組み込みの既定か、配る設定のまま）
+                let mut m = m.clone();
+                if let Some(o) = m.as_object_mut() {
+                    o.retain(|k, x| type_ok(k, x));
                 }
+                merge(&mut v, &m)
             }
+            (None, Some(s)) if got.missing => {
+                let _ = keep::write_json(&mine, s);
+            }
+            _ => {}
         }
         Config { v, home: home.to_path_buf() }
     }
@@ -195,5 +260,54 @@ mod tests {
         assert_eq!(Config::from_value(json!({"update_source": ""}), &home).update_source(), DEFAULT_UPDATE_SOURCE, "空なら既定の置き場");
         assert_eq!(Config::from_value(json!({"update_source": " "}), &home).update_source(), DEFAULT_UPDATE_SOURCE);
         assert_eq!(Config::from_value(json!({"update_source": r"\\srv\rel"}), &home).update_source(), r"\\srv\rel", "書けばそこ");
+    }
+
+    /// 書き間違い（末尾のカンマ）: 前に読めた設定で動き、知らせを出し、書きかけのファイルには触らない
+    #[test]
+    fn a_typo_does_not_silently_drop_the_settings() {
+        let d = std::env::temp_dir().join(format!("dt-config-typo-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let f = d.join("config.json");
+        std::fs::write(&f, r#"{"release_users": ["sato"]}"#).unwrap();
+        assert_eq!(Config::load(None, &d).strs("release_users"), ["sato"]);
+        let typo = "{\n  \"release_users\": [\"sato\"],\n}";
+        std::fs::write(&f, typo).unwrap();
+        assert_eq!(Config::load(None, &d).strs("release_users"), ["sato"]);
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), typo);
+        let told = keep::problems();
+        let p = told.as_array().unwrap().iter().find(|p| p["look"] == json!(f)).unwrap();
+        assert!(p["why"].as_str().unwrap().starts_with("を読めません: 3 行目"), "{p}");
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// 書き方の違い（"sato" と ["sato"]）: 控えがあれば控えで、無ければほかの所はそのまま使い、どちらも画面で知らせる
+    #[test]
+    fn a_value_of_the_wrong_kind_is_told_and_not_used() {
+        let home = std::env::temp_dir().join(format!("dt-config-kind-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        let p = home.join("config.json");
+        let why = || {
+            let all = keep::problems();
+            let x = all.as_array().unwrap().iter().find(|x| x["look"] == json!(p)).map(|x| x["why"].as_str().unwrap().to_string());
+            x.unwrap_or_default()
+        };
+        std::fs::write(&p, r#"{"release_users": "sato", "thumb_size": 300}"#).unwrap();
+        let c = Config::load(None, &home);
+        assert_eq!((&c.v["release_users"], &c.v["thumb_size"]), (&json!([]), &json!(300)));
+        assert!(why().contains("release_users"), "{}", why());
+        std::fs::write(&p, r#"{"release_users": ["sato"], "unknown": 1, "work_info_csv": null}"#).unwrap();
+        assert_eq!(Config::load(None, &home).v["release_users"], json!(["sato"]));
+        assert_eq!(why(), "");
+        std::fs::write(&p, r#"{"release_users": "ito"}"#).unwrap();
+        assert_eq!(Config::load(None, &home).v["release_users"], json!(["sato"]), "控えの名簿で続ける");
+        for (typo, near) in [("release_user", "release_users"), ("Release-Users", "release_users"), ("pcname", "pc_name")] {
+            std::fs::write(&p, json!({typo: ["ito"]}).to_string()).unwrap();
+            assert_eq!(Config::load(None, &home).v["release_users"], json!(["sato"]));
+            assert!(why().contains(near), "{typo}: {}", why());
+        }
+        assert!(["port", "work", "pc_name"].iter().all(|k| meant(k, &defaults()).is_none()));
+        let _ = std::fs::remove_dir_all(home);
     }
 }

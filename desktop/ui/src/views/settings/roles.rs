@@ -6,12 +6,19 @@ use super::*;
 
 /// 表の幅（ログイン名・出どころ・最後に使った・PC・操作）。
 const W_NAME: f32 = 180.;
-const W_SRC: f32 = 200.;
 const W_LAST: f32 = 120.;
 const W_OP: f32 = 120.;
 
 impl SettingsWindow {
     /// 名簿を読む。
+    /// 「権限」の頁を開く（名簿が無くなった知らせの帯から）。
+    pub fn open_roles(&mut self, cx: &mut Context<Self>) {
+        self.open = true;
+        self.shown = true;
+        self.load_me(cx);
+        self.show(Page::Roles, cx);
+    }
+
     pub(super) fn load_roles(&mut self, cx: &mut Context<Self>) {
         let t = api(cx).get(cx, "/api/roles", String::new());
         cx.spawn(async move |this, cx| {
@@ -53,7 +60,9 @@ impl SettingsWindow {
         let devs = strs(&v["developers"]);
         let conf = strs(&v["configUsers"]);
         let everyone = v["everyone"] == true;
-        let shared = v["shared"] == true && v["copy"] != true;
+        // 名簿のファイルだけが消えている（写しで決めている）ときは直せる: 直せば共有にも置き直る
+        let lost = v["lost"] == true;
+        let shared = v["shared"] == true && (v["copy"] != true || lost);
         let my = s(&v["me"]["login"]);
         let is = |list: &[String], n: &str| list.iter().any(|x| x.eq_ignore_ascii_case(n));
         // 使用状況の記録（ログイン名ごとに: PC・最後に使った秒・使用中か）
@@ -123,9 +132,8 @@ impl SettingsWindow {
         let head = trow(
             vec![
                 (Some(W_NAME), false, th("ログイン名")),
-                (Some(W_SRC), false, th("どこで決めたか")),
+                (None, false, th("どこで決めたか")),
                 (Some(W_LAST), false, th("最後に使った")),
-                (None, false, th("")),
                 (Some(W_OP), false, th("")),
             ],
             true,
@@ -144,7 +152,7 @@ impl SettingsWindow {
                 .gap(u(4.))
                 .child(div().font_weight(FontWeight::BOLD).child(n.clone()))
                 .when(me_row, |d| d.child(tag(Tag::Me, "あなた")));
-            let src = if *in_shared { "名簿（権限の頁）" } else { "この PC の設定 config.json" };
+            let src = if *in_shared { "名簿" } else { "この PC の設定" };
             let op: AnyElement = if !*in_shared {
                 sub("config.json で外す").into_any_element()
             } else if me_row {
@@ -164,9 +172,8 @@ impl SettingsWindow {
             table = table.child(trow(
                 vec![
                     (Some(W_NAME), false, name.into_any_element()),
-                    (Some(W_SRC), false, sub(src).into_any_element()),
+                    (None, false, sub(src).into_any_element()),
                     (Some(W_LAST), false, div().child(last_of(n)).into_any_element()),
-                    (None, false, div().into_any_element()),
                     (Some(W_OP), false, op),
                 ],
                 false,
@@ -198,6 +205,27 @@ impl SettingsWindow {
             .child(add_typed);
         let set_by = s(&v["setBy"]);
         let foot = (!set_by.is_empty()).then(|| sub(format!("最後に決めた人: {set_by}・{}", md(&s(&v["setAt"])))));
+        let restore = lost.then(|| {
+            let list = devs.clone();
+            div()
+                .id("rolesLost")
+                .flex()
+                .items_center()
+                .gap(u(10.))
+                .px(u(12.))
+                .py(u(8.))
+                .rounded(u(6.))
+                .border_1()
+                .border_color(rgb(pal::AMBER))
+                .bg(rgb(pal::AMBER_SOFT))
+                .text_color(rgb(pal::AMBER_INK))
+                .child(div().flex_1().min_w_0().child(
+                    "⚠ 共有の名簿（roles.json）が無くなったか壊れているので、この PC の写しで決めています。写しの無い PC では、だれでも開発者になることがあります。",
+                ))
+                .child(btn_primary("roles-restore", "名簿を置き直す").on_click(cx.listener(move |me, _, _, cx| {
+                    me.save_roles(list.clone(), "名簿を共有に置き直しました".into(), cx)
+                })))
+        });
         let reach = (!shared).then(|| {
             err_text(if v["shared"] == true {
                 "共有の名簿を読めないので、この PC の写しを出しています（直せません）".to_string()
@@ -210,6 +238,7 @@ impl SettingsWindow {
             .child(sec("開発者の名簿").child(tag(Tag::Dev, "開発者")))
             .child(sub("開発者は、版を置く・配る、使用状況の記録を消す、表示の初期値と既定のフィルタを決める、この名簿を直すことができます。名簿は配布の置き場に置き、どの PC にも同じに効きます。"))
             .child(band)
+            .children(restore)
             .children(reach)
             .child(table)
             .child(add)
