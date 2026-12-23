@@ -316,11 +316,6 @@ impl LotTable {
         self.qs.as_ref().map(|q| q.table.clone())
     }
 
-    /// 品質異常の窓か。
-    pub fn is_quality(&self) -> bool {
-        self.qs.is_some()
-    }
-
     fn build(window: &mut Window, cx: &mut Context<Self>, qs: Option<Box<quality::QState>>) -> Self {
         cx.bind_keys([KeyBinding::new("escape", CloseOverlay, Some("LotTableOverlay"))]);
         let keys = if qs.is_some() { QUALITY_KEYS } else { LOT_KEYS };
@@ -2424,15 +2419,6 @@ fn to_table(cx: &mut App) {
 
 fn quality_view(cx: &mut App) -> Entity<LotTable> {
     crate::views::views(cx).quality
-}
-
-/// 表の見せ方（列と文字）を変える（この PC の覚え。ロット表と品質異常の両方を描き直す）。
-pub fn set_look(cx: &mut App, look: Look) {
-    crate::prefs::set_pref(cx, LOOK_KEY, look.clean());
-    let v = crate::views::views(cx);
-    for t in [v.lot_table, v.quality] {
-        t.update(cx, |_, cx| cx.notify());
-    }
 }
 
 /// 品質異常の表の i 列目の幅の取っ手（画面の上の位置）と、いま描いている幅。

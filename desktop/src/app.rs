@@ -581,8 +581,6 @@ impl App {
             ("POST", "/api/findlot") => Ok(Reply::json(&self.find_lot(&b))),
             ("POST", "/api/lotcols") => Ok(Reply::json(&crate::lotlist::columns(self, &strs(&b["paths"])))),
             ("POST", "/api/lotrows") => Ok(self.lot_rows(&b)),
-            // LotScope から持ち込んだ部品（shared.js）が画面の設定の控えを送る先。DefectTrace は設定を窓の保存（localStorage）にだけ置くので、受けて返すだけ
-            ("POST", "/api/ui-state") => Ok(Reply::json(&json!({"rev": 0}))),
             (m, p) if p == "/api/me" || p == "/api/heartbeat" || p.starts_with("/api/presence") => self.presence_api(m, p, &a, &b),
             ("POST", "/api/open") => self.open(&b),
             ("GET", "/api/status") => self.status(&a),

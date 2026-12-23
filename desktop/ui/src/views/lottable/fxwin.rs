@@ -8,7 +8,6 @@
 //! 選ぶ欄（列・比べ方・つなぎ・色）は、押すと出る小さな選びの一覧にした（GPUI に select が無いため。版 4.14 は <select>）。
 
 use super::builder::{self, Spec, Term};
-use super::columns::RuleRef;
 use super::formula::{self, Suggestion};
 use super::panel::{chip_code, unsaved_ask};
 use super::rules::{self, Cond, Group, Item, Rule, RuleRow, Side, COLORS, OPS, PAREN_MAX, SELF_KEY};
@@ -707,7 +706,7 @@ impl LotTable {
                     hits[i] += 1;
                 }
                 let seen = formula::text_of(&vr(SELF_KEY));
-                let o = t.cell_with(c, r, Some(RuleRef::Rows(&w.draft, &w.mode)), Some(shown));
+                let o = t.cell_with(c, r, Some((&w.draft, shown)));
                 out.push((hit, Some(seen), o.text, o.color));
             }
         }

@@ -109,12 +109,6 @@ impl Api {
             Ok(Arc::new(Image::from_bytes(format_of(ctype, &r.body), r.body)))
         })
     }
-
-    /// 生の答え（CSV などを書き出す前の中身）。
-    pub fn raw(&self, cx: &App, method: &str, path: &str, query: String, body: Vec<u8>) -> Task<Reply> {
-        let (me, method, path) = (self.clone(), method.to_string(), path.to_string());
-        cx.background_executor().spawn(async move { me.0.call(&method, &path, &query, &body) })
-    }
 }
 
 fn format_of(ctype: &str, body: &[u8]) -> ImageFormat {

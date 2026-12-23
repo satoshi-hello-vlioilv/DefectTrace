@@ -533,15 +533,6 @@ impl Vf {
         }
     }
 
-    /// 「この列の絞り込みを外す」（選び・検索・条件を外す）。
-    pub fn clear(&mut self) {
-        self.sel = None;
-        self.ssel = None;
-        self.search.clear();
-        self.conds.clear();
-        self.cond_open = false;
-    }
-
     /// 字の比べ方の読み方の 1 行と、並んだ値のうち当たる数（値が無ければ型の使い方）。
     fn read(&self, c: &Cond) -> (Vec<Bit>, Option<String>) {
         match wild_read(&c.op, &c.value) {

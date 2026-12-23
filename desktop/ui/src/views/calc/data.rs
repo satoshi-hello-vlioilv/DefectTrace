@@ -71,17 +71,6 @@ pub enum Kind {
     Cands,
 }
 
-impl Kind {
-    /// 利用者が直せる列か
-    pub fn editable(self) -> bool {
-        matches!(self, Kind::Text | Kind::Select(..) | Kind::Num)
-    }
-    /// 計算の答えの列か（自動計算の面）
-    pub fn computed(self) -> bool {
-        matches!(self, Kind::Calc(_) | Kind::HeadTail | Kind::Match | Kind::Cands)
-    }
-}
-
 /// 列 1 つ。
 #[derive(Clone, Copy, Debug)]
 pub struct Col {

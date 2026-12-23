@@ -333,13 +333,6 @@ impl LayoutState {
         cx.notify();
     }
 
-    /// 配置を替える（前の配置は「元に戻す」用に残す）。
-    pub fn set(&mut self, l: Layout, cx: &mut Context<Self>) {
-        self.remember();
-        self.layout = l;
-        self.apply(cx);
-    }
-
     pub fn can_undo(&self) -> bool {
         self.prev.is_some()
     }

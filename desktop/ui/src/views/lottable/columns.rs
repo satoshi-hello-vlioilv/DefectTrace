@@ -434,12 +434,6 @@ pub struct Row {
     pub error: Option<String>,
 }
 
-impl Row {
-    pub fn get(&self, k: &str) -> V {
-        self.vals.get(k).map(|s| V::Str(s.clone())).unwrap_or(V::Null)
-    }
-}
-
 /// 1 つの表の「いま」（設定と、元のデータの列）。セルを作る道はすべてここを通る（一覧・窓・書き出しで同じ見え方）。
 pub struct Table {
     pub l: Arc<Layout>,
@@ -456,12 +450,6 @@ pub struct Cell {
     pub raw: String,
     pub text: String,
     pub color: &'static str,
-}
-
-/// 読み替え（名前か、窓の下書きの行）。
-pub enum RuleRef<'a> {
-    Name(&'a str),
-    Rows(&'a [RuleRow], &'a str),
 }
 
 impl Table {
@@ -494,11 +482,6 @@ impl Table {
         self.calc.raw(c, &|k: &str| row.vals.get(k).map(|s| V::Str(s.clone())))
     }
 
-    /// 計算列の引き方（品質データの問い合わせに式を渡すとき）。
-    pub fn calc(&self) -> &formula::Calc {
-        &self.calc
-    }
-
     pub fn format(&self, c: &str, v: &V) -> String {
         format_value(self.l.formats.get(c), v)
     }
@@ -522,16 +505,12 @@ impl Table {
         }
     }
 
-    /// セル（読み替えは rule〈無ければこの列に付けたルール〉。shown は条件が見る値: None ならルールの決め）。
-    pub fn cell_with(&self, c: &str, row: &Row, rule: Option<RuleRef>, shown: Option<bool>) -> Cell {
+    /// セル（draft: 窓の下書きの読み替え〈行・条件が整え方の後の値を見るか〉。無ければこの列に付けたルール）。
+    pub fn cell_with(&self, c: &str, row: &Row, draft: Option<(&[RuleRow], bool)>) -> Cell {
         let raw = self.raw_of(c, row);
         let raw_text = text_of(&raw);
-        let (rows, mode): (&[RuleRow], bool) = match rule {
-            Some(RuleRef::Rows(r, m)) => (r, shown.unwrap_or(m == "shown")),
-            Some(RuleRef::Name(n)) => match self.rules.get(n) {
-                Some(r) => (&r.rows, shown.unwrap_or(r.mode == "shown")),
-                None => (&[], false),
-            },
+        let (rows, mode): (&[RuleRow], bool) = match draft {
+            Some(d) => d,
             None => match self.l.rules.get(c).and_then(|n| self.rules.get(n)) {
                 Some(r) => (&r.rows, r.mode == "shown"),
                 None => (&[], false),
@@ -548,7 +527,7 @@ impl Table {
         Cell { text: self.format(c, &raw), raw: raw_text, color: "" }
     }
     pub fn cell(&self, c: &str, row: &Row) -> Cell {
-        self.cell_with(c, row, None, None)
+        self.cell_with(c, row, None)
     }
 
     /// 計算列 c の式が使う元の列（表示名は元の名前へ・計算列はその式の列へ 1 段たどる）。読めない式・表に無い列を使う式は None。

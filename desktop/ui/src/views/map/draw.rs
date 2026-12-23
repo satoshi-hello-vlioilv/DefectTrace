@@ -19,8 +19,6 @@ type Batch = HashMap<(u32, bool), (Hsla, PathBuilder)>;
 /// 帯の並び・軸の範囲（版 4.14 の mapGeom）。
 #[derive(Clone, Debug)]
 pub struct Geom {
-    pub w: f32,
-    pub h: f32,
     pub sides: Vec<String>,
     /// 帯 1 本の幅
     pub lw: f32,
@@ -64,7 +62,7 @@ impl Geom {
         let y1 = y1.max(len_m).max(1.0);
         // 右の欄の MAP の帯（およそ 150×300）を 1 として 1〜2.2 倍
         let mk = ((lw * ph) / (150.0 * 300.0)).max(0.0).sqrt().clamp(1.0, 2.2);
-        let mut g = Geom { w, h, sides, lw, top: TOP, left: LEFT, gap: GAP, ph, pad: 5.0, mk, x0, x1, y0: 0.0, y1 };
+        let mut g = Geom { sides, lw, top: TOP, left: LEFT, gap: GAP, ph, pad: 5.0, mk, x0, x1, y0: 0.0, y1 };
         g.pad = (mark_px(mark, &g, n_all) / 2.0 + 2.0).ceil().max(5.0);
         g
     }
@@ -93,7 +91,6 @@ pub fn mark_px(mark: &Mark, g: &Geom, n: usize) -> f32 {
 #[derive(Default)]
 pub struct HitIndex {
     pub bounds: Option<Bounds<Pixels>>,
-    pub geom: Option<Geom>,
     /// points の位置と描いた位置
     pts: Vec<(usize, f32, f32)>,
     cells: HashMap<(i32, i32), Vec<u32>>,
@@ -104,12 +101,12 @@ pub struct HitIndex {
 const CELL: f32 = 16.0;
 
 impl HitIndex {
-    pub fn build(bounds: Bounds<Pixels>, g: &Geom, pts: Vec<(usize, f32, f32)>, reach: f32) -> HitIndex {
+    pub fn build(bounds: Bounds<Pixels>, pts: Vec<(usize, f32, f32)>, reach: f32) -> HitIndex {
         let mut cells: HashMap<(i32, i32), Vec<u32>> = HashMap::new();
         for (k, &(_, x, y)) in pts.iter().enumerate() {
             cells.entry(((x / CELL).floor() as i32, (y / CELL).floor() as i32)).or_default().push(k as u32);
         }
-        HitIndex { bounds: Some(bounds), geom: Some(g.clone()), pts, cells, reach }
+        HitIndex { bounds: Some(bounds), pts, cells, reach }
     }
     /// 点（points の位置 k）を描いた、窓の上の位置。
     pub fn pos_of(&self, k: usize) -> Option<Point<Pixels>> {
@@ -474,7 +471,7 @@ pub fn paint(bounds: Bounds<Pixels>, s: &Scene, window: &mut Window, cx: &mut Ap
         window.paint_quad(quad(sq(x, y, 11.0, o), px(11.), gpui::transparent_black(), px(2.), acc, BorderStyle::Solid));
     }
     let reach = mark_px(&s.mark, &g, n_all).max(12.0);
-    HitIndex::build(bounds, &g, hits, reach)
+    HitIndex::build(bounds, hits, reach)
 }
 
 /// 凡例の見本（図と同じ形・色の小さな図形。11px）。
@@ -507,8 +504,7 @@ mod tests {
     #[test]
     fn the_nearest_drawn_point_is_hit() {
         let b = Bounds::new(point(px(100.), px(50.)), size(px(300.), px(300.)));
-        let g = Geom::new(300.0, 300.0, vec!["1".into()], &[pt(0.0, 0.0, "1", 0)], 0.0, &Mark::default(), 1);
-        let idx = HitIndex::build(b, &g, vec![(0, 20.0, 20.0), (1, 60.0, 20.0)], 12.0);
+        let idx = HitIndex::build(b, vec![(0, 20.0, 20.0), (1, 60.0, 20.0)], 12.0);
         assert_eq!(idx.hit(point(px(123.), px(72.))).map(|h| h.0), Some(0));
         assert_eq!(idx.hit(point(px(158.), px(70.))).map(|h| h.0), Some(1));
         assert_eq!(idx.hit(point(px(140.), px(70.))), None);

@@ -290,7 +290,6 @@ pub struct Kind {
 pub struct Cam {
     pub group: i64,
     pub no: usize,
-    pub lsc: Option<String>,
     pub st: Option<f64>,
     pub ed: Option<f64>,
 }
@@ -578,6 +577,7 @@ impl LotRes {
                     continue;
                 }
                 if let Some(c) = r2.captures(k) {
+                    // lsc_no の値は使わないが、camera_amount の無いロットではカメラの数を数える手掛かりになる
                     let key = c.get(3).or(c.get(4)).map(|m| m.as_str().to_string()).unwrap_or_default();
                     grp.entry(num(&c, 1)).or_default().1.entry(num(&c, 2)).or_default().insert(key, v.clone());
                 }
@@ -590,7 +590,7 @@ impl LotRes {
                 for c in 0..n {
                     let ci = cams.get(&c).cloned().unwrap_or_default();
                     let f = |k: &str| ci.get(k).and_then(|v| v.trim().parse::<f64>().ok());
-                    out.cams.insert(base + c, Cam { group: *g, no: c as usize + 1, lsc: ci.get("lsc_no").cloned(), st: f("start_mm"), ed: f("end_mm") });
+                    out.cams.insert(base + c, Cam { group: *g, no: c as usize + 1, st: f("start_mm"), ed: f("end_mm") });
                 }
                 base += n;
             }
@@ -722,20 +722,11 @@ impl LotCache {
         Ok(self.m.insert(path.to_string(), r, w))
     }
 
-    /// 覚えている数と重さ（確かめ用）。
-    pub fn stats(&self) -> (usize, usize) {
-        self.m.stats()
-    }
-
     /// 覚えを捨てる（「読み直す」。次に問い合わせたとき、ロットを読み直す）。
     pub fn forget(&self, paths: &[String]) {
         for p in paths {
             self.m.remove(p);
         }
-    }
-
-    pub fn clear(&self) {
-        self.m.clear();
     }
 }
 
@@ -791,7 +782,7 @@ pub fn rec_value(p: &Value, d: &Dat, r: Option<&Rec>, res: &LotRes, card: bool) 
 }
 
 /// 表示項目の、書式を当てる前の数（単位の倍率を掛けた物）。数でなければ None。
-/// 表示項目の数値の書式（fmt。Excel と同じ書式コード）は、画面がこの数に当てる（ロット表の列と同じ NumFormat: lotscope/num-format.js）。
+/// 表示項目の数値の書式（fmt。Excel と同じ書式コード）は、画面がこの数に当てる（ロット表の列と同じ NumFormat: numfmt.rs）。
 /// rec: 画像ごとの項目なら、その画像の記録（DETECT_INFO の 1 件）
 pub fn pin_num(res: &LotRes, p: &Value, rec: Option<(&Dat, &Rec)>) -> Option<f64> {
     let (file, key) = (p["file"].as_str().unwrap_or(""), p["key"].as_str().unwrap_or(""));

@@ -4,7 +4,7 @@
 //! 画像ごとの情報・題・書き込み・画像の並び）を本文にして送り、答えの紙面をそのまま縮めて見本に描く（sheet）。
 //! 選びを変えるたびに見本を組み直す。
 //!
-//! 開く口は入口に依らない: `open_with(ロット, 画像, …)`・`open_from(ロット, 画像, どこから, …)`。
+//! 開く口は入口に依らない: `open_from(ロット, 画像, どこから, …)`。
 //! 入口は画像一覧の 2 つ: 画像を選ぶと一覧の下に浮く選びの帯（選んだ画像。grid の select_bar）と、絞りの帯の右端の「⎙ 印刷」（表示中の画像すべて。grid の print_shown_button）。
 //!
 //! 置き方（左から右・上から下が使う順。段の番号の見出しで導く）: 左の欄 = ① 画像（並び・ページごとのまとまり・↑↓・外す）→
@@ -15,7 +15,7 @@
 mod sheet;
 mod side;
 
-pub use sheet::{Doc, Zoom};
+pub use sheet::Zoom;
 
 use crate::api::{api, json_of};
 use crate::model::{model, Item};
@@ -715,12 +715,8 @@ impl Render for ReportWindow {
 }
 
 // ================================================================ 外から開く口
-/// 画像を渡して印刷・PDF の小窓を開く（入口に依らない。lot: ロットの場所・images: 紙に並べる順）。
-pub fn open_with(lot: &str, images: Vec<Pick>, window: &mut Window, cx: &mut App) {
-    open_from(lot, images, "", window, cx);
-}
 
-/// open_with と同じ。from: どこから渡したか（「選んだ画像」「表示中の画像」など。見出しに出す）。
+/// 画像を渡して印刷・PDF の小窓を開く（入口に依らない。lot: ロットの場所・images: 紙に並べる順）。from: どこから渡したか（「選んだ画像」「表示中の画像」など。見出しに出す）。
 pub fn open_from(lot: &str, images: Vec<Pick>, from: impl Into<SharedString>, window: &mut Window, cx: &mut App) {
     let from = from.into();
     let r = views(cx).report.clone();
