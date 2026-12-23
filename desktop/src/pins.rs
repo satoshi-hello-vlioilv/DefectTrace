@@ -586,7 +586,7 @@ mod tests {
     /// 壊れた pins.json: 前に読めた項目で続け、壊れた物は残す。次の操作で既定に書き替わらない
     #[test]
     fn a_broken_file_keeps_the_users_pins() {
-        let d = std::env::temp_dir().join(format!("dt-pins-broken-{}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("dt-pins-broken-file-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         let mine = {
             let p = Pins::load(&d, defaults);
