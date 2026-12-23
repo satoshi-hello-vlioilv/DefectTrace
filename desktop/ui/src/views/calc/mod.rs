@@ -2,7 +2,7 @@
 //!
 //! 中身は dt_core（/api/lotdsp/… でロットの工程を LotDsp から取り込み、/api/calc で計算する）。ここは画面だけ:
 //! - 状態と問い合わせ・外から呼ぶ口（このファイル）
-//! - 部品（どれも `CalcView` の pub な関数で、置き場に依らない。`CalcPart` に包めば別の置き場〈欄・小窓 など〉にも置ける）:
+//! - 部品（どれも `CalcView` の pub な関数で、置き場に依らない）:
 //!   検索の帯 `search_el`（search.rs）・基本情報 `basic_el`・解析条件 `conditions_el`・結果 `summary_el`（panels.rs）・
 //!   表の上の帯 `toolbar_el`・工程の表 `table_el`（table.rs）・起点の 2D `origins_el`（origins.rs）
 //! - 決まり（列の定義・行の読み・書式・CSV。試験つき）: data.rs
@@ -24,9 +24,7 @@ mod table;
 
 pub use ahead::AheadState;
 pub use data::CalcMode;
-pub use link::{go_calc, go_calc_open, InspLot, Link, SoilCand};
-pub use search::{guide, Act, Guide};
-pub use steps::TITLES as STEP_TITLES;
+pub use link::{go_calc, Link, SoilCand};
 
 use crate::api::{api, q, Res};
 use crate::model::{model, Mode, ModelEvent};
@@ -35,7 +33,7 @@ use crate::theme::{fs, pal, u};
 use crate::views::Scene;
 use data::Row;
 use gpui::prelude::*;
-use gpui::{div, rgb, AnyElement, App, AppContext, Context, Entity, Focusable, ScrollHandle, Task, Window};
+use gpui::{div, rgb, App, AppContext, Context, Entity, Focusable, ScrollHandle, Task, Window};
 use gpui_component::input::{InputEvent, InputState};
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
@@ -50,18 +48,6 @@ pub enum Search {
     Busy { lot: String, window: bool, t0: Instant, stage: String, reused: bool, route: String, cancelling: bool },
     /// 読めなかった（kind は中身の言葉: invalid・busy・cancelled・login …）
     Failed { lot: String, kind: String, message: String, login_window: bool },
-}
-
-/// 部品（置き場を組み替えるときの単位）。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Part {
-    Search,
-    Basic,
-    Conditions,
-    Summary,
-    Toolbar,
-    Table,
-    Origins,
 }
 
 pub struct CalcView {
@@ -280,11 +266,6 @@ impl CalcView {
         }
     }
 
-    /// 取り込んだロットがあるか。
-    pub fn has_lot(&self) -> bool {
-        self.lot.is_some()
-    }
-
     /// 計算の画面の様子（撮影の道具の `--probe ahead` が測る）: (取り込んだロット, 答えが出ているか, 汚れ位置 A の字, 読めなかった訳の種類)。
     pub fn probe(&self, cx: &App) -> (Option<String>, bool, String, Option<String>) {
         let kind = match &self.search {
@@ -373,19 +354,6 @@ impl CalcView {
         if let Some(no) = open_lot_no(cx) {
             self.set_lot_no(&no, window, cx);
             self.search(false, cx);
-        }
-    }
-
-    /// 部品 1 つを描く（`CalcPart` が使う。置き場を組み替えるときの単位）。
-    pub fn part(&mut self, p: Part, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        match p {
-            Part::Search => self.search_el(window, cx),
-            Part::Basic => self.basic_el(cx),
-            Part::Conditions => self.conditions_el(window, cx),
-            Part::Summary => self.summary_el(cx),
-            Part::Toolbar => self.toolbar_el(window, cx),
-            Part::Table => self.table_el(window, cx),
-            Part::Origins => self.origins_el(cx),
         }
     }
 
@@ -954,26 +922,6 @@ impl Render for CalcView {
             // 下部: 検査計の転写候補（画像つき。押すと汚れ位置 A・B に入る）。表と起点を送っても下に留まる
             .children(self.cands_dock(f32::from(window.viewport_size().height) < cands::LOW_H, cx));
         div().id("calcView").flex().size_full().min_h_0().text_size(u(fs::MD)).child(left).child(right)
-    }
-}
-
-/// 部品 1 つを別の置き場に置くための入れ物（`CalcView` の状態を読む。変われば描き直す）。
-pub struct CalcPart {
-    pub calc: Entity<CalcView>,
-    pub part: Part,
-}
-
-impl CalcPart {
-    pub fn new(calc: Entity<CalcView>, part: Part, cx: &mut Context<Self>) -> Self {
-        cx.observe(&calc, |_, _, cx| cx.notify()).detach();
-        CalcPart { calc, part }
-    }
-}
-
-impl Render for CalcPart {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = self.part;
-        div().size_full().min_h_0().child(self.calc.update(cx, |c, cx| c.part(p, window, cx)))
     }
 }
 

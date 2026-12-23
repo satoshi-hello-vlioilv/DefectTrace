@@ -534,15 +534,6 @@ impl TreeView {
         }
     }
 
-    /// ロット表の範囲の道（パンくず）で節を選んだ（ロット表が呼ぶ）。その節を範囲にする。
-    pub fn pick(&mut self, path: &str, cx: &mut Context<Self>) {
-        if let Some(i) = self.nodes.iter().position(|n| n.kind != Kind::Lot && n.path == path) {
-            self.folder = Some(i);
-            self.set_list_scope(cx);
-            cx.notify();
-        }
-    }
-
     /// 節を押した。表の窓では、押した節を開いて表の範囲にする（今の範囲の節を押したときだけ畳む）。画像の窓では開く・畳むだけ。
     fn click_dir(&mut self, i: usize, cx: &mut Context<Self>) {
         let again = self.folder == Some(i);

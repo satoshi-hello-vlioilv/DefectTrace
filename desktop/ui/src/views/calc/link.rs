@@ -327,13 +327,6 @@ pub fn go_calc(lot_no: &str, window: &mut Window, cx: &mut App) {
     model(cx).update(cx, |m, cx| m.set_mode(Mode::Calc, cx));
 }
 
-/// 開いているロットのロット番号で計算へ（Ctrl+K と別に、ロット番号を押したとき）。
-pub fn go_calc_open(window: &mut Window, cx: &mut App) {
-    if let Some(no) = super::open_lot_no(cx) {
-        go_calc(&no, window, cx);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

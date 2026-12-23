@@ -10,7 +10,6 @@ use std::sync::{Arc, Mutex};
 
 /// 読んだ字のファイル。
 pub struct FontFile {
-    pub path: PathBuf,
     /// .ttc の中の番号
     pub index: u32,
     /// 字の名前（GDI の CreateFontW に渡す名前と同じ。英語の名前）
@@ -45,7 +44,7 @@ fn open(path: &Path, index: Option<u32>, want: Option<&str>) -> Option<FontFile>
         .filter_map(|i| ttf_parser::Face::parse(&data, i).ok().filter(usable).map(|f| (i, family_of(&f))))
         .collect();
     let (i, family) = want.and_then(|w| faces.iter().find(|(_, f)| f.eq_ignore_ascii_case(w))).or(faces.first()).cloned()?;
-    Some(FontFile { path: path.to_path_buf(), index: i, family, data })
+    Some(FontFile { index: i, family, data })
 }
 
 /// 「場所#番号」を分ける。

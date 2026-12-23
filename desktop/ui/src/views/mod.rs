@@ -23,7 +23,7 @@ pub mod viewer;
 
 use crate::theme::{pal, u};
 use gpui::prelude::*;
-use gpui::{div, rgb, App, AppContext, Div, Entity, Global, Window};
+use gpui::{div, rgb, App, AppContext, Entity, Global, Window};
 
 /// 画面の各部（どこからでも `views(cx)` で取る）。
 #[derive(Clone)]
@@ -131,11 +131,6 @@ pub fn all_scenes() -> Vec<Scene> {
     .into_iter()
     .flatten()
     .collect()
-}
-
-/// まだ移していない部の仮の中身（移し終えたら使わない）。
-pub fn todo(what: &str) -> Div {
-    div().p(u(6.)).text_color(rgb(pal::SUB)).text_size(u(12.)).child(format!("（{what}）"))
 }
 
 /// 重ねて出す窓（拡大・比較・フィルタ・設定・データ項目・配置の選び・印刷と PDF）。Esc で上から閉じる。

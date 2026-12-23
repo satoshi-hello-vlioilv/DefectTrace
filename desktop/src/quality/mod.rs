@@ -9,7 +9,6 @@
 //!   `{table, tables, columns, lotColumn, dateColumns, rows: [[字|null…]…], count, page, page_size, range, sorts, dateHints, calcColumns, source}`
 //! - `POST /api/quality/values {…同じ…, column, key, find}` → 列の値（重複なし）と件数 `{values: [{value, count, all}], truncated}`
 //! - `POST /api/quality/refresh` → 元をすぐ確かめる（変わっていれば写す）→ `{source}`
-//! - `GET /api/quality/source` → 元の様子（設定の元ファイル・元の更新時刻・写した時刻・写せなかった理由・古いか）
 
 pub mod mirror;
 pub mod sample;
@@ -120,7 +119,6 @@ impl Quality {
                 }
                 Ok(Reply::json(&v))
             }
-            ("GET", "/api/quality/source") => Ok(Reply::json(&json!({"source": self.source(&c)}))),
             _ => return None,
         };
         Some(r.unwrap_or_else(|e| e))

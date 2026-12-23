@@ -32,9 +32,7 @@ pub fn compatible(scope: &str, place: &str) -> bool {
     matches!(place_need(place), Some("any")) || place_need(place) == Some(scope)
 }
 
-pub const FMTS: [&str; 4] = ["hhmm", "hhmmss", "mmdd", "yyyymmdd"];
-
-/// 表示項目 p の値の字（画面の札・印刷で同じ）。数の書式 fmt があり、値が数で、日時の項目（@lot の time・date。書式は FMTS）でなければ
+/// 表示項目 p の値の字（画面の札・印刷で同じ）。数の書式 fmt があり、値が数で、日時の項目（@lot の time・date。書式は hhmm・hhmmss・mmdd・yyyymmdd）でなければ
 /// 書式を当てる（numfmt）。それ以外は裏の値の字のまま。
 pub fn value_text(p: &Value, value: &str, num: Option<f64>) -> String {
     let f = p["fmt"].as_str().unwrap_or("");
@@ -299,7 +297,7 @@ impl Pins {
         if let Some(lab) = b.get("label") {
             l[i]["label"] = lab.clone();
         }
-        // 書式: 日時の形（FMTS）か、数値の書式（Excel と同じ書式コード。画面が lotscope/num-format.js で確かめ、数に当てる）。
+        // 書式: 日時の形（hhmm・hhmmss・mmdd・yyyymmdd）か、数値の書式（Excel と同じ書式コード。画面が numfmt で確かめ、数に当てる）。
         // 空なら書式を外す（今までの表示に戻る）
         if let Some(f) = b["fmt"].as_str() {
             let f = f.trim();

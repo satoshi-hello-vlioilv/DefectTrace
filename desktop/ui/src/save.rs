@@ -1,21 +1,12 @@
 //! ファイルに書き出す（CSV・Excel など）。版 4.14 までのブラウザの「ダウンロード」と、保存後の「保存しました・フォルダを開く」の代わり。
 //!
 //! 置き場所を尋ね（既定はダウンロードのフォルダ）、書いたら知らせを出す（押すとフォルダを開いてそのファイルを選ぶ）。
-//! 環境変数 DT_SAVE_DIR があれば尋ねずにそこへ書く（撮影・自己診断）。書いた物は `saved()` に残る（自己診断が確かめる）。
+//! 環境変数 DT_SAVE_DIR があれば尋ねずにそこへ書く（撮影・自己診断）。
 
-use gpui::{App, Global, Window};
+use gpui::{App, Window};
 use gpui_component::notification::Notification;
 use gpui_component::WindowExt;
 use std::path::{Path, PathBuf};
-
-/// 書き出した物（この窓を開いてから。自己診断が読む）。
-#[derive(Default)]
-pub struct Saved(pub Vec<PathBuf>);
-impl Global for Saved {}
-
-pub fn saved(cx: &App) -> Vec<PathBuf> {
-    cx.try_global::<Saved>().map(|s| s.0.clone()).unwrap_or_default()
-}
 
 /// 既定の置き場所（ダウンロードのフォルダ。無ければ作業のフォルダ）。
 fn downloads() -> PathBuf {
@@ -69,10 +60,6 @@ pub fn save_file_then(
 fn finish(p: &Path, r: std::io::Result<()>, window: &mut Window, cx: &mut App) -> SaveResult {
     match r {
         Ok(()) => {
-            if !cx.has_global::<Saved>() {
-                cx.set_global(Saved::default());
-            }
-            cx.global_mut::<Saved>().0.push(p.to_path_buf());
             let path = p.to_path_buf();
             let n = Notification::success(format!("保存しました: {}（押すとフォルダを開きます）", p.display()))
                 .on_click(move |_, _, cx| cx.reveal_path(&path));

@@ -462,37 +462,6 @@ pub fn reset_pins(_window: &mut Window, cx: &mut gpui::App) {
     .detach();
 }
 
-/// 表示の初期値の札の操作（設定の窓の「この PC」の頁: reset・set〈いまの表示を初期値にする〉・clear〈アプリの初期値に戻す〉）。
-/// set・clear は開発者だけ（裏が確かめる）。済んだら初期値を読み直す。
-pub fn ini_act(kind: &str, window: &mut Window, cx: &mut App) {
-    if kind == "reset" {
-        reset_pins(window, cx);
-        return;
-    }
-    let set = kind == "set";
-    let t = api(cx).send(cx, if set { "POST" } else { "DELETE" }, "/api/pins/default", json!({}));
-    let m = model(cx);
-    cx.spawn(async move |cx| {
-        let r = t.await;
-        m.update(cx, |m, cx| match r {
-            Err(e) => m.set_status(e, true, cx),
-            Ok(_) => {
-                m.load_pins_first(cx);
-                m.set_status(
-                    if set {
-                        "いまの表示を初期値にしました（新しい PC と「表示設定を初期化」が使います）"
-                    } else {
-                        "初期値をアプリの初期値に戻しました"
-                    },
-                    false,
-                    cx,
-                );
-            }
-        });
-    })
-    .detach();
-}
-
 /// 名前と書式の小窓を開く（✎・ダブルクリック。at: 押した所）。
 pub fn open_edit(pid: &str, at: Point<Pixels>, side: bool, window: &mut Window, cx: &mut App) {
     let pid = pid.to_string();

@@ -2,11 +2,10 @@
 //!
 //! どれも `Stateful<Div>`・`Div` を返すので、呼ぶ側が `.on_click(…)`・`.tooltip(…)` などを足す。
 
-use crate::theme::{fs, mono_font, pal, u};
+use crate::theme::{fs, pal, u};
 use gpui::prelude::*;
 use gpui::{
-    anchored, canvas, deferred, div, px, rgb, rgba, AnyElement, App, Div, ElementId, FontWeight, Hsla, Pixels, SharedString, Stateful,
-    Window,
+    anchored, canvas, deferred, div, px, rgb, rgba, AnyElement, App, Div, ElementId, FontWeight, Pixels, SharedString, Stateful, Window,
 };
 
 /// 字の説明（指を乗せると出る）。`.tooltip(tip("…"))`
@@ -171,33 +170,6 @@ pub fn empty(text: impl Into<SharedString>) -> Div {
     div().flex().flex_1().items_center().justify_center().p(u(30.)).text_color(rgb(pal::SUB)).child(text.into())
 }
 
-/// 等幅の字（数・時刻・ファイル名）。
-pub fn mono(text: impl Into<SharedString>) -> Div {
-    div().font_family(mono_font()).child(text.into())
-}
-
-/// 表示項目の札（ピン）。label は茶の太字、値は等幅。×（外す）は呼ぶ側が `x` に渡す。
-pub fn chip(label: impl Into<SharedString>, value: Option<SharedString>, x: Option<AnyElement>) -> Div {
-    div()
-        .flex()
-        .flex_none()
-        .items_center()
-        .gap(u(4.))
-        .max_w_full()
-        .pl(u(8.))
-        .pr(u(4.))
-        .py(u(1.))
-        .rounded(u(12.))
-        .border_1()
-        .border_color(rgb(pal::PIN_LINE))
-        .bg(rgb(pal::PINBG))
-        .text_size(u(fs::SM))
-        .whitespace_nowrap()
-        .child(div().text_color(rgb(pal::PIN)).font_weight(FontWeight::BOLD).overflow_hidden().text_ellipsis().child(label.into()))
-        .children(value.map(|v| div().font_family(mono_font()).overflow_hidden().text_ellipsis().child(v)))
-        .children(x)
-}
-
 /// ドロップ先の欄（点線の枠・左に小さな名前「一覧」「画像表示」など）。over: 持って来ている間（緑）。
 pub fn drop_zone(label: impl Into<SharedString>, over: bool) -> Div {
     let d = div()
@@ -272,11 +244,6 @@ pub fn close_x(id: impl Into<ElementId>) -> Stateful<Div> {
         .hover(|s| s.bg(rgb(pal::LINE2)).text_color(rgb(pal::TXT)))
         .tooltip(tip("閉じる（Esc）"))
         .child("×")
-}
-
-/// 色の点（面・分類の印の前に）。
-pub fn dot(color: Hsla) -> Div {
-    div().flex_none().size(u(8.)).rounded(u(4.)).bg(color)
 }
 
 /// 四角のチェック（on: Some(true) 入っている〈青地に ✓〉・Some(false) 空・None 一部〈−〉）。どのチェックもこの形。
