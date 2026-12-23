@@ -1,8 +1,9 @@
 //! この PC の覚え（前に開いたロット・欄の幅・配置・記号の見た目 など）。版 4.14 までの画面の localStorage の代わり。
 //!
-//! 作業場所の `ui-prefs.json` に名前つきで置く（1 つの JSON）。読めない・無いときは既定に戻すだけで、画面は止めない。
+//! 作業場所の `ui-prefs.json` に名前つきで置く（1 つの JSON）。壊れていれば控えで続け、無ければ既定（dt_core::keep）。画面は止めない。
 //! 共有する物・確かに残す物（表示項目・フィルタ・仕分け）は中身（/api/…）が持つ。ここは PC ごとの使い勝手だけ。
 
+use dt_core::keep::{self, By};
 use gpui::{App, Global};
 use serde::{de::DeserializeOwned, Serialize};
 use serde_json::{Map, Value};
@@ -18,13 +19,10 @@ impl Global for Prefs {}
 impl Prefs {
     /// 作業場所の ui-prefs.json を読む（path が None なら覚えない〈撮影・試験〉）。
     pub fn load(path: Option<PathBuf>) -> Prefs {
-        let map = path
-            .as_ref()
-            .and_then(|p| std::fs::read(p).ok())
-            .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-            .and_then(|v| v.as_object().cloned())
-            .unwrap_or_default();
-        Prefs { path, map }
+        let Some(p) = path else { return Prefs { path: None, map: Map::new() } };
+        let got = keep::load(&p, "画面の覚え", By::App, Value::is_object);
+        let map = got.value.and_then(|v| v.as_object().cloned()).unwrap_or_default();
+        Prefs { path: got.writable.then_some(p), map }
     }
 
     /// 読む。版 4.x から引き継いだ値は localStorage の字から読み直した物なので、形が合わなければ字のままで読み直す
@@ -65,14 +63,7 @@ impl Prefs {
 
     fn save(&self) {
         let Some(p) = &self.path else { return };
-        if let Some(d) = p.parent() {
-            let _ = std::fs::create_dir_all(d);
-        }
-        // 途中で切れた書きかけを残さない（写しに書いてから名前を変える）
-        let tmp = p.with_extension("json.tmp");
-        if std::fs::write(&tmp, serde_json::to_vec_pretty(&self.map).unwrap_or_default()).is_ok() {
-            let _ = std::fs::rename(&tmp, p);
-        }
+        let _ = keep::write_json_quick(p, &Value::Object(self.map.clone()));
     }
 }
 

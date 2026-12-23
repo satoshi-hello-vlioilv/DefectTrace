@@ -30,6 +30,7 @@ pub mod read;
 
 use crate::app::Reply;
 use crate::config::Config;
+use crate::guard::Hold;
 use crate::masters::{is_space, strip};
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
@@ -261,7 +262,7 @@ impl LotDsp {
 
     /// 学びの覚えを使う（無ければ読む。ほかの窓が書き替えていたら読み直す）
     fn with_map<T>(&self, f: impl FnOnce(&mut api::KeyMap) -> T) -> T {
-        let mut g = self.keymap.lock().unwrap();
+        let mut g = self.keymap.hold();
         let km = g.get_or_insert_with(|| api::KeyMap::load(&self.home.join(api::MAP_FILE), &self.seeds));
         km.refresh(&self.seeds);
         f(km)
@@ -344,9 +345,9 @@ impl LotDsp {
         let api_cfg = api::ApiCfg::from(settings);
         let mut api_why = None;
         if api_cfg.enabled && self.with_map(|km| km.ready()) {
-            *self.api_busy.lock().unwrap() = Some((lot.clone(), Instant::now()));
+            *self.api_busy.hold() = Some((lot.clone(), Instant::now()));
             let r = self.by_api(&lot, settings, master);
-            *self.api_busy.lock().unwrap() = None;
+            *self.api_busy.hold() = None;
             if self.cancel.swap(false, Ordering::SeqCst) {
                 return failed("api", "cancelled", "中止しました");
             }
@@ -386,7 +387,7 @@ impl LotDsp {
 
     /// いまの段 {busy, lot, route, stage, seconds, reused}
     pub fn status(&self) -> Value {
-        if let Some((lot, t0)) = self.api_busy.lock().unwrap().as_ref() {
+        if let Some((lot, t0)) = self.api_busy.hold().as_ref() {
             return json!({"busy": true, "lot": lot, "route": "api", "stage": "call", "seconds": (t0.elapsed().as_secs_f64() * 10.0).round() / 10.0, "reused": false});
         }
         let mut s = self
@@ -400,7 +401,7 @@ impl LotDsp {
 
     /// 中止（読んでいる途中なら true）
     pub fn cancel(&self) -> bool {
-        if self.api_busy.lock().unwrap().is_some() {
+        if self.api_busy.hold().is_some() {
             self.cancel.store(true, Ordering::SeqCst);
             return true;
         }

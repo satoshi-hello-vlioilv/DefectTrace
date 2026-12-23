@@ -11,6 +11,7 @@
 
 use dt_core::brand::brand;
 use dt_core::distribute::{self, Who};
+use dt_core::guard::{guard, rest, Hold};
 use dt_core::release;
 use dt_core::update::{self, Paths};
 use serde_json::{json, Map, Value};
@@ -89,13 +90,13 @@ impl Updater {
 
     /// 画面へ（GET /__desktop/update）。
     pub fn status(&self) -> Value {
-        let mut s = self.state.lock().unwrap().clone();
+        let mut s = self.state.hold().clone();
         s.insert("failed".into(), json!(update::failed_versions(&self.paths)));
         Value::Object(s)
     }
 
     fn set(&self, pairs: Value) {
-        let mut s = self.state.lock().unwrap();
+        let mut s = self.state.hold();
         for k in ["ready", "direction", "detail", "problem"] {
             s.remove(k);
         }
@@ -106,7 +107,7 @@ impl Updater {
 
     /// すぐ確かめる（画面の「確かめる」・置き場の保存）。
     pub fn wake(&self) {
-        *self.wake.0.lock().unwrap() = true;
+        *self.wake.0.hold() = true;
         self.wake.1.notify_all();
     }
 
@@ -117,10 +118,12 @@ impl Updater {
         }
         let me = self.clone();
         std::thread::spawn(move || loop {
-            me.check(&ask, log);
+            if let Err(e) = guard("更新の確かめ", || me.check(&ask, log)) {
+                me.set(json!({"state": "error", "problem": e}));
+            }
             let (m, cv) = (&me.wake.0, &me.wake.1);
-            let g = m.lock().unwrap();
-            let (mut g, _) = cv.wait_timeout_while(g, EVERY, |w| !*w).unwrap();
+            let g = m.hold();
+            let (mut g, _) = rest(cv.wait_timeout_while(g, EVERY, |w| !*w));
             *g = false;
         });
     }
@@ -136,7 +139,7 @@ impl Updater {
         let source = source_with_entry(&self.paths, settings["source"].as_str().unwrap_or(""));
         let checked = chrono::Local::now().format("%Y-%m-%d %H:%M").to_string();
         {
-            let mut s = self.state.lock().unwrap();
+            let mut s = self.state.hold();
             s.insert("source".into(), json!(source));
             s.insert("checkedAt".into(), json!(checked));
         }
@@ -153,7 +156,7 @@ impl Updater {
         let scan = release::scan(&found, &b.app_id);
         self.remember_view(&source, distribute::view_of(&scan, &found, adjusted, &source, &b.name, Value::Null));
         {
-            let mut s = self.state.lock().unwrap();
+            let mut s = self.state.hold();
             s.insert("found".into(), json!(found.display().to_string()));
             s.insert("adjusted".into(), json!(adjusted));
             s.insert("distributed".into(), scan.distribute.as_ref().map(|d| d.raw.clone()).unwrap_or(Value::Null));
@@ -206,7 +209,7 @@ impl Updater {
                         "current": self.current});
         let source = source_with_entry(&self.paths, settings["source"].as_str().unwrap_or(""));
         if cached {
-            if let Some((src, v, at)) = self.view_cache.lock().unwrap().clone() {
+            if let Some((src, v, at)) = self.view_cache.hold().clone() {
                 if src == source {
                     return with_me(v, me, Some(&at));
                 }
@@ -223,12 +226,12 @@ impl Updater {
     /// 置き場をたどった結果を覚える（画面の答え・裏の確認のどちらがたどっても）。
     fn remember_view(&self, source: &str, v: Value) {
         let at = chrono::Local::now().format("%Y-%m-%dT%H:%M:%S").to_string();
-        *self.view_cache.lock().unwrap() = Some((source.to_string(), v, at));
+        *self.view_cache.hold() = Some((source.to_string(), v, at));
     }
 
     /// 置いている最中の進み具合（GET /__desktop/release/progress）。
     pub fn place_progress(&self) -> Value {
-        self.placing.lock().unwrap().clone().unwrap_or_else(|| json!({"state": "idle"}))
+        self.placing.hold().clone().unwrap_or_else(|| json!({"state": "idle"}))
     }
 
     /// 画面から選んだ ZIP（読み終えたバイト列）を置き場に置く（POST /__desktop/release/place）。→ Ok(release.json) か (状態, 理由)
@@ -239,7 +242,7 @@ impl Updater {
         }
         let (found, _) = release::locate_source(settings["source"].as_str().unwrap_or("")).map_err(|e| (400, e))?;
         {
-            let mut g = self.placing.lock().unwrap();
+            let mut g = self.placing.hold();
             if g.as_ref().is_some_and(|v| v["state"] == "running") {
                 return Err((409, "ほかの版を置いている最中です。終わってからもう一度選んでください。".into()));
             }
@@ -251,14 +254,14 @@ impl Updater {
             std::fs::create_dir_all(self.paths.work()).map_err(|e| e.to_string())?;
             std::fs::write(&dl, body).map_err(|e| format!("受け取った ZIP を書けません: {e}"))?;
             let progress = |stage: &str, done: u64, total: u64| {
-                *self.placing.lock().unwrap() = Some(json!({"state": "running", "stage": stage, "done": done, "total": total,
+                *self.placing.hold() = Some(json!({"state": "running", "stage": stage, "done": done, "total": total,
                                                              "elapsed": t0.elapsed().as_secs_f64()}));
             };
             distribute::place(&self.paths, &found, &dl, file_name, &b.app_id, &who_of(settings), &progress)
         })();
         let _ = std::fs::remove_file(&dl);
         let state = if result.is_ok() { "done" } else { "failed" };
-        *self.placing.lock().unwrap() = Some(json!({"state": state, "elapsed": t0.elapsed().as_secs_f64()}));
+        *self.placing.hold() = Some(json!({"state": state, "elapsed": t0.elapsed().as_secs_f64()}));
         result.map_err(|e| (400, e))
     }
 

@@ -5,6 +5,7 @@ use crate::analysis::{self, PitchCond};
 use crate::cache::Lru;
 use crate::config::Config;
 use crate::dat::{Dat, V};
+use crate::guard::Hold;
 use crate::images::{self, Images};
 use crate::lot::{self, fmt_num, fmt_val, glob, name_of, py_str, rec_get, rec_value, resolve_lot_pin, side_info, LotCache, LotRes};
 use crate::pins::Pins;
@@ -183,6 +184,20 @@ fn pyfloat(s: &str) -> Option<f64> {
     }
 }
 
+/// この PC の、利用者の決めた物（仕分けのグループ・物差し など）を読む。壊れていれば控えで続ける（keep.rs）。
+fn my_file(p: &Path, what: &'static str) -> crate::keep::Loaded {
+    crate::keep::load(p, what, crate::keep::By::App, Value::is_object)
+}
+
+/// 書く前に読む（中身が無ければ None）。よけられない物は上書きせず断る。
+fn writable(p: &Path, what: &'static str) -> Result<Option<Value>, Reply> {
+    let got = my_file(p, what);
+    match got.writable {
+        true => Ok(got.value),
+        false => Err(Reply::error(500, &format!("{} を開けないので、上書きしないように書くのをやめました", p.display()))),
+    }
+}
+
 fn os_err(e: &std::io::Error) -> String {
     let s = e.to_string();
     match s.find(" (os error") {
@@ -255,7 +270,7 @@ impl App {
 
     /// 共有の置き場（既定・共有のフィルタ・表示の初期値）。探すのは 60 秒に 1 度（shared_dir_of）。
     fn shared_dir(&self) -> Option<PathBuf> {
-        let mut m = self.shared_dir.lock().unwrap();
+        let mut m = self.shared_dir.hold();
         if let Some((at, d)) = m.as_ref() {
             if at.elapsed() < Duration::from_secs(60) {
                 return d.clone();
@@ -278,7 +293,7 @@ impl App {
         let (units, _) = job.names(g);
         let keys: Vec<String> = units.iter().flat_map(|(stem, ns)| ns.iter().map(move |n| format!("{stem}/{n}"))).collect();
         let ck = (lot.to_string(), g.to_string());
-        if let Some((_, f)) = self.feats.lock().unwrap().iter().find(|(k, f)| *k == ck && f.keys.len() == keys.len()) {
+        if let Some((_, f)) = self.feats.hold().iter().find(|(k, f)| *k == ck && f.keys.len() == keys.len()) {
             return Ok(f.clone());
         }
         let jr = job.with(&self.images);
@@ -362,7 +377,7 @@ impl App {
             blobs.push(blob);
         }
         let out = Arc::new(LotFeats { defs, keys, vals, blobs, scale: estimate_scale(&pairs), cat_names });
-        let mut c = self.feats.lock().unwrap();
+        let mut c = self.feats.hold();
         c.retain(|(k, _)| *k != ck);
         c.push((ck, out.clone()));
         if c.len() > 3 {
@@ -376,7 +391,7 @@ impl App {
     fn scale_estimate(&self, lot: &str, g: &str) -> Result<Option<Value>, Reply> {
         const SCALE_SAMPLE: usize = 120;
         let ck = (lot.to_string(), g.to_string());
-        if let Some((_, f)) = self.feats.lock().unwrap().iter().find(|(k, _)| *k == ck) {
+        if let Some((_, f)) = self.feats.hold().iter().find(|(k, _)| *k == ck) {
             return Ok(f.scale.clone());
         }
         let job = self.images.job(Path::new(lot), true).map_err(|e| Reply::error(404, &e))?;
@@ -410,11 +425,13 @@ impl App {
         let home = &self.cfg.home;
         match (method, path) {
             ("GET", "/api/classes") => {
-                Ok(Reply::json(&crate::update::read_json(&home.join("classes.json")).unwrap_or_else(|| json!({"groups": []}))))
+                Ok(Reply::json(&my_file(&home.join("classes.json"), "仕分けのグループ").value.unwrap_or_else(|| json!({"groups": []}))))
             }
             ("POST", "/api/classes") => {
                 let groups = b["groups"].as_array().cloned().ok_or_else(|| Reply::error(400, "groups がありません"))?;
-                crate::update::write_json(&home.join("classes.json"), &json!({"groups": groups})).map_err(|e| Reply::error(500, &e))?;
+                let p = home.join("classes.json");
+                writable(&p, "仕分けのグループ")?;
+                crate::update::write_json(&p, &json!({"groups": groups})).map_err(|e| Reply::error(500, &e))?;
                 Ok(Reply::json(&json!({"ok": true})))
             }
             ("GET", "/api/classify/feat") => {
@@ -480,7 +497,7 @@ impl App {
             }
             ("GET", "/api/scale") => {
                 let calib =
-                    crate::update::read_json(&home.join("scales.json")).and_then(|v| v[a.get("eq").unwrap_or("")].as_object().cloned());
+                    my_file(&home.join("scales.json"), "物差し").value.and_then(|v| v[a.get("eq").unwrap_or("")].as_object().cloned());
                 if let Some(c) = calib {
                     return Ok(Reply::json(&json!({"x": c["x"], "y": c["y"], "from": "calib", "at": c["at"]})));
                 }
@@ -490,7 +507,7 @@ impl App {
             ("POST", "/api/scale") => {
                 let eq = b["eq"].as_str().filter(|e| !e.is_empty()).ok_or_else(|| Reply::error(400, "設備がありません"))?;
                 let p = home.join("scales.json");
-                let mut all = crate::update::read_json(&p).filter(Value::is_object).unwrap_or_else(|| json!({}));
+                let mut all = writable(&p, "物差し")?.unwrap_or_else(|| json!({}));
                 match (b["x"].as_f64(), b["y"].as_f64()) {
                     (Some(x), Some(y)) if x > 0.0 && y > 0.0 => {
                         all[eq] = json!({"x": x, "y": y, "at": chrono::Local::now().format("%Y-%m-%d %H:%M").to_string()});
@@ -603,6 +620,8 @@ impl App {
             ("GET", "/api/pitch") => self.pitch(&a),
             ("GET", "/img") => self.image(&a, false),
             ("GET", "/thumb") => self.image(&a, true),
+            // 読めなかった設定などの知らせ（見出しの下の帯）
+            ("GET", "/api/problems") => Ok(Reply::json(&json!({"problems": crate::keep::problems()}))),
             ("GET", "/api/pins") => Ok(Reply::json(&json!(self.pins.snapshot()))),
             (m, p) if p == "/api/housekeep" || p.starts_with("/api/housekeep/") => self.housekeep_api(m, &b, p),
             ("POST", "/api/pins") => {
@@ -775,7 +794,7 @@ impl App {
                     let i = next.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                     let Some(p) = paths.get(i) else { break };
                     let v = self.lot_summary(p);
-                    out.lock().unwrap().insert(p.clone(), v);
+                    out.hold().insert(p.clone(), v);
                 });
             }
         });
@@ -1223,7 +1242,7 @@ impl App {
             }
             ("POST", "/api/housekeep/limit") => {
                 let p = self.cfg.home.join(images::HOUSEKEEP_FILE);
-                let mut v = crate::update::read_json(&p).filter(Value::is_object).unwrap_or_else(|| json!({}));
+                let mut v = writable(&p, "片付けの決まり")?.unwrap_or_else(|| json!({}));
                 if let Some(mb) = b["maxMb"].as_u64() {
                     v["cache_max_mb"] = json!(mb.clamp(256, 1 << 20));
                 }

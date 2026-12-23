@@ -12,6 +12,8 @@
 //! 鍵は「PC 名@ログイン名」（ファイル名に使えない字は _。置き換えたときは元の字の指紋を足して重ならないように）。
 //! 画面が 20 秒ごとに心拍（POST /api/heartbeat）を送り、閉じるときに left を送る。前の心拍から TTL より空いたら新しい使い始め。
 
+use crate::guard::Hold;
+use crate::keep::{read_json as read, write_json as write};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -53,30 +55,6 @@ pub fn safe_key(k: &str) -> bool {
     !k.is_empty() && k.len() <= 120 && !k.contains(['/', '\\', ':']) && k != "." && !k.contains("..")
 }
 
-fn read(p: &Path) -> Option<Value> {
-    let b = std::fs::read(p).ok()?;
-    serde_json::from_slice(b.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&b)).ok()
-}
-
-fn write(p: &Path, v: &Value) -> Result<(), String> {
-    let dir = p.parent().unwrap_or(Path::new("."));
-    std::fs::create_dir_all(dir).map_err(|e| format!("{} を作れません: {e}", dir.display()))?;
-    let tmp = dir.join(format!(".{}.{}.tmp", p.file_name().and_then(|n| n.to_str()).unwrap_or("x"), std::process::id()));
-    std::fs::write(&tmp, serde_json::to_vec_pretty(v).unwrap_or_default()).map_err(|e| format!("{} に書けません: {e}", tmp.display()))?;
-    // Windows では読んでいる人がいると置き換えを断られることがある。少し待って 5 回まで
-    for i in 0..5 {
-        match std::fs::rename(&tmp, p) {
-            Ok(()) => return Ok(()),
-            Err(_) if i < 4 => std::thread::sleep(std::time::Duration::from_millis(200)),
-            Err(e) => {
-                let _ = std::fs::remove_file(&tmp);
-                return Err(format!("{} を置き換えられません: {e}", p.display()));
-            }
-        }
-    }
-    Ok(())
-}
-
 /// この PC の使い始め（同じ窓が開いている間は 1 回。心拍が TTL より空いたら新しい使い始め）。
 #[derive(Default)]
 pub struct Session {
@@ -95,7 +73,7 @@ impl Session {
     /// 心拍を書く。left: 閉じる知らせ。→ この PC の鍵
     pub fn beat(&self, dir: &Path, me: &Me, t: Now, left: bool) -> Result<String, String> {
         let k = key(me.login, me.pc);
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.hold();
         let fresh = match st.as_ref() {
             Some((sk, _, last)) => *sk != k || (t - *last).num_seconds() > TTL_SEC,
             None => true,

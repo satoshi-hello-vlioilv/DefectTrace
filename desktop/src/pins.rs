@@ -5,6 +5,8 @@
 //! 無ければアプリに入った物（defaults）。各 PC の pins.json がいつも先（初期値を変えても、各 PC の表示は変わらない）。
 //! 共有の置き場に届かない PC のために、最後に読めた開発者の初期値をこの PC の作業場所にも写しておく。
 
+use crate::guard::Hold;
+use crate::keep::{self, write_json, By};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -148,8 +150,8 @@ const V33: [&str; 31] = [
 
 pub struct Pins {
     pub list: Mutex<Vec<Value>>,
-    path: PathBuf,
-    meta: PathBuf,
+    /// 書く所（壊れた物をよけられなかったときは None。元のファイルを上書きしない）
+    path: Option<PathBuf>,
 }
 
 fn id(v: &Value) -> &str {
@@ -182,18 +184,12 @@ impl Pins {
     pub fn load(dir: &Path, first: impl FnOnce() -> Vec<Value>) -> Pins {
         let (path, meta) = (dir.join("pins.json"), dir.join("pins_meta.json"));
         let defs = defaults();
-        let read = |p: &Path| {
-            std::fs::read(p).ok().and_then(|b| serde_json::from_slice::<Value>(b.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&b)).ok())
-        };
-        let mut pins: Vec<Value> = match read(&path) {
-            None if !path.exists() => first(),
-            None => {
-                eprintln!("[WARN] pins.json を読めません");
-                return Pins { list: Mutex::new(defs), path, meta };
-            }
+        let got = keep::load(&path, "表示項目", By::App, Value::is_array);
+        let mut pins: Vec<Value> = match got.value {
+            None => first(),
             Some(v) => {
                 let mut pins: Vec<Value> = v.as_array().cloned().unwrap_or_default();
-                let seen: Vec<String> = read(&meta)
+                let seen: Vec<String> = keep::read_json(&meta)
                     .and_then(|m| m["seen_defaults"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()))
                     .unwrap_or_else(|| V33.iter().map(|s| s.to_string()).collect());
                 for (i, d) in defs.iter().enumerate() {
@@ -231,21 +227,22 @@ impl Pins {
             }
         };
         pins.retain(Value::is_object);
-        let me = Pins { list: Mutex::new(pins), path, meta };
-        let _ = std::fs::create_dir_all(dir);
-        let _ = std::fs::write(&me.meta, serde_json::to_vec(&json!({"seen_defaults": defs.iter().map(id).collect::<Vec<_>>()})).unwrap());
-        me.save(&me.list.lock().unwrap());
+        let me = Pins { list: Mutex::new(pins), path: got.writable.then_some(path) };
+        if got.writable {
+            let _ = write_json(&meta, &json!({"seen_defaults": defs.iter().map(id).collect::<Vec<_>>()}));
+        }
+        me.save(&me.list.hold());
         me
     }
 
     pub fn save(&self, pins: &[Value]) {
-        if let Err(e) = std::fs::write(&self.path, serde_json::to_vec_pretty(pins).unwrap_or_default()) {
-            eprintln!("[WARN] pins save: {e}");
+        if let Some(Err(e)) = self.path.as_ref().map(|p| write_json(p, &json!(pins))) {
+            crate::guard::log(&format!("KEEP 表示項目を残せません: {e}"));
         }
     }
 
     pub fn snapshot(&self) -> Vec<Value> {
-        self.list.lock().unwrap().clone()
+        self.list.hold().clone()
     }
 
     /// 足す（POST /api/pins）。同じ項目（file・key）の決まり（名前・単位の倍率・書式）を、いまの表示項目 → initial（表示の初期値）→
@@ -269,7 +266,7 @@ impl Pins {
                 }
             })
             .flatten();
-        let mut l = self.list.lock().unwrap();
+        let mut l = self.list.hold();
         let want = json!({"file": file, "key": key});
         let defs = defaults();
         let def = l.iter().chain(initial).chain(&defs).find(|d| same_item(d, &want)).cloned();
@@ -292,7 +289,7 @@ impl Pins {
 
     /// 直す（PATCH /api/pins/<id>）: 名前・書式・表示先・並び。
     pub fn patch(&self, pid: &str, b: &Value) -> Result<Vec<Value>, (u16, String)> {
-        let mut l = self.list.lock().unwrap();
+        let mut l = self.list.hold();
         let Some(i) = l.iter().position(|x| id(x) == pid) else { return Err((404, "not found".into())) };
         if let Some(lab) = b.get("label") {
             l[i]["label"] = lab.clone();
@@ -336,7 +333,7 @@ impl Pins {
     }
 
     pub fn delete(&self, pid: &str) -> Vec<Value> {
-        let mut l = self.list.lock().unwrap();
+        let mut l = self.list.hold();
         l.retain(|x| id(x) != pid);
         self.save(&l);
         l.clone()
@@ -344,7 +341,7 @@ impl Pins {
 
     /// 初期値に戻す（initial の pins）。
     pub fn reset(&self, initial: Vec<Value>) -> Vec<Value> {
-        let mut l = self.list.lock().unwrap();
+        let mut l = self.list.hold();
         *l = initial;
         self.save(&l);
         l.clone()
@@ -382,17 +379,6 @@ fn checked(pins: &[Value]) -> Vec<Value> {
         .collect()
 }
 
-fn write_atomic(f: &Path, v: &Value) -> Result<(), String> {
-    let dir = f.parent().unwrap_or(Path::new("."));
-    std::fs::create_dir_all(dir).map_err(|e| format!("{} を作れません: {e}", dir.display()))?;
-    let tmp = f.with_extension(format!("json.{}.tmp", std::process::id()));
-    std::fs::write(&tmp, serde_json::to_vec_pretty(v).unwrap_or_default()).map_err(|e| format!("{} に書けません: {e}", tmp.display()))?;
-    std::fs::rename(&tmp, f).map_err(|e| {
-        let _ = std::fs::remove_file(&tmp);
-        format!("{} を置き換えられません: {e}", f.display())
-    })
-}
-
 /// 表示の初期値の置き場: home＝この PC の作業場所（写し）、shared＝共有の置き場（届かなければ None）。
 pub struct Initial<'a> {
     pub home: &'a Path,
@@ -409,7 +395,7 @@ impl Initial<'_> {
         let mut out = match self.shared.map(|d| read_initial(&d.join(INITIAL_FILE))) {
             Some(Ok(Some(mut v))) => {
                 if read_initial(&copy).ok().flatten().as_ref() != Some(&v) {
-                    let _ = write_atomic(&copy, &v);
+                    let _ = write_json(&copy, &v);
                 }
                 v["source"] = json!("developer");
                 v["copy"] = json!(false);
@@ -450,7 +436,7 @@ impl Initial<'_> {
         }
         let v = json!({"schema": 1, "pins": pins, "setBy": by, "setAt": chrono::Local::now().format("%Y-%m-%dT%H:%M:%S").to_string(),
                        "version": env!("CARGO_PKG_VERSION")});
-        write_atomic(&dir.join(INITIAL_FILE), &v)?;
+        write_json(&dir.join(INITIAL_FILE), &v)?;
         Ok(self.get())
     }
 
@@ -560,5 +546,35 @@ mod tests {
         assert_eq!(l.iter().find(|x| id(x) == "p_mine").unwrap()["label"], "周期");
         assert_eq!(wild("a/comment[12]@value"), "a/comment[*]@value");
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// 壊れた pins.json: 前に読めた項目で続け、壊れた物は残す。次の操作で既定に書き替わらない
+    #[test]
+    fn a_broken_file_keeps_the_users_pins() {
+        let d = std::env::temp_dir().join(format!("dt-pins-broken-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let mine = {
+            let p = Pins::load(&d, defaults);
+            let first = id(&p.snapshot()[0]).to_string();
+            p.delete(&first)
+        };
+        Pins::load(&d, defaults); // 次の起動で読めた（控えができる）
+        let f = d.join("pins.json");
+        let half = {
+            let b = std::fs::read(&f).unwrap();
+            b[..b.len() / 2].to_vec()
+        };
+        std::fs::write(&f, &half).unwrap();
+        let p = Pins::load(&d, defaults);
+        assert_eq!(p.snapshot(), mine, "既定ではなく、利用者の項目");
+        p.delete(id(&mine[0]));
+        assert_eq!(keep::read_json(&f), Some(json!(p.snapshot())));
+        let kept: Vec<_> = std::fs::read_dir(d.join(keep::BACKUP))
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().contains("broken"))
+            .collect();
+        assert_eq!(std::fs::read(kept[0].path()).unwrap(), half, "壊れた物は残る");
+        let _ = std::fs::remove_dir_all(d);
     }
 }

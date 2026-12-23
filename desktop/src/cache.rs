@@ -3,6 +3,7 @@
 //! ロット（読んだ .dat）・XML の (鍵, 値)・画像と欠陥の対応・木の札の値を覚えるのに使う。数千ロットを続けて読んでも
 //! メモリが増え続けない（前は件数だけで区切り、ロット表で数千ロットを読むと 1 ロット数 MB × 数百で GB を超えた）。
 
+use crate::guard::Hold;
 use std::collections::HashMap;
 use std::hash::Hash;
 use std::sync::Mutex;
@@ -38,7 +39,7 @@ impl<K: Eq + Hash + Clone, V: Clone> Lru<K, V> {
     }
 
     pub fn get(&self, k: &K) -> Option<V> {
-        let mut g = self.inner.lock().unwrap();
+        let mut g = self.inner.hold();
         g.tick += 1;
         let t = g.tick;
         g.map.get_mut(k).map(|e| {
@@ -49,7 +50,7 @@ impl<K: Eq + Hash + Clone, V: Clone> Lru<K, V> {
 
     /// 入れる（同じ鍵がもうあれば、そちらを返す）。w は重さ。
     pub fn insert(&self, k: K, v: V, w: usize) -> V {
-        let mut g = self.inner.lock().unwrap();
+        let mut g = self.inner.hold();
         g.tick += 1;
         let t = g.tick;
         if let Some(e) = g.map.get_mut(&k) {
@@ -64,7 +65,7 @@ impl<K: Eq + Hash + Clone, V: Clone> Lru<K, V> {
 
     /// 入れる（同じ鍵があれば置き換える）。読み込みの途中で作り直す物（画像と欠陥の対応）に使う。
     pub fn put(&self, k: K, v: V, w: usize) {
-        let mut g = self.inner.lock().unwrap();
+        let mut g = self.inner.hold();
         g.tick += 1;
         let t = g.tick;
         if let Some(old) = g.map.insert(k, Entry { v, w, at: t }) {
@@ -91,21 +92,21 @@ impl<K: Eq + Hash + Clone, V: Clone> Lru<K, V> {
     }
 
     pub fn remove(&self, k: &K) {
-        let mut g = self.inner.lock().unwrap();
+        let mut g = self.inner.hold();
         if let Some(e) = g.map.remove(k) {
             g.total -= e.w;
         }
     }
 
     pub fn clear(&self) {
-        let mut g = self.inner.lock().unwrap();
+        let mut g = self.inner.hold();
         g.map.clear();
         g.total = 0;
     }
 
     /// 覚えている数と重さの合計（確かめ用）。
     pub fn stats(&self) -> (usize, usize) {
-        let g = self.inner.lock().unwrap();
+        let g = self.inner.hold();
         (g.map.len(), g.total)
     }
 }

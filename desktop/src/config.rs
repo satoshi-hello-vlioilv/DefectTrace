@@ -4,6 +4,7 @@
 //! 作業場所の config.json が無ければ、配る物の config.json を写して作る（直す場所を探させない）。
 //! 表示項目（pins.json）も作業場所に置く（版を入れ替えても消えない）。
 
+use crate::keep::{self, By};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
@@ -71,11 +72,6 @@ pub struct Config {
     pub home: PathBuf,
 }
 
-fn read(p: &Path) -> Option<Value> {
-    let b = std::fs::read(p).ok()?;
-    serde_json::from_slice::<Value>(b.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&b)).ok().filter(Value::is_object)
-}
-
 fn merge(base: &mut Value, over: &Value) {
     if let (Some(b), Some(o)) = (base.as_object_mut(), over.as_object()) {
         for (k, v) in o {
@@ -88,19 +84,19 @@ impl Config {
     /// shipped: 配る物の config.json（無くてよい）。home: 作業場所。
     pub fn load(shipped: Option<&Path>, home: &Path) -> Config {
         let mut v = defaults();
-        let shipped_v = shipped.and_then(read);
+        let shipped_v = shipped.and_then(keep::read_json).filter(Value::is_object);
         if let Some(s) = &shipped_v {
             merge(&mut v, s);
         }
         let mine = home.join("config.json");
-        match read(&mine) {
-            Some(m) => merge(&mut v, &m),
-            None => {
-                if let Some(s) = &shipped_v {
-                    let _ = std::fs::create_dir_all(home);
-                    let _ = std::fs::write(&mine, serde_json::to_vec_pretty(s).unwrap_or_default());
-                }
+        // 書き間違いで読めないときは、控え（前に読めた設定）で動き、書きかけのファイルには触らない（keep.rs）
+        let got = keep::load(&mine, "この PC の設定", By::Hand, Value::is_object);
+        match (&got.value, &shipped_v) {
+            (Some(m), _) => merge(&mut v, m),
+            (None, Some(s)) if got.missing => {
+                let _ = keep::write_json(&mine, s);
             }
+            _ => {}
         }
         Config { v, home: home.to_path_buf() }
     }
@@ -195,5 +191,24 @@ mod tests {
         assert_eq!(Config::from_value(json!({"update_source": ""}), &home).update_source(), DEFAULT_UPDATE_SOURCE, "空なら既定の置き場");
         assert_eq!(Config::from_value(json!({"update_source": " "}), &home).update_source(), DEFAULT_UPDATE_SOURCE);
         assert_eq!(Config::from_value(json!({"update_source": r"\\srv\rel"}), &home).update_source(), r"\\srv\rel", "書けばそこ");
+    }
+
+    /// 書き間違い（末尾のカンマ）: 前に読めた設定で動き、知らせを出し、書きかけのファイルには触らない
+    #[test]
+    fn a_typo_does_not_silently_drop_the_settings() {
+        let d = std::env::temp_dir().join(format!("dt-config-typo-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let f = d.join("config.json");
+        std::fs::write(&f, r#"{"release_users": ["sato"]}"#).unwrap();
+        assert_eq!(Config::load(None, &d).strs("release_users"), ["sato"]);
+        let typo = "{\n  \"release_users\": [\"sato\"],\n}";
+        std::fs::write(&f, typo).unwrap();
+        assert_eq!(Config::load(None, &d).strs("release_users"), ["sato"]);
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), typo);
+        let told = keep::problems();
+        let p = told.as_array().unwrap().iter().find(|p| p["look"] == json!(f)).unwrap();
+        assert!(p["why"].as_str().unwrap().starts_with("3 行目"), "{p}");
+        let _ = std::fs::remove_dir_all(d);
     }
 }

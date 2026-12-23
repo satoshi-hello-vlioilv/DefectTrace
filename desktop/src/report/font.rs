@@ -5,6 +5,7 @@
 //! Linux の IPA フォント（fonts-ipafont）→ fc-match（日本語の字）。
 //! 使えるのは「あ」の字がある TrueType・CFF の物（CFF2 は subsetter が部分を作れない）。印刷（GDI）は同じ字を名前（family）で選ぶ。
 
+use crate::guard::Hold;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -100,7 +101,7 @@ pub fn search(setting: &str) -> Result<FontFile, String> {
 pub fn find(setting: &str) -> Result<Arc<FontFile>, String> {
     static FOUND: Mutex<Option<(String, Arc<FontFile>)>> = Mutex::new(None);
     let key = format!("{setting}|{}", std::env::var("DT_PDF_FONT").unwrap_or_default());
-    let mut m = FOUND.lock().unwrap();
+    let mut m = FOUND.hold();
     if let Some((k, f)) = m.as_ref() {
         if *k == key {
             return Ok(f.clone());

@@ -6,6 +6,7 @@
 //! （検査の途中で書き込みが続いているロット）。値はロット × 列（ファイル・鍵・単位の倍率・日時の形）ごとに覚える。
 //! 書き出しは裏で 3 秒ごとにまとめて行う（読む手を止めない）。
 
+use crate::guard::Hold;
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -81,7 +82,7 @@ impl LotStore {
 
     /// 覚えている値（印が同じときだけ）。cols の順に、無い所は None。
     pub fn get(&self, lot: &str, sig: &str, cols: &[String]) -> Vec<Option<String>> {
-        let m = self.m.lock().unwrap();
+        let m = self.m.hold();
         match m.get(lot).filter(|e| e.sig == sig) {
             Some(e) => cols.iter().map(|k| e.vals.get(k).cloned()).collect(),
             None => vec![None; cols.len()],
@@ -90,7 +91,7 @@ impl LotStore {
 
     /// 値を覚える（印が変わっていれば、前の値は捨てる）。
     pub fn put(&self, lot: &str, sig: &str, vals: impl IntoIterator<Item = (String, String)>) {
-        let mut m = self.m.lock().unwrap();
+        let mut m = self.m.hold();
         let e = m.entry(lot.to_string()).or_default();
         if e.sig != sig {
             *e = Entry { sig: sig.to_string(), vals: HashMap::new() };
@@ -101,7 +102,7 @@ impl LotStore {
 
     /// 覚えを捨てる（「読み直す」）。
     pub fn forget(&self, lots: &[String]) {
-        let mut m = self.m.lock().unwrap();
+        let mut m = self.m.hold();
         for l in lots {
             m.remove(l);
         }
@@ -110,7 +111,7 @@ impl LotStore {
 
     /// 覚えているロットの数（確かめ用）。
     pub fn len(&self) -> usize {
-        self.m.lock().unwrap().len()
+        self.m.hold().len()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -120,7 +121,7 @@ impl LotStore {
     /// 書き出す（一時ファイルに書いてから置き換える。途中で止まっても前のファイルが残る）。
     pub fn save(&self) {
         let body = {
-            let m = self.m.lock().unwrap();
+            let m = self.m.hold();
             let lots: Map<String, Value> = m.iter().map(|(k, e)| (k.clone(), json!({"sig": e.sig, "vals": e.vals}))).collect();
             serde_json::to_vec(&json!({"version": 1, "salt": self.salt, "lots": lots})).unwrap_or_default()
         };

@@ -15,6 +15,7 @@
 //! ページの中で動かす手順（PAGE_SCRIPT）は LotScope の lotdsp_direct.js と同じ物を、Rust の字として持つ（リポジトリは Rust だけ）。
 
 use super::http;
+use crate::guard::{rest, Hold};
 use serde_json::{json, Value};
 use std::io::{Read, Write};
 use std::net::TcpStream;
@@ -932,7 +933,7 @@ impl Direct {
 
     /// 一時プロファイルを作る所を替える（試験: ほかの試験の一時プロファイルと混ざらないように）
     pub fn set_temp(&self, dir: &Path) {
-        *self.temp.lock().unwrap() = dir.to_path_buf();
+        *self.temp.hold() = dir.to_path_buf();
     }
 
     fn check_cancel(&self) -> R<()> {
@@ -943,7 +944,7 @@ impl Direct {
     }
 
     fn stage(&self, name: &str) -> R<()> {
-        self.status.lock().unwrap().stage = name.into();
+        self.status.hold().stage = name.into();
         self.check_cancel()
     }
 
@@ -954,7 +955,7 @@ impl Direct {
     /// いまの途中経過 {busy, lot, stage, seconds, reused}
     pub fn status(&self) -> Value {
         let busy = self.busy();
-        let s = self.status.lock().unwrap();
+        let s = self.status.hold();
         if !busy {
             return json!({"busy": false, "lot": "", "stage": "", "seconds": 0, "reused": s.reused});
         }
@@ -1003,14 +1004,14 @@ impl Direct {
     /// 見張りに「ブラウザが替わった」と知らせる
     fn bump(&self) {
         let (m, cv) = &self.wake;
-        *m.lock().unwrap() = true;
+        *m.hold() = true;
         cv.notify_all();
     }
 
     /// 見張り（1 つ）を起こす
     fn idle_watch(self: &Arc<Self>, cfg: &Cfg) {
         {
-            let mut w = self.watch.lock().unwrap();
+            let mut w = self.watch.hold();
             w.cfg = Some(cfg.clone());
             if w.alive {
                 return;
@@ -1029,13 +1030,13 @@ impl Direct {
                     (self.sleep)(1.0);
                     continue;
                 };
-                let cfg = self.watch.lock().unwrap().cfg.clone();
+                let cfg = self.watch.hold().cfg.clone();
                 let keep = match (s.as_ref(), cfg) {
                     (Some(b), Some(c)) => c.keep_of(b.visible),
                     _ => 0.0,
                 };
                 if s.is_none() || keep <= 0.0 {
-                    self.watch.lock().unwrap().alive = false;
+                    self.watch.hold().alive = false;
                     return;
                 }
                 let idle = !self.busy() && self.now() - s.as_ref().unwrap().used > keep;
@@ -1049,7 +1050,7 @@ impl Direct {
             let end = self.now() + (keep / 4.0).clamp(5.0, 30.0);
             loop {
                 {
-                    let mut w = self.wake.0.lock().unwrap();
+                    let mut w = self.wake.0.hold();
                     if *w {
                         *w = false;
                         break;
@@ -1074,10 +1075,10 @@ impl Direct {
         };
         self.busy.store(true, Ordering::SeqCst);
         self.cancel.store(false, Ordering::SeqCst);
-        *self.status.lock().unwrap() = Status { lot: lot_no.into(), stage: String::new(), since: self.now(), reused: false };
+        *self.status.hold() = Status { lot: lot_no.into(), stage: String::new(), since: self.now(), reused: false };
         let out = (|| {
             let visible = window && cfg.login_window;
-            let mut slot = self.session.lock().unwrap();
+            let mut slot = self.session.hold();
             let html = self.drive(&mut slot, cfg, lot_no, visible)?;
             // 閉じるかは、使ったブラウザの種類の秒数で決める（見張りと同じ keep_of）
             if slot.as_ref().is_some_and(|b| cfg.keep_of(b.visible) <= 0.0) {
@@ -1087,7 +1088,7 @@ impl Direct {
             }
             Ok(html)
         })();
-        self.status.lock().unwrap().stage = String::new();
+        self.status.hold().stage = String::new();
         self.busy.store(false, Ordering::SeqCst);
         out
     }
@@ -1115,7 +1116,7 @@ impl Direct {
                 );
             };
             let reused = self.session_for(slot, cfg, &exe, visible, &cx)?;
-            self.status.lock().unwrap().reused = reused;
+            self.status.hold().reused = reused;
             let r = (|| {
                 let b = slot.as_mut().unwrap();
                 self.open_search_page(b, cfg, lot, reused, &cx)?;
@@ -1181,7 +1182,7 @@ impl Direct {
             let _ = std::fs::remove_file(p.join("DevToolsActivePort")); // 前に開いたときの口を読まない
             (p, true)
         } else {
-            (temp_profile(&self.temp.lock().unwrap()), false)
+            (temp_profile(&self.temp.hold()), false)
         };
         let (proc, page) = match self.launch.launch(exe, &cfg.extra_args, visible, &profile, cfg.start_timeout, cx) {
             Ok(x) => x,
@@ -1441,7 +1442,7 @@ mod tests {
     impl Launch for FakeLaunch {
         fn launch(&self, _exe: &str, _extra: &[String], visible: bool, _p: &Path, _t: f64, _cx: &Cx) -> R<(Box<dyn Proc>, Box<dyn Page>)> {
             let alive = Arc::new(AtomicBool::new(true));
-            self.made.lock().unwrap().push((visible, alive.clone()));
+            self.made.hold().push((visible, alive.clone()));
             Ok((Box::new(FakeProc(alive)), Box::new(FakePage { visible, login: self.login.clone() })))
         }
         fn find_browser(&self, _c: &str) -> Option<String> {
@@ -1460,14 +1461,14 @@ mod tests {
 
     impl FakeTime {
         fn sleep(&self, s: f64) {
-            let g = self.now.lock().unwrap();
+            let g = self.now.hold();
             let target = *g + s;
-            let _ = self.cv.wait_timeout_while(g, Duration::from_millis(200), |n| *n < target).unwrap();
+            let _ = rest(self.cv.wait_timeout_while(g, Duration::from_millis(200), |n| *n < target));
         }
 
         /// 時計を進め、見張りが進んだ時刻で測り直すのを待つ
         fn advance(&self, s: f64) {
-            *self.now.lock().unwrap() += s;
+            *self.now.hold() += s;
             self.cv.notify_all();
             std::thread::sleep(Duration::from_millis(600));
         }
@@ -1495,7 +1496,7 @@ mod tests {
         let made: Made = Arc::default();
         let d = Direct::new(
             Box::new(FakeLaunch { login: login.clone(), made: made.clone() }),
-            Arc::new(move || *tc.now.lock().unwrap()),
+            Arc::new(move || *tc.now.hold()),
             Arc::new(move |s| ts.sleep(s)),
         );
         static SEQ: AtomicU64 = AtomicU64::new(0);
@@ -1512,12 +1513,12 @@ mod tests {
         let f = fake(300.0, 1800.0);
         assert_eq!(f.d.fetch("L7150C0", &f.cfg, false).unwrap_err().kind, "login");
         assert_eq!(f.d.fetch("L7150C0", &f.cfg, true).unwrap(), "<html/>");
-        let win = f.made.lock().unwrap().last().unwrap().1.clone();
+        let win = f.made.hold().last().unwrap().1.clone();
         f.t.advance(600.0);
         assert!(win.load(Ordering::SeqCst), "600 秒では窓を閉じない");
         f.t.advance(1250.0);
         assert!(!win.load(Ordering::SeqCst), "1800 秒使わなければ閉じる");
-        assert!(f.d.session.lock().unwrap().is_none());
+        assert!(f.d.session.hold().is_none());
     }
 
     #[test]
@@ -1525,11 +1526,11 @@ mod tests {
         let f = fake(0.0, 1800.0);
         f.login.store(false, Ordering::SeqCst);
         f.d.fetch("L7150C0", &f.cfg, false).unwrap();
-        assert!(f.d.session.lock().unwrap().is_none(), "見えない Edge は毎回閉じる");
+        assert!(f.d.session.hold().is_none(), "見えない Edge は毎回閉じる");
         f.d.fetch("L7150C0", &f.cfg, true).unwrap();
-        assert!(f.d.session.lock().unwrap().as_ref().is_some_and(|b| b.visible), "窓は残す");
+        assert!(f.d.session.hold().as_ref().is_some_and(|b| b.visible), "窓は残す");
         f.d.shutdown();
-        assert!(!f.made.lock().unwrap().last().unwrap().1.load(Ordering::SeqCst), "アプリの終わりには閉じる");
+        assert!(!f.made.hold().last().unwrap().1.load(Ordering::SeqCst), "アプリの終わりには閉じる");
     }
 
     #[test]
@@ -1538,10 +1539,10 @@ mod tests {
         f.login.store(false, Ordering::SeqCst);
         f.d.fetch("L7150C0", &f.cfg, false).unwrap();
         f.d.fetch("L7150C0", &f.cfg, false).unwrap();
-        assert_eq!(f.made.lock().unwrap().len(), 1, "使い回す");
+        assert_eq!(f.made.hold().len(), 1, "使い回す");
         assert_eq!(f.d.status()["reused"], true);
         f.t.advance(301.0);
-        assert!(f.d.session.lock().unwrap().is_none(), "keep_seconds 使わなければ閉じる");
+        assert!(f.d.session.hold().is_none(), "keep_seconds 使わなければ閉じる");
     }
 
     #[test]

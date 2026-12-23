@@ -3,6 +3,7 @@
 //! 定義ファイル（*Def.xml）の注釈（<!-- -->）は、項目の名前（ラベル）に使う。
 
 use crate::cache::Lru;
+use crate::guard::Hold;
 use regex::Regex;
 use std::collections::HashMap;
 use std::path::Path;
@@ -215,8 +216,7 @@ pub fn match_values(pairs: &[(String, String)], key: &str) -> Vec<String> {
     static RX: OnceLock<std::sync::Mutex<HashMap<String, Option<Regex>>>> = OnceLock::new();
     let rx = RX
         .get_or_init(Default::default)
-        .lock()
-        .unwrap()
+        .hold()
         .entry(key.to_string())
         .or_insert_with(|| Regex::new(&format!("^{}$", regex::escape(key).replace(r"\[\*\]", r"(?:\[\d+\])?"))).ok())
         .clone();

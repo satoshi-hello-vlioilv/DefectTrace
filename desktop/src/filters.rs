@@ -11,7 +11,7 @@
 
 use crate::dat::{Dat, Rec};
 use serde_json::{json, Map, Value};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 pub const SCOPES: [&str; 3] = ["def", "share", "mine"];
 const OPS: [&str; 8] = [">=", "<=", ">", "<", "=", "!=", "between", "in"];
@@ -50,15 +50,7 @@ impl Store {
 
     fn write(&self, scope: &str, list: &[Value]) -> Result<(), String> {
         let f = self.file(scope)?;
-        let dir = f.parent().unwrap_or(Path::new("."));
-        std::fs::create_dir_all(dir).map_err(|e| format!("{} を作れません: {e}", dir.display()))?;
-        let tmp = f.with_extension(format!("json.{}.tmp", std::process::id()));
-        let body = serde_json::to_vec_pretty(&json!({"schema": 1, "filters": list})).unwrap_or_default();
-        std::fs::write(&tmp, body).map_err(|e| format!("{} に書けません: {e}", tmp.display()))?;
-        std::fs::rename(&tmp, &f).map_err(|e| {
-            let _ = std::fs::remove_file(&tmp);
-            format!("{} を置き換えられません: {e}", f.display())
-        })
+        crate::keep::write_json(&f, &json!({"schema": 1, "filters": list}))
     }
 
     /// 全部の置き場のフィルタ（scope を付ける）と、読めなかった理由。

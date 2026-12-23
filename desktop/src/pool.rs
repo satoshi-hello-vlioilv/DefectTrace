@@ -2,6 +2,7 @@
 //! - 優先度の高い物から（同じ優先度なら入れた順）。画面で見ている所・いま開いたロットを先にする
 //! - 仕事は取り出したときに「まだ要るか」を見る（別のロットへ移ったら、前のロットの残りはしない）
 
+use crate::guard::{guard, rest, Hold};
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 use std::sync::{Arc, Condvar, Mutex};
@@ -52,7 +53,7 @@ impl Pool {
             let _ = std::thread::Builder::new().name(format!("{name}-{i}")).spawn(move || loop {
                 let job = {
                     let (m, cv) = &*st;
-                    let mut g = m.lock().unwrap();
+                    let mut g = m.hold();
                     loop {
                         if g.stop {
                             return;
@@ -61,13 +62,13 @@ impl Pool {
                             g.busy += 1;
                             break it.job;
                         }
-                        g = cv.wait(g).unwrap();
+                        g = rest(cv.wait(g));
                     }
                 };
                 // 1 つの仕事の失敗（panic）で糸を失わない
-                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
+                let _ = guard("裏の仕事", job);
                 let (m, cv) = &*st;
-                m.lock().unwrap().busy -= 1;
+                m.hold().busy -= 1;
                 cv.notify_all();
             });
         }
@@ -80,7 +81,7 @@ impl Pool {
 
     pub fn submit(&self, pri: i64, job: impl FnOnce() + Send + 'static) {
         let (m, cv) = &*self.st;
-        let mut g = m.lock().unwrap();
+        let mut g = m.hold();
         g.seq += 1;
         let seq = g.seq;
         g.heap.push(Item { pri, seq, job: Box::new(job) });
@@ -90,21 +91,21 @@ impl Pool {
     /// 列が空になり、動いている仕事も終わるまで待つ（試験・測る道具）。
     pub fn wait_idle(&self) {
         let (m, cv) = &*self.st;
-        let mut g = m.lock().unwrap();
+        let mut g = m.hold();
         while !g.heap.is_empty() || g.busy > 0 {
-            g = cv.wait(g).unwrap();
+            g = rest(cv.wait(g));
         }
     }
 
     pub fn pending(&self) -> usize {
-        self.st.0.lock().unwrap().heap.len()
+        self.st.0.hold().heap.len()
     }
 }
 
 impl Drop for Pool {
     fn drop(&mut self) {
         let (m, cv) = &*self.st;
-        m.lock().unwrap().stop = true;
+        m.hold().stop = true;
         cv.notify_all();
     }
 }
@@ -122,20 +123,20 @@ mod tests {
         let g = gate.clone();
         p.submit(0, move || {
             let (m, cv) = &*g;
-            let mut o = m.lock().unwrap();
+            let mut o = m.hold();
             while !*o {
-                o = cv.wait(o).unwrap();
+                o = rest(cv.wait(o));
             }
         });
         std::thread::sleep(std::time::Duration::from_millis(50));
         for (pri, name) in [(1, "a"), (5, "b"), (1, "c"), (9, "d")] {
             let s = seen.clone();
-            p.submit(pri, move || s.lock().unwrap().push(name));
+            p.submit(pri, move || s.hold().push(name));
         }
         p.submit(3, || panic!("失敗しても糸は残る"));
-        *gate.0.lock().unwrap() = true;
+        *gate.0.hold() = true;
         gate.1.notify_all();
         p.wait_idle();
-        assert_eq!(*seen.lock().unwrap(), ["d", "b", "a", "c"]);
+        assert_eq!(*seen.hold(), ["d", "b", "a", "c"]);
     }
 }

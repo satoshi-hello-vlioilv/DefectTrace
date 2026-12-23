@@ -19,6 +19,7 @@ mod updater;
 use dt_core::app::App;
 use dt_core::brand::brand;
 use dt_core::config::Config;
+use dt_core::guard::Hold;
 use dt_core::locate;
 use dt_core::update::{self, Paths};
 use dt_ui::views::splash::{Splash, SplashShared, SplashState};
@@ -93,14 +94,14 @@ struct Boot(SplashShared);
 
 impl Boot {
     fn step(&self, id: &str, state: &'static str, detail: &str) {
-        self.0.lock().unwrap().step(id, state, detail);
+        self.0.hold().step(id, state, detail);
     }
     fn version(&self, v: &str) {
-        self.0.lock().unwrap().set_version(v);
+        self.0.hold().set_version(v);
     }
     fn fail(&self, title: &str, detail: &str) {
         log(&format!("FAIL {title}: {}", detail.replace('\n', " / ")));
-        self.0.lock().unwrap().fail(title, detail);
+        self.0.hold().fail(title, detail);
         selftest::finish(&json!({"ok": false, "error": format!("{title}: {detail}")}));
     }
 }
@@ -400,6 +401,7 @@ async fn watch(win: WindowHandle<Splash>, slot: Arc<OnceLock<Arc<Native>>>, cx: 
 }
 
 fn main() {
+    dt_core::guard::install_hook(log);
     if hand_off() {
         return;
     }
@@ -461,7 +463,13 @@ fn main() {
         cx.activate(true);
         let boot = Boot(splash.clone());
         let slot2 = slot.clone();
-        std::thread::spawn(move || start(boot, slot2));
+        std::thread::spawn(move || {
+            // 起動の仕事が途中で止まったら、起動画面にそう出す（待たせ続けない）
+            let b2 = boot.clone();
+            if let Err(e) = dt_core::guard::guard("起動の仕事", || start(boot, slot2)) {
+                b2.fail("起動の途中で止まりました", &e);
+            }
+        });
         cx.spawn(async move |cx| match opening.await {
             Ok(win) => watch(win, slot, cx).await,
             Err(e) => {
