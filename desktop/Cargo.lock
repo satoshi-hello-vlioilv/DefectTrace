@@ -1354,7 +1354,7 @@ checksum = "be1e0bca6c3637f992fc1cc7cbc52a78c1ef6db076dbf1059c4323d6a2048376"
 
 [[package]]
 name = "defecttrace-desktop"
-version = "5.9.0"
+version = "5.9.1"
 dependencies = [
  "cab",
  "chrono",
@@ -1381,7 +1381,7 @@ dependencies = [
 
 [[package]]
 name = "defecttrace-ui"
-version = "5.9.0"
+version = "5.9.1"
 dependencies = [
  "chrono",
  "defecttrace-desktop",

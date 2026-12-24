@@ -483,7 +483,9 @@ fn a_real_browser_reads_the_fake_site() {
     assert_eq!(v["lot"]["lot_no"], "L7150C0");
     let v = l.answer("POST", "/api/lotdsp/search", "", br#"{"lot_no": "L7150C0"}"#, &li("?vpn=1"), &|| master.clone()).unwrap().unwrap();
     assert_eq!((v["ok"].clone(), v["kind"].clone(), v["login_window"].clone()), (json!(false), json!("login"), json!(true)), "{v}");
-    d.shutdown();
+    assert!(l.shutdown(Duration::from_secs(20)), "アプリの終わりに閉じ終える");
+    let left = temp_profiles(&tmp);
+    assert!(left.is_empty(), "アプリが終わったら一時プロファイルは残さない: {left:?}");
     let _ = std::fs::remove_dir_all(&base);
     let _ = std::fs::remove_dir_all(&home);
 }

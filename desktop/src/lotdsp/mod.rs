@@ -37,7 +37,7 @@ use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use unicode_normalization::UnicodeNormalization;
 
 /// 設定の既定（config.rs の defaults の lotdsp。LotScope の lotdsp_import と同じ項目）
@@ -401,11 +401,16 @@ impl LotDsp {
                "direct": {"enabled": d.enabled, "login_window": d.login_window, "browser": browser, "browser_problem": problem}})
     }
 
-    /// アプリの終わり: 使い回しているブラウザを閉じる
-    pub fn shutdown(&self) {
-        if let Some(d) = self.direct.get() {
+    /// アプリの終わり: 使い回しているブラウザを閉じ、その一時プロファイルを消す。`limit` を過ぎたら待つのをやめる。
+    /// → 閉じ終えたか（直に読む道を使っていなければ、待たずに true）
+    pub fn shutdown(&self, limit: Duration) -> bool {
+        let Some(d) = self.direct.get().cloned() else { return true };
+        let (done, wait) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
             d.shutdown();
-        }
+            let _ = done.send(());
+        });
+        wait.recv_timeout(limit).is_ok()
     }
 
     /// 問い合わせ（/api/lotdsp/…）。知らない道は None

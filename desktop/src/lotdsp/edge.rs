@@ -1534,6 +1534,21 @@ mod tests {
     }
 
     #[test]
+    fn the_end_of_the_app_closes_the_browser_but_does_not_wait_forever() {
+        let f = fake(300.0, 1800.0);
+        f.login.store(false, Ordering::SeqCst);
+        let limit = Duration::from_millis(100);
+        assert!(super::super::LotDsp::new(&f.dir, vec![]).shutdown(limit), "直に読む道を使っていなければ、することは無い");
+        let l = super::super::LotDsp::new(&f.dir, vec![]).with_direct(f.d.clone());
+        f.d.fetch("L7150C0", &f.cfg, false).unwrap();
+        let busy = f.d.session.hold();
+        assert!(!l.shutdown(limit), "読んでいる途中で閉じられなければ、上限で戻る");
+        drop(busy);
+        assert!(l.shutdown(Duration::from_secs(5)));
+        assert!(!f.made.hold().last().unwrap().1.load(Ordering::SeqCst), "ブラウザを閉じた");
+    }
+
+    #[test]
     fn the_headless_is_reused_and_closes_after_keep_seconds() {
         let f = fake(300.0, 1800.0);
         f.login.store(false, Ordering::SeqCst);

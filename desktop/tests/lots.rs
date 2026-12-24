@@ -256,3 +256,20 @@ fn every_linked_image_has_the_values_to_sort_by() {
         assert!(k.contains('/') && n(0) > 0.0 && (0.0..=3021.5).contains(&n(1)) && (0.0..=1650.0).contains(&n(2)), "{k}: {x}");
     }
 }
+
+/// フィルタに当たる画像は、いつも画像一覧の CAB 順で返る（フィルタの窓の「当てはまる画像」の並び）
+#[test]
+fn filtered_images_come_in_the_order_of_the_list() {
+    let l = lab("filter-order");
+    let lot = &l.lots[0];
+    let m = l.app.image_map(lot, "img").unwrap();
+    let (units, done) = l.app.images.job(std::path::Path::new(lot), false).unwrap().names("img");
+    assert!(done);
+    let listed: Vec<String> =
+        units.iter().flat_map(|(cab, names)| names.iter().map(move |n| format!("{cab}/{n}"))).filter(|k| m.map.contains_key(k)).collect();
+    assert!(listed.len() > 10, "並びを比べられるだけの枚数: {}", listed.len());
+    let f = json!({"name": "全部", "all": true, "conds": [{"field": "area_mm", "op": ">=", "v": 0.0}]});
+    let r = ask(&l.app, "POST", "/api/filters/apply", json!({"lot": lot, "g": "img", "filters": [f]})).unwrap();
+    assert_eq!(r["keys"], json!(listed));
+    assert_eq!(r["nimg"], json!(listed.len()));
+}

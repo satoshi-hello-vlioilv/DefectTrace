@@ -21,6 +21,7 @@ use dt_core::brand::brand;
 use dt_core::config::Config;
 use dt_core::guard::Hold;
 use dt_core::locate;
+use dt_core::lotdsp::LotDsp;
 use dt_core::update::{self, Paths};
 use dt_ui::views::splash::{Splash, SplashShared, SplashState};
 use gpui::{prelude::*, px, size, App as Gx, AsyncApp, Bounds, TitlebarOptions, WindowBounds, WindowHandle, WindowOptions};
@@ -35,6 +36,8 @@ use updater::Updater;
 
 /// 終了を決めてから閉じるまで（答えが画面へ届いてから閉じる）。
 const QUIT_DELAY: Duration = Duration::from_millis(150);
+/// 終わるとき、ロット検索のブラウザを閉じ終えるまで待つ上限（1 つだけ起動の印は先に手放すので、待つ間も次の窓を開ける）。
+const BROWSER_LIMIT: Duration = Duration::from_secs(10);
 /// 入れ替えた直後の版で、画面が「開けた」（/__desktop/ready）と言うまで待つ長さ。過ぎたら前の版へ戻して開き直す。
 const READY_LIMIT: Duration = Duration::from_secs(30);
 /// 前の窓から渡されて開いたとき、前の窓が印を手放すのを待つ長さ。
@@ -60,6 +63,16 @@ pub(crate) fn log(line: &str) {
     }
 }
 
+/// 中身の係のロット検索（終わるときに、使い回しているブラウザを閉じるため）。
+static LOTDSP: OnceLock<Arc<LotDsp>> = OnceLock::new();
+
+/// ロット検索のブラウザを閉じる（ログインの情報が入りうる一時プロファイルを、終わった後に残さない）。どの終わり方でも最後に呼ぶ。
+fn close_browser() {
+    if LOTDSP.get().is_some_and(|l| !l.shutdown(BROWSER_LIMIT)) {
+        log(&format!("EXIT ロット検索のブラウザが {} 秒で閉じ終わらないので、待たずに終わります", BROWSER_LIMIT.as_secs()));
+    }
+}
+
 /// 少し待ってから窓を閉じて終わる（裏の糸のどこからでも。答えが画面へ届いてから閉じる）。
 pub(crate) fn exit_soon(code: i32, why: &str) {
     let why = why.to_string();
@@ -67,6 +80,7 @@ pub(crate) fn exit_soon(code: i32, why: &str) {
         std::thread::sleep(QUIT_DELAY);
         single::release();
         log(&format!("EXIT {why}"));
+        close_browser();
         std::process::exit(code);
     });
 }
@@ -276,6 +290,7 @@ fn start(boot: Boot, slot: Arc<OnceLock<Arc<Native>>>) {
         "testLinks": std::env::var_os("DT_LINK_DIRS").is_some(),
     });
     adopt_legacy_prefs();
+    let _ = LOTDSP.set(dt.lotdsp.clone());
     let _ = slot.set(Arc::new(Native { app: dt, upd: upd.clone(), ready: ready.clone(), info }));
     // 入れ替えた直後の版: 画面が開けたと言わなければ、前の版へ戻して開き直す
     if installed && applied {
@@ -473,6 +488,8 @@ fn main() {
         })
         .detach();
     });
+    // 窓が消えた後に閉じる（閉じ終えるのを待つ間、動かない窓を見せない）
+    close_browser();
 }
 
 #[cfg(test)]
