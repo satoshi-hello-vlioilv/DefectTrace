@@ -6,6 +6,8 @@
 //!   - `<XML の場所の型>`: 条件などの XML の項目（ロット情報に出す物と同じ）
 //!   - `@check`: 確かめ（多量・欠陥数上限・時刻の不一致）
 //!   - `@class`: 分類別の欠陥数（分類 ID ごと。DETECT_INFO を読むので、選んだときだけ計算する）
+//!   - `@filter`: 登録したフィルタ（key は 置き場:id）に当たる欠陥の数。覚えの鍵はフィルタの中身なので、条件を直せば数え直す
+//!   - `@pos`: 幅位置の升目ごとの欠陥の数（幅位置の推移のグラフが使う。posmap.rs）
 //!   - `@mark`: この PC の確認の印と所見（marks.rs。いつでも変わるので、値の覚え〈lotstore〉には入れない）
 //! - 値（`values`）: 選んだ列の値だけを、ロットごとに並べて作る（共有の読みを待つ間に次を進める。8 本まで）。
 //!   値はロット情報・サマリ・一覧の表示項目と同じ作り方（lot::resolve_lot_pin）。数の整え方は画面（表示列）が決める
@@ -137,7 +139,76 @@ fn columns_of(res: &LotRes) -> Vec<Value> {
     out
 }
 
-/// 見本のロットの列を合わせる（先に見たロットの並びを保ち、後のロットにだけある列を後ろへ足す）。
+/// 登録したフィルタの列（どのロットでも同じ）。
+fn filter_columns(app: &App) -> Vec<Value> {
+    let fs = app.filter_store().list();
+    let of = |f: &Value, k: &str| f[k].as_str().unwrap_or("").to_string();
+    fs["filters"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|f| col("@filter", &filter_key(f), &format!("{}（件）", of(f, "name")), "フィルタに当たる欠陥数"))
+        .collect()
+}
+
+/// フィルタの鍵（置き場:id。画面と同じ）。
+fn filter_key(f: &Value) -> String {
+    format!("{}:{}", f["scope"].as_str().unwrap_or(""), f["id"].as_str().unwrap_or(""))
+}
+
+/// 読む列にフィルタの中身を付ける（`f`。消えたフィルタは付かない）。フィルタの列が無ければ、置き場（共有）を読まない。
+fn with_filters(app: &App, cols: &[Value]) -> Vec<Value> {
+    let mut cols = cols.to_vec();
+    if cols.iter().any(|c| c["file"] == "@filter") {
+        let all = app.filter_store().list();
+        let fs = all["filters"].as_array().cloned().unwrap_or_default();
+        for c in cols.iter_mut().filter(|c| c["file"] == "@filter") {
+            if let Some(f) = fs.iter().find(|f| c["key"] == filter_key(f).as_str()) {
+                c["f"] = json!({"all": f["all"], "conds": f["conds"]});
+            }
+        }
+    }
+    cols
+}
+
+/// フィルタに当たる欠陥の数（多量など、欠陥でない記録は除く）。条件の項目がこのロットに無ければ空（0 件ではない）。
+fn filter_count(res: &LotRes, f: &Value) -> String {
+    let det = res.dat("DETECT_INFO");
+    let conds = f["conds"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+    let known = |c: &Value| det.col(c["field"].as_str().unwrap_or("")).is_some();
+    let ok = if f["all"] == false { conds.iter().any(known) } else { !conds.is_empty() && conds.iter().all(known) };
+    if det.error.is_some() || !ok {
+        return String::new();
+    }
+    crate::place::defects(res, &det).filter(|d| crate::filters::passes(&det, &det.records[d.i], f)).count().to_string()
+}
+
+/// 幅位置の升目ごとの欠陥の数（posmap::value）。欠陥データを読めなければ空。
+fn positions(res: &LotRes) -> String {
+    let det = res.dat_cols("DETECT_INFO", &crate::place::COLS);
+    if det.error.is_some() {
+        return String::new();
+    }
+    let mut ids: Vec<i64> = vec![];
+    let mut cells: BTreeMap<(i64, usize, i64), i64> = BTreeMap::new();
+    for d in crate::place::defects(res, &det) {
+        let k = ids.iter().position(|x| *x == d.kind).unwrap_or_else(|| {
+            ids.push(d.kind);
+            ids.len() - 1
+        });
+        *cells.entry((d.side, k, (d.x / crate::posmap::FINE).floor() as i64)).or_default() += 1;
+    }
+    let kinds: Vec<crate::posmap::Kind> = ids
+        .iter()
+        .map(|&id| res.kind_info(Some(&dat::V::I(id))))
+        .map(|k| crate::posmap::Kind { name: k.name, color: k.color, mark: k.mark })
+        .collect();
+    let insp = res.dat("INSP_INFO");
+    let width = insp.first().and_then(|r| lot::to_num(lot::rec_get(res, &insp, r, "@insp_width").as_ref(), None));
+    crate::posmap::value(width, &kinds, &cells)
+}
+
+/// 見本のロットの列を合わせる（先に見たロットの並びを保ち、後のロットにだけある列を後ろへ足す）。最後に、登録したフィルタの列。
 pub fn columns(app: &App, paths: &[String]) -> Value {
     let mut seen = std::collections::HashSet::new();
     let mut out = vec![];
@@ -149,6 +220,7 @@ pub fn columns(app: &App, paths: &[String]) -> Value {
             }
         }
     }
+    out.extend(filter_columns(app));
     Value::Array(out)
 }
 
@@ -197,6 +269,8 @@ pub fn value_of(res: &LotRes, c: &Value, cache: &mut BTreeMap<&'static str, Valu
             let cs = cache.entry("classes").or_insert_with(|| lot::class_summary(res));
             cs["rows"].as_array().and_then(|rs| rs.iter().find(|r| r["kind"] == key)).map(class_total).unwrap_or(0).to_string()
         }
+        "@filter" => filter_count(res, &c["f"]),
+        "@pos" => positions(res),
         _ => lot::resolve_lot_pin(res, c),
     }
 }
@@ -230,6 +304,7 @@ pub fn values(app: &App, paths: &[String], cols: &[Value], refresh: bool, cached
         app.lotstore.forget(paths);
         app.lots.forget(paths);
     }
+    let cols = &with_filters(app, cols)[..];
     let keys: Vec<String> = cols.iter().map(lotstore::col_key).collect();
     let next = AtomicUsize::new(0);
     let out: Mutex<Map<String, Value>> = Mutex::default();
@@ -258,7 +333,7 @@ pub fn values(app: &App, paths: &[String], cols: &[Value], refresh: bool, cached
                                 if got[j].is_none() {
                                     let v = value_of(&res, c, &mut cache);
                                     // 読めなかった物は覚えない（次に読めたときに出す）
-                                    if !(v.is_empty() && c["file"] == "@class") {
+                                    if !(v.is_empty() && matches!(c["file"].as_str(), Some("@class" | "@filter" | "@pos"))) {
                                         new.push((keys[j].clone(), v.clone()));
                                     }
                                     got[j] = Some(v);

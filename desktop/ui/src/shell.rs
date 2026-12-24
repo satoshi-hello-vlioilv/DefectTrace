@@ -529,8 +529,7 @@ impl MainView {
         let m = model(cx);
         let (mode, view) = (m.read(cx).mode, m.read(cx).view);
         let v = &self.views;
-        let w = v.card_zone.read(cx).row_w.get();
-        let slim = w > 0.0 && w < 780.0;
+        let slim = v.card_zone.read(cx).slim();
         if mode == Mode::Table {
             return div().flex().flex_col().flex_1().min_w_0().min_h_0().child(v.lot_table.clone());
         }
@@ -611,8 +610,8 @@ impl MainView {
                 "Ctrl+K 画像を見るへ / 黄色の欄は押すと直せます（Enter で下の行へ）/ 直すと少し待って計算し直します / 列は「列表示」・書き出しは「CSV 出力」".to_string()
             } else if m.mode == Mode::Quality {
                 "見出しを押す 並べ替え / 見出しを右押し 値で絞る・条件を作る・列の操作 / ダブルクリック そのロットの計算へ / Esc 閉じる".to_string()
-            } else if m.mode == Mode::Table && self.views.lot_table.read(cx).chart {
-                "左の木で範囲を選ぶ / 棒を押す そのロットを開く / Ctrl+K 計算".to_string()
+            } else if m.mode == Mode::Table && self.views.lot_table.read(cx).look_as != crate::views::lottable::LookAs::Table {
+                "左の木で範囲を選ぶ / 図を押す そのロットを開く / Ctrl+K 計算".to_string()
             } else if m.mode == Mode::Table {
                 "左の木で範囲を選ぶ / 行をダブルクリック そのロットを開く / 見出しを押す 並べ替え / Ctrl+K 計算".to_string()
             } else {

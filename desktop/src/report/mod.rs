@@ -17,6 +17,9 @@ pub mod pdf;
 #[cfg(windows)]
 pub mod print;
 pub mod raster;
+mod summary;
+
+pub use summary::Summary;
 
 pub use layout::{clip_layout, layout, text_w, ASCENT, CLIP_SCALE};
 
@@ -55,6 +58,8 @@ pub struct Opts {
     pub per_page: usize,
     /// 画像ごとに情報の行（カードの表示項目）を付けるか
     pub info: bool,
+    /// ロットの 1 枚まとめ（MAP・分類別の件数・候補・代表画像を 1 ページに）
+    pub summary: bool,
     pub title: String,
     /// 書き込み（ページの頭の基本情報の下に出す。改行で段を分ける）
     pub note: String,
@@ -62,7 +67,7 @@ pub struct Opts {
 
 impl Default for Opts {
     fn default() -> Self {
-        Opts { paper: PaperSize::A4, landscape: false, per_page: 4, info: true, title: String::new(), note: String::new() }
+        Opts { paper: PaperSize::A4, landscape: false, per_page: 4, info: true, summary: false, title: String::new(), note: String::new() }
     }
 }
 
@@ -104,6 +109,8 @@ pub struct Input {
     pub cells: Vec<Cell>,
     /// 作った日時（下の帯）
     pub made: String,
+    /// 1 枚まとめの中身（opts.summary のときだけ）
+    pub summary: Option<Summary>,
 }
 
 /// 字の揃え。
@@ -155,6 +162,11 @@ pub enum Item {
         width: f32,
         color: String,
         fill: Option<String>,
+    },
+    /// 同じ色で塗る図形の集まり（MAP の点・記号。頂点の並び。数千個でも 1 つの物として描く）
+    Polys {
+        polys: Vec<Vec<[f32; 2]>>,
+        color: String,
     },
 }
 
@@ -223,8 +235,9 @@ fn hex(c: &str) -> String {
 pub type Pick = (String, String, String);
 
 /// 本文（POST /api/report/layout・pdf・print で同じ）:
-/// `{lot, g?, images: [{cab, name, g?} | "cab/name"], paper?: "A4"|"A3", landscape?, per_page?, info?, title?, note?, hwnd?}`
+/// `{lot, g?, images: [{cab, name, g?} | "cab/name"], paper?: "A4"|"A3", landscape?, per_page?, info?, title?, note?, hwnd?, summary?, pitch?, pairs?}`
 /// - g: 画像の種類の既定（"img"。画像ごとの g が先）。images は紙に並べる順
+/// - summary: true なら 1 枚まとめ（images が空なら、代表画像を選ぶ。per_page は代表画像の数）。pitch・pairs は画面と同じ条件（問い合わせの字）
 /// - hwnd: 印刷の小窓の持ち主の窓（Windows。無ければ前にある窓）
 pub fn parse(b: &Value) -> Result<(String, Vec<Pick>, Opts), String> {
     let lot = b["lot"].as_str().filter(|s| !s.is_empty()).ok_or("lot がありません")?.to_string();
@@ -254,6 +267,7 @@ pub fn parse(b: &Value) -> Result<(String, Vec<Pick>, Opts), String> {
         landscape: b["landscape"].as_bool().unwrap_or(d.landscape),
         per_page: b["per_page"].as_u64().map(|n| n as usize).unwrap_or(d.per_page).clamp(1, MAX_PER_PAGE),
         info: b["info"].as_bool().unwrap_or(d.info),
+        summary: b["summary"] == true,
         title: b["title"].as_str().unwrap_or("").trim().to_string(),
         note: b["note"].as_str().unwrap_or("").trim_end().to_string(),
     };
@@ -280,9 +294,10 @@ fn grouped(list: Vec<Value>, ini: &[Value]) -> Vec<Value> {
 /// 本文 → 紙面を組む入力（ロットの基本情報・画像ごとの題と情報・画素の数）。
 pub fn gather(app: &App, b: &Value) -> Result<Input, Reply> {
     let bad = |e: String| Reply::error(400, &e);
-    let (lot, picks, opts) = parse(b).map_err(bad)?;
+    let (lot, mut picks, opts) = parse(b).map_err(bad)?;
     let info = app.lot_info(&lot)?;
     let res = app.lots.get(&lot, &app.cfg, app.program.as_ref()).map_err(|e| Reply::error(404, &e))?;
+    let summary = if opts.summary { Some(summary::gather(app, b, &lot, &res, &opts, &mut picks)?) } else { None };
     let pins = app.pins.snapshot();
     let ini_v = app.handle("GET", "/api/pins/default", "", &[]).and_then(|r| serde_json::from_slice::<Value>(&r.body).ok());
     let ini: Vec<Value> = ini_v.as_ref().and_then(|v| v["pins"].as_array().cloned()).unwrap_or_default();
@@ -352,7 +367,7 @@ pub fn gather(app: &App, b: &Value) -> Result<Input, Reply> {
     let made = chrono::Local::now().format("%Y-%m-%d %H:%M").to_string();
     // 紙のロットは、人が呼ぶロットNo（条件の XML）。無いロットだけ、フォルダの名前
     let lot_label = lot_no(&info).unwrap_or_else(|| s("lot"));
-    Ok(Input { opts, lot: lot_label, head, images, cells, made })
+    Ok(Input { opts, lot: lot_label, head, images, cells, made, summary })
 }
 
 /// ロットの情報（/api/info の答え）からロットNo を取る: 条件の XML（cond/COND*.xml）の roll_info の最初のコメント

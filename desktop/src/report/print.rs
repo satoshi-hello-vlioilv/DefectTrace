@@ -240,6 +240,19 @@ unsafe fn draw(dc: HDC, d: &Dev, it: &Item, face: &[u16], doc: &Doc, load: &dyn 
                 let _ = DeleteObject(pen.into());
             }
         }
+        Item::Polys { polys, color: c } => {
+            let br = CreateSolidBrush(color(c));
+            let old_b = SelectObject(dc, br.into());
+            let old_p = SelectObject(dc, GetStockObject(NULL_PEN));
+            for p in polys {
+                let v: Vec<windows::Win32::Foundation::POINT> =
+                    p.iter().map(|q| windows::Win32::Foundation::POINT { x: d.x(q[0]), y: d.y(q[1]) }).collect();
+                let _ = Polygon(dc, &v);
+            }
+            SelectObject(dc, old_p);
+            SelectObject(dc, old_b);
+            let _ = DeleteObject(br.into());
+        }
         Item::Image { x, y, w, h, src } => {
             let (l, t, r, b) = (d.x(*x), d.y(*y), d.x(x + w), d.y(y + h));
             match doc.images.get(*src).and_then(load) {

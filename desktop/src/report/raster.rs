@@ -88,6 +88,22 @@ pub fn draw(doc: &Doc, page: usize, scale: f32, font: &FontFile, load: &dyn Fn(&
                     cx += adv(c) * sx;
                 }
             }
+            Item::Polys { polys, color } => {
+                let mut b = PathBuilder::new();
+                for p in polys {
+                    for (i, v) in p.iter().enumerate() {
+                        if i == 0 {
+                            b.move_to(v[0], v[1]);
+                        } else {
+                            b.line_to(v[0], v[1]);
+                        }
+                    }
+                    b.close();
+                }
+                if let Some(p) = b.finish() {
+                    pm.fill_path(&p, &paint(color), FillRule::Winding, t, None);
+                }
+            }
             Item::Image { x, y, w, h, src } => {
                 let Some(r) = doc.images.get(*src).and_then(load) else { continue };
                 let at = |v: f32| (v * scale).round() as i64;

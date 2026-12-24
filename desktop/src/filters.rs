@@ -14,9 +14,13 @@ use crate::keep;
 use crate::shelf::Shelf;
 use serde_json::{json, Map, Value};
 use std::path::PathBuf;
+use std::sync::Mutex;
 
 pub const SCOPES: [&str; 3] = ["def", "share", "mine"];
 const OPS: [&str; 8] = [">=", "<=", ">", "<", "=", "!=", "between", "in"];
+
+/// 読む → 直す → 書く の間の鍵（同時に来た保存・消すが、互いの分を消さないように）。
+static EDIT: Mutex<()> = Mutex::new(());
 
 /// 置き場ごとのファイル。
 pub struct Store {
@@ -107,6 +111,7 @@ impl Store {
         f["id"] = json!(id);
         f["by"] = json!(by);
         f["at"] = json!(chrono::Local::now().format("%Y-%m-%dT%H:%M:%S").to_string());
+        let _edit = EDIT.lock().unwrap_or_else(|e| e.into_inner());
         let mut list = self.read(scope)?;
         list.retain(|x| x["id"].as_str() != Some(id.as_str()));
         list.push(f.clone());
@@ -120,6 +125,7 @@ impl Store {
         if scope == "def" && !developer {
             return Err("既定のフィルタを消せるのは開発者だけです".into());
         }
+        let _edit = EDIT.lock().unwrap_or_else(|e| e.into_inner());
         let mut list = self.read(scope)?;
         let n = list.len();
         list.retain(|x| x["id"].as_str() != Some(id));
@@ -330,6 +336,26 @@ mod tests {
         let l = off.list();
         assert_eq!((l["filters"].as_array().unwrap().len(), l["problems"].as_array().unwrap().len()), (1, 1), "{l}");
         assert!(off.save("share", &f, "u1", false).unwrap_err().contains("届きません"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// 続けて保存した 2 件が同時に走っても、どちらも残る（読む → 足す → 書く の間に割り込ませない）。
+    #[test]
+    fn saves_at_the_same_time_all_stay() {
+        let d = std::env::temp_dir().join(format!("dt-filters-race-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let st = Store { home: d.clone(), shared: None };
+        std::thread::scope(|s| {
+            for i in 0..8 {
+                let st = &st;
+                s.spawn(move || {
+                    let f = json!({"id": format!("s{i}"), "name": format!("条件 {i}"), "all": true, "conds": [{"field": "area_mm", "op": ">=", "v": "2"}]});
+                    st.save("mine", &f, "", false).unwrap();
+                });
+            }
+        });
+        assert_eq!(st.list()["filters"].as_array().map(Vec::len), Some(8));
         let _ = std::fs::remove_dir_all(&d);
     }
 }

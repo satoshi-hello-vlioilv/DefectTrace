@@ -131,6 +131,13 @@ pub fn parse_query(q: &str) -> Vec<(String, String)> {
         .collect()
 }
 
+/// 問い合わせの字に入れられる形にする（unquote の逆）。
+pub fn quote(s: &str) -> String {
+    s.bytes()
+        .map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") })
+        .collect()
+}
+
 pub fn unquote(s: &str) -> String {
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());
@@ -300,7 +307,7 @@ impl App {
         d
     }
 
-    fn filter_store(&self) -> crate::filters::Store {
+    pub(crate) fn filter_store(&self) -> crate::filters::Store {
         crate::filters::Store { home: self.cfg.home.clone(), shared: self.shared_dir() }
     }
 
@@ -640,29 +647,18 @@ impl App {
             let rev = self.image_map(lot, g).map(|m| m.rev()).unwrap_or_default();
             let (mut spots, mut pts) = (vec![], vec![]);
             let mut ids: HashMap<i64, i64> = HashMap::new();
-            for (i, r) in det.records.iter().enumerate() {
-                if pts.len() >= MAP_POINTS {
-                    break;
-                }
-                if det.get(r, "type").is_some_and(|t| t.int() != Some(1)) {
-                    continue;
-                }
-                let num = |k: &str| det.get(r, k).and_then(V::num);
-                let (Some(x), Some(y)) = (num("x_mm"), num("y_mm")) else { continue };
-                let (x, y) = (x - num("base_x").unwrap_or(0.0), y / 1000.0);
-                let side = side_info(res.sides(), det.get(r, "group").unwrap_or(&V::Null)).name;
-                let side = if side.contains('裏') { 1 } else { 0 };
-                let kind = det.get(r, "kindID").and_then(V::int).unwrap_or(-1);
-                let same = *ids.entry(kind).or_insert_with(|| {
-                    let name = res.kind_info(Some(&V::I(kind))).name;
+            for d in crate::place::defects(&res, &det).take(MAP_POINTS) {
+                let same = *ids.entry(d.kind).or_insert_with(|| {
+                    let name = res.kind_info(Some(&V::I(d.kind))).name;
                     let at = names.iter().position(|n| *n == name).unwrap_or_else(|| {
                         names.push(name);
                         names.len() - 1
                     });
                     at as i64
                 });
-                spots.push(Spot { side, kind: same, x, y, i });
-                pts.push(json!([round_to(x, 2), round_to(y, 3), side, kind, rev.get(&i), det.get(r, "detectNo").map(V::to_json), i]));
+                spots.push(Spot { side: d.side, kind: same, x: d.x, y: d.y, i: d.i });
+                let no = det.get(&det.records[d.i], "detectNo").map(V::to_json);
+                pts.push(json!([round_to(d.x, 2), round_to(d.y, 3), d.side, d.kind, rev.get(&d.i), no, d.i]));
             }
             let insp = res.dat("INSP_INFO");
             let n = |k: &str, s: f64| insp.first().and_then(|r| lot::to_num(rec_get(&res, &insp, r, k).as_ref(), Some(s)));
@@ -757,6 +753,7 @@ impl App {
             ("GET", "/api/info") => a.req("lot").and_then(|l| self.lot_info(l)).map(|v| Reply::json(&v)),
             ("GET", "/api/dat") => self.dat(&a),
             ("GET", "/api/imgmap") => self.api_imgmap(&a),
+            ("GET", "/api/imgsort") => self.imgsort(&a),
             ("GET", "/api/imginfo") => self.imginfo(&a),
             ("GET", "/api/map") => self.map(&a),
             (m, p) if p == "/api/filters" || p.starts_with("/api/filters/") => self.filters_api(m, p, &a, &b),
@@ -1199,6 +1196,24 @@ impl App {
             .collect();
         Ok(Reply::json(&json!({"map": map, "final": m.fin, "info": m.info, "sides": res.sides_json(), "kinds": res.kinds_json(),
             "card": cpins.iter().map(|p| json!({"id": p["id"], "label": p["label"]})).collect::<Vec<_>>()})))
+    }
+
+    /// 一覧の並べ替えに使う値: {"cab/name": [面積 mm2, 長さ位置 m, 幅位置 mm（OS から）]}（分からない値は null。欠陥の無い画像は出さない）。
+    fn imgsort(&self, a: &Args) -> R {
+        let (lot, g) = (a.req("lot")?, safe_part(a.req("g")?)?);
+        let m = self.image_map(lot, g)?;
+        let res = self.lotres(lot)?;
+        let det = res.dat("DETECT_INFO");
+        let at: HashMap<usize, (f64, f64)> = crate::place::defects(&res, &det).map(|d| (d.i, (d.y, d.x))).collect();
+        let map: Map<String, Value> = m
+            .map
+            .iter()
+            .map(|(k, i)| {
+                let area = det.get(&det.records[*i], "area_mm").and_then(V::num);
+                (k.clone(), json!([area, at.get(i).map(|p| p.0), at.get(i).map(|p| p.1)]))
+            })
+            .collect();
+        Ok(Reply::json(&json!(map)))
     }
 
     fn imginfo(&self, a: &Args) -> R {

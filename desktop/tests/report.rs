@@ -341,3 +341,50 @@ fn the_pdf_embeds_a_subset_font_and_the_images() {
     }
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// 1 枚まとめ: 用紙と向きを変えても 1 ページに収まり、数は画面と同じ。代表画像は所見のある物が先
+#[test]
+fn a_lot_fits_on_one_sheet() {
+    let (root, app, lot) = open("summary");
+    let ks = keys(&app, &lot);
+    let id = dt_core::marks::id("LS3", "2026_10_25_22_03_53");
+    let noted = ks.last().unwrap();
+    let r = post(&app, "/api/marks/note", &json!({"id": id, "g": "img", "key": noted, "text": "ロールの跡の疑い"}));
+    assert_eq!(r.status, 200);
+    let info: Value = serde_json::from_slice(&app.handle("GET", "/api/info", &format!("lot={}", enc(&lot)), &[]).unwrap().body).unwrap();
+    let rows = info["classes"]["rows"].as_array().unwrap_or_else(|| panic!("{info}"));
+    let total: i64 = rows.iter().map(|r| r["total"].as_i64().unwrap_or(0)).sum();
+    for (paper, landscape, per) in [("A4", false, 6), ("A4", true, 6), ("A3", false, 8), ("A3", true, 4), ("A4", false, 24)] {
+        let b = json!({"lot": lot, "images": [], "summary": true, "paper": paper, "landscape": landscape, "per_page": per,
+                       "note": "書き込み"});
+        let doc = report::layout(&report::gather(&app, &b).unwrap_or_else(|e| panic!("{e:?}")));
+        let what = format!("{paper} {landscape} {per}");
+        assert_eq!(doc.pages.len(), 1, "{what}");
+        let bad = check_doc(&doc);
+        assert!(bad.is_empty(), "{what}:\n{}", bad.join("\n"));
+        let t = page_texts(&doc, 0);
+        for s in ["ロットの 1 枚まとめ", "欠陥 MAP", "分類別の件数", "転写・ピッチの候補", "代表画像", "転写候補"]
+        {
+            assert!(t.contains(&s), "{what}: {s} が無い {t:?}");
+        }
+        assert!(t.iter().any(|s| s.starts_with(&format!("計 {total} 件"))), "{what}: 件数は画面と同じ {t:?}");
+        assert_eq!(format!("{}/{}", doc.images[0].cab, doc.images[0].name), *noted, "{what}: 所見のある画像が先");
+        assert!(doc.images.len() <= per.min(8), "{what}");
+        assert!(t.iter().any(|s| s.contains("ロールの跡の疑い")), "{what}: 所見");
+        assert!(doc.pages[0].items.iter().any(|i| matches!(i, Item::Polys { .. })), "{what}: MAP の点");
+    }
+    // 選んだ画像を渡せば、それを代表にする
+    let b = json!({"lot": lot, "images": [ks[2], ks[1]], "summary": true});
+    let doc = report::layout(&report::gather(&app, &b).unwrap());
+    assert_eq!(doc.images.iter().map(|i| format!("{}/{}", i.cab, i.name)).collect::<Vec<_>>(), [ks[2].clone(), ks[1].clone()]);
+    if report::font::search("").is_ok() {
+        let out = std::env::var_os("DT_REPORT_SAMPLE").map(PathBuf::from).unwrap_or_else(|| root.join("sample"));
+        std::fs::create_dir_all(&out).unwrap();
+        for (name, land) in [("summary-a4", false), ("summary-a4-wide", true)] {
+            let r = post(&app, "/api/report/pdf", &json!({"lot": lot, "images": [], "summary": true, "landscape": land, "per_page": 6}));
+            assert!(r.status == 200 && r.body.starts_with(b"%PDF-"));
+            std::fs::write(out.join(format!("{name}.pdf")), r.body).unwrap();
+        }
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}

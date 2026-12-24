@@ -13,36 +13,36 @@ use super::{Align, Cell, Doc, ImgRef, Input, Item, Page, Paper};
 pub const ASCENT: f32 = 0.88;
 
 /// 余白・間（mm）
-const MARGIN: f32 = 10.0;
-const GAP: f32 = 4.0;
+pub(super) const MARGIN: f32 = 10.0;
+pub(super) const GAP: f32 = 4.0;
 /// 升目の内側の余白
 const PAD: f32 = 1.6;
 
 /// 字の大きさ（mm。1 pt = 0.3528 mm）と行の高さ
 const TITLE: f32 = 5.0;
 const LOTNAME: f32 = 3.6;
-const LABEL: f32 = 2.5;
-const VALUE: f32 = 2.8;
+pub(super) const LABEL: f32 = 2.5;
+pub(super) const VALUE: f32 = 2.8;
 const HEAD_ROW: f32 = 4.4;
 const NOTE: f32 = 3.0;
 const NOTE_ROW: f32 = 4.0;
 const NOTE_LINES: usize = 4;
 const CELL_TITLE: f32 = 3.2;
 const CELL_TITLE_H: f32 = 4.6;
-const SMALL: f32 = 2.5;
+pub(super) const SMALL: f32 = 2.5;
 const FOOT_H: f32 = 3.6;
-const ROW: f32 = 2.5;
+pub(super) const ROW: f32 = 2.5;
 const ROW_H: f32 = 3.5;
-const FOOTER: f32 = 2.5;
+pub(super) const FOOTER: f32 = 2.5;
 /// 所見（情報の行の下。この行の数まで）
 const MEMO_LINES: usize = 3;
 
 /// 色（画面の theme と同じ調子。字は濃い灰、従の字は中の灰、線は淡い灰）
-const INK: &str = "#1f2933";
-const SUB: &str = "#5f6b7a";
-const LINE: &str = "#c9d2dc";
-const LINE2: &str = "#e3e8ee";
-const NO_SIDE: &str = "#9aa3ad";
+pub(super) const INK: &str = "#1f2933";
+pub(super) const SUB: &str = "#5f6b7a";
+pub(super) const LINE: &str = "#c9d2dc";
+pub(super) const LINE2: &str = "#e3e8ee";
+pub(super) const NO_SIDE: &str = "#9aa3ad";
 
 /// ロットの基本情報の 1 列の幅の目安・情報の行を 2 列にする升目の幅
 const HEAD_COL: f32 = 62.0;
@@ -62,7 +62,7 @@ fn em(c: char) -> f32 {
 }
 
 /// 幅 w に入るよう、入らない字を … にして切る。
-fn clip(s: &str, size: f32, w: f32) -> String {
+pub(super) fn clip(s: &str, size: f32, w: f32) -> String {
     if text_w(s, size) <= w {
         return s.to_string();
     }
@@ -100,7 +100,7 @@ fn wrap(s: &str, size: f32, w: f32) -> Vec<String> {
 
 /// 字を置く（幅に入らなければ切る）。
 #[allow(clippy::too_many_arguments)] // 置き場・大きさ・字・強さ・揃え・色を並べて書く（呼ぶ所で読みやすいよう、組にしない）
-fn text(items: &mut Vec<Item>, x: f32, y: f32, w: f32, size: f32, s: &str, bold: bool, align: Align, color: &str) -> f32 {
+pub(super) fn text(items: &mut Vec<Item>, x: f32, y: f32, w: f32, size: f32, s: &str, bold: bool, align: Align, color: &str) -> f32 {
     let t = clip(s, size, w);
     let tw = text_w(&t, size);
     if !t.is_empty() {
@@ -109,28 +109,28 @@ fn text(items: &mut Vec<Item>, x: f32, y: f32, w: f32, size: f32, s: &str, bold:
     tw
 }
 
-fn line(items: &mut Vec<Item>, x1: f32, y1: f32, x2: f32, y2: f32, width: f32, color: &str) {
+pub(super) fn line(items: &mut Vec<Item>, x1: f32, y1: f32, x2: f32, y2: f32, width: f32, color: &str) {
     items.push(Item::Line { x1, y1, x2, y2, width, color: color.into() });
 }
 
 /// 用紙の大きさ（向きを当てる）。
-fn paper(inp: &Input) -> Paper {
+pub(super) fn paper(inp: &Input) -> Paper {
     let (w, h) = inp.opts.paper.mm();
     let (w, h) = if inp.opts.landscape { (h, w) } else { (w, h) };
     Paper { size: inp.opts.paper, landscape: inp.opts.landscape, w, h }
 }
 
 /// 題（空なら既定の名前）。
-fn title_of(inp: &Input) -> String {
+pub(super) fn title_of(inp: &Input) -> String {
     if inp.opts.title.is_empty() {
-        "欠陥画像".into()
+        if inp.opts.summary { "ロットの 1 枚まとめ" } else { "欠陥画像" }.into()
     } else {
         inp.opts.title.clone()
     }
 }
 
 /// ページの頭（どのページも同じ）。返す: 置く物と、頭の下の端（mm）。
-fn head(inp: &Input, p: &Paper) -> (Vec<Item>, f32) {
+pub(super) fn head(inp: &Input, p: &Paper) -> (Vec<Item>, f32) {
     let mut it = vec![];
     let (x0, cw) = (MARGIN, p.w - 2.0 * MARGIN);
     let mut y = MARGIN;
@@ -173,7 +173,7 @@ fn head(inp: &Input, p: &Paper) -> (Vec<Item>, f32) {
 }
 
 /// 下の帯（アプリ・作った日時・ロット／ページ番号）。
-fn foot(inp: &Input, p: &Paper, page: usize, pages: usize) -> Vec<Item> {
+pub(super) fn foot(inp: &Input, p: &Paper, page: usize, pages: usize) -> Vec<Item> {
     let mut it = vec![];
     let (x0, cw) = (MARGIN, p.w - 2.0 * MARGIN);
     let y = p.h - MARGIN - FOOTER;
@@ -188,10 +188,10 @@ fn foot(inp: &Input, p: &Paper, page: usize, pages: usize) -> Vec<Item> {
 
 /// 升目の形（列・升目の大きさ・情報の行を 2 列にするか）。
 #[derive(Clone, Copy, Debug)]
-struct Grid {
-    cols: usize,
-    cw: f32,
-    ch: f32,
+pub(super) struct Grid {
+    pub(super) cols: usize,
+    pub(super) cw: f32,
+    pub(super) ch: f32,
     /// 情報の行の数（どの升目も同じ。画像の枠をそろえる）
     info_rows: usize,
     two: bool,
@@ -221,7 +221,7 @@ impl Grid {
 }
 
 /// 升目を選ぶ: 画像（縦横比 aspect = 幅 / 高さ）がいちばん大きく描ける列の数。同じなら空きの升目が少ない方。
-fn grid(n: usize, w: f32, h: f32, n_rows: usize, memo: usize, aspect: f32) -> Grid {
+pub(super) fn grid(n: usize, w: f32, h: f32, n_rows: usize, memo: usize, aspect: f32) -> Grid {
     let mut best: Option<(f32, usize, Grid)> = None;
     for cols in 1..=n {
         let rows = n.div_ceil(cols);
@@ -242,8 +242,19 @@ fn grid(n: usize, w: f32, h: f32, n_rows: usize, memo: usize, aspect: f32) -> Gr
     best.map(|b| b.2).unwrap_or(Grid { cols: 1, cw: w, ch: h, info_rows: n_rows, two: false, memo })
 }
 
+/// 入力の画像の形と所見に合う升目（n 枚を w × h に。情報の行は n_rows まで）。
+pub(super) fn grid_of(inp: &Input, n: usize, w: f32, h: f32, n_rows: usize) -> Grid {
+    // 所見は 2 行ぶんの場所をどの升目にも取る（画像の枠をそろえる。長い所見は 3 行まで）
+    let long = inp.cells.iter().map(|c| text_w(&c.note, ROW)).fold(0.0, f32::max);
+    let memo = if long <= 0.0 { 0 } else { ((long / 60.0).ceil() as usize + 1).min(MEMO_LINES) };
+    // 縦横比はいちばん多い形（真ん中の値）に合わせる
+    let mut asp: Vec<f32> = inp.images.iter().filter(|i| i.px_w > 0 && i.px_h > 0).map(|i| i.px_w as f32 / i.px_h as f32).collect();
+    asp.sort_by(f32::total_cmp);
+    grid(n, w, h, n_rows, memo, asp.get(asp.len() / 2).copied().unwrap_or(1.0))
+}
+
 /// 升目 1 つ。
-fn cell(it: &mut Vec<Item>, g: &Grid, x: f32, y: f32, c: &Cell, img: &ImgRef, src: usize) {
+pub(super) fn cell(it: &mut Vec<Item>, g: &Grid, x: f32, y: f32, c: &Cell, img: &ImgRef, src: usize) {
     let rows: &[(String, String)] = if g.info_rows > 0 { &c.rows[..c.rows.len().min(g.info_rows)] } else { &[] };
     let side_color = c.side.as_ref().map(|s| s.1.as_str()).filter(|s| !s.is_empty()).unwrap_or(NO_SIDE);
     it.push(Item::Rect { x, y, w: g.cw, h: g.ch, width: 0.35, color: side_color.into(), fill: None });
@@ -356,20 +367,16 @@ pub fn clip_layout(inp: &Input) -> Doc {
 
 /// 紙面を組む。
 pub fn layout(inp: &Input) -> Doc {
+    if let Some(s) = &inp.summary {
+        return super::summary::layout(inp, s);
+    }
     let p = paper(inp);
     let (hitems, top) = head(inp, &p);
     let bottom = p.h - MARGIN - FOOTER - 3.4;
     let (x0, cw, area_h) = (MARGIN, p.w - 2.0 * MARGIN, bottom - top);
     let per = inp.opts.per_page.clamp(1, super::MAX_PER_PAGE);
     let n_rows = if inp.opts.info { inp.cells.iter().map(|c| c.rows.len()).max().unwrap_or(0) } else { 0 };
-    // 所見は 2 行ぶんの場所をどの升目にも取る（画像の枠をそろえる。長い所見は 3 行まで）
-    let long = inp.cells.iter().map(|c| text_w(&c.note, ROW)).fold(0.0, f32::max);
-    let memo = if long <= 0.0 { 0 } else { ((long / 60.0).ceil() as usize + 1).min(MEMO_LINES) };
-    // 縦横比はいちばん多い形（真ん中の値）に合わせる
-    let mut asp: Vec<f32> = inp.images.iter().filter(|i| i.px_w > 0 && i.px_h > 0).map(|i| i.px_w as f32 / i.px_h as f32).collect();
-    asp.sort_by(f32::total_cmp);
-    let aspect = asp.get(asp.len() / 2).copied().unwrap_or(1.0);
-    let g = grid(per.min(inp.images.len().max(1)), cw, area_h, n_rows, memo, aspect);
+    let g = grid_of(inp, per.min(inp.images.len().max(1)), cw, area_h, n_rows);
     let chunks: Vec<&[ImgRef]> = if inp.images.is_empty() { vec![&[]] } else { inp.images.chunks(per).collect() };
     let n = chunks.len();
     let pages = chunks

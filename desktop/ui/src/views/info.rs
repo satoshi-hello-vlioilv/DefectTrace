@@ -137,6 +137,10 @@ impl CardZone {
         .detach();
         CardZone { row_w: Default::default() }
     }
+    /// 中央の欄が狭いか（帯のボタンの字を短くする）。
+    pub fn slim(&self) -> bool {
+        (0.1..780.0).contains(&self.row_w.get())
+    }
 }
 
 impl Render for CardZone {

@@ -27,14 +27,16 @@ pub struct LotStore {
     dirty: AtomicBool,
 }
 
-/// 列の鍵（{file, key, scale?, fmt?} を 1 つの文字に）。
+/// 列の鍵（{file, key, scale?, fmt?} を 1 つの文字に）。フィルタの列は中身（f）を鍵にする: 条件を直したら数え直し、
+/// 同じ条件なら置き場が違っても使い回す。
 pub fn col_key(c: &Value) -> String {
     let s = |k: &str| match &c[k] {
         Value::Null => String::new(),
         Value::String(x) => x.clone(),
         v => v.to_string(),
     };
-    format!("{}|{}|{}|{}", s("file"), s("key"), s("scale"), s("fmt"))
+    let key = if c["file"] == "@filter" { s("f") } else { s("key") };
+    format!("{}|{}|{}|{}", s("file"), key, s("scale"), s("fmt"))
 }
 
 /// ロットの印（INSP_INFO・DETECT_INFO の大きさ・更新時刻。中身は読まない）。変わったら、そのロットの覚えを捨てる

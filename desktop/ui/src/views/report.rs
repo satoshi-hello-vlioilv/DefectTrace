@@ -39,6 +39,8 @@ use std::time::Duration;
 pub const PER_PAGE: [usize; 8] = [1, 2, 4, 6, 8, 12, 16, 24];
 /// 選びを変えてから見本を組み直すまで（字を打っている間に何度も組まない）
 const SETTLE: Duration = Duration::from_millis(150);
+/// 1 枚まとめに載せる代表画像の数の選び（中身の上限は 8）
+pub const REPS: [usize; 4] = [2, 4, 6, 8];
 
 /// 紙に並べる画像 1 枚（画像の種類 g・塊 cab・名前）。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -123,6 +125,11 @@ pub struct ReportWindow {
     landscape: bool,
     per_page: usize,
     info: bool,
+    /// 1 枚まとめ（MAP・件数・候補・代表画像を 1 枚に）。false なら画像を並べる
+    summary: bool,
+    /// 1 枚まとめの代表画像: 自動で選ぶか（false なら渡された画像）・枚数
+    auto: bool,
+    reps: usize,
     title: Entity<InputState>,
     note: Entity<TextareaState>,
     doc: Option<sheet::Doc>,
@@ -144,7 +151,7 @@ pub struct ReportWindow {
 
 impl ReportWindow {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let title = cx.new(|cx| InputState::new(window, cx).placeholder("空なら「欠陥画像」"));
+        let title = cx.new(|cx| InputState::new(window, cx).placeholder("空なら自動で付けます"));
         let note = cx.new(|cx| TextareaState::new(window, cx).placeholder("例: 夜勤で見つかった傷（4 行まで）"));
         let on_input = |me: &mut ReportWindow, e: &InputEvent, cx: &mut Context<ReportWindow>| {
             if matches!(e, InputEvent::Change) {
@@ -166,6 +173,9 @@ impl ReportWindow {
             landscape: false,
             per_page: 4,
             info: true,
+            summary: false,
+            auto: true,
+            reps: 4,
             title,
             note,
             doc: None,
@@ -203,6 +213,9 @@ impl ReportWindow {
         self.from = from;
         self.first = images.clone();
         self.picks = images;
+        self.summary = false;
+        self.auto = true;
+        self.reps = pref::<usize>(cx, "reportReps").filter(|n| REPS.contains(n)).unwrap_or(4);
         // 紙の選びはこの PC で前に選んだ物（思い出させない）。1 枚に並べる数は、渡した枚数より多くしない
         self.paper = match pref::<String>(cx, "reportPaper").as_deref() {
             Some("A3") => PaperSize::A3,
@@ -223,6 +236,25 @@ impl ReportWindow {
     }
 
     // ---------------------------------------------------------------- 選び
+    /// 作る物を替える（true: 1 枚まとめ・false: 画像を並べる）。
+    pub fn set_summary(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.summary = on;
+        self.doc = None;
+        self.relayout(cx);
+    }
+    fn set_auto(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.auto = on;
+        self.relayout(cx);
+    }
+    fn set_reps(&mut self, n: usize, cx: &mut Context<Self>) {
+        self.reps = n;
+        set_pref(cx, "reportReps", n);
+        self.relayout(cx);
+    }
+    /// 紙に出す物が無い（1 枚まとめは、画像が無くても MAP と件数を出せる）。
+    fn nothing(&self) -> bool {
+        self.picks.is_empty() && !self.summary
+    }
     fn set_paper(&mut self, p: PaperSize, cx: &mut Context<Self>) {
         self.paper = p;
         set_pref(cx, "reportPaper", p.name());
@@ -270,28 +302,51 @@ impl ReportWindow {
 
     /// ページの数（見本が来る前も、並べる枚数から数える。中身と同じ数え方）。
     pub fn pages(&self) -> usize {
+        if self.summary {
+            return 1;
+        }
         sheet::pages_of(self.picks.len(), self.per_page)
     }
 
     /// 問い合わせの本文（layout・pdf・print で同じ）。
     fn body(&self, cx: &App) -> Value {
-        json!({
+        // 1 枚まとめ: 代表画像を自動で選ぶときは画像を渡さない。転写・ピッチは、いま画面で見ている条件で数える
+        let take = if !self.summary {
+            self.picks.len()
+        } else if self.auto {
+            0
+        } else {
+            self.reps
+        };
+        let v = views(cx);
+        let mut b = json!({
             "lot": self.lot,
-            "images": self.picks.iter().map(Pick::json).collect::<Vec<_>>(),
+            "g": model(cx).read(cx).group.clone().unwrap_or_else(|| "img".into()),
+            "images": self.picks.iter().take(take).map(Pick::json).collect::<Vec<_>>(),
             "paper": self.paper.name(),
             "landscape": self.landscape,
-            "per_page": self.per_page,
+            "per_page": if self.summary { self.reps } else { self.per_page },
             "info": self.info,
             "title": self.title.read(cx).value().trim(),
             "note": self.note.read(cx).value().trim_end(),
             "hwnd": 0,
-        })
+        });
+        if self.summary {
+            b["summary"] = json!(true);
+            b["pitch"] = json!(v.pitch.read(cx).conditions(cx));
+            b["pairs"] = json!(v.pairs.read(cx).conditions(cx));
+        }
+        b
     }
 
     /// 保存する PDF の名前（ロットの名前と題。ファイル名に使えない字は _）。
     pub fn file_name(&self, cx: &App) -> String {
         let t = self.title.read(cx).value().trim().to_string();
-        let t = if t.is_empty() { format!("欠陥画像{}枚", self.picks.len()) } else { t };
+        let t = match t {
+            t if !t.is_empty() => t,
+            _ if self.summary => "ロットの1枚まとめ".into(),
+            _ => format!("欠陥画像{}枚", self.picks.len()),
+        };
         let raw = if self.lot_name.is_empty() { t } else { format!("{}_{t}", self.lot_name) };
         format!("{}.pdf", safe_name(&raw))
     }
@@ -302,7 +357,7 @@ impl ReportWindow {
             // 選びを変えた: 前の「保存しました」は今の見本の物ではない
             self.outcome = None;
         }
-        if self.picks.is_empty() {
+        if self.nothing() {
             self.doc = None;
             self.doc_err = None;
             self.making = false;
@@ -391,7 +446,7 @@ impl ReportWindow {
     }
 
     fn save_pdf(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.busy() || self.picks.is_empty() {
+        if self.busy() || self.nothing() {
             return;
         }
         self.outcome = Some(Outcome::Busy("PDF を作っています…".into()));
@@ -428,7 +483,7 @@ impl ReportWindow {
     }
 
     fn print(&mut self, cx: &mut Context<Self>) {
-        if self.busy() || self.picks.is_empty() || self.can_print != Some(true) {
+        if self.busy() || self.nothing() || self.can_print != Some(true) {
             return;
         }
         self.outcome = Some(Outcome::Busy("印刷の小窓で、印刷先を選んでください…".into()));
@@ -489,12 +544,11 @@ impl ReportWindow {
                     .whitespace_nowrap()
                     .child(format!("全 {n} ページ")),
             )
-            .child(div().squeeze_text().text_size(u(fs::SM)).text_color(rgb(pal::SUB)).child(format!(
-                "{} {orient}・1 枚に {} 画像・{} 枚",
-                self.paper.name(),
-                self.per_page,
-                self.picks.len()
-            )))
+            .child(div().squeeze_text().text_size(u(fs::SM)).text_color(rgb(pal::SUB)).child(if self.summary {
+                format!("{} {orient}・MAP と件数と代表画像", self.paper.name())
+            } else {
+                format!("{} {orient}・1 枚に {} 画像・{} 枚", self.paper.name(), self.per_page, self.picks.len())
+            }))
             .when(self.making, |d| d.child(div().keep().text_size(u(fs::SM)).text_color(rgb(pal::SUB)).child("組み直しています…")))
             .child(div().flex_1())
             .child(div().keep().text_size(u(fs::SM)).text_color(rgb(pal::SUB)).child("見方"))
@@ -507,7 +561,7 @@ impl ReportWindow {
             )));
         let me = cx.entity_id();
         let (aw, ah) = (self.area_w.get(), self.area_h.get());
-        let body: AnyElement = if self.picks.is_empty() {
+        let body: AnyElement = if self.nothing() {
             crate::widgets::empty("画像がありません。画像一覧で画像を選んでから、もう一度開いてください").into_any_element()
         } else if let (Some(e), None) = (&self.doc_err, &self.doc) {
             crate::widgets::empty(format!("見本を作れません: {e}")).text_color(rgb(pal::NG)).into_any_element()
@@ -559,7 +613,7 @@ impl ReportWindow {
 
     /// 下の帯: 知らせ（左）と操作（右: 閉じる・印刷・PDF に保存）。
     fn footer(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let empty = self.picks.is_empty();
+        let empty = self.nothing();
         let busy = self.busy();
         let can = self.can_print == Some(true);
         let status: AnyElement = match &self.outcome {
@@ -580,7 +634,11 @@ impl ReportWindow {
             None => div()
                 .squeeze_text()
                 .text_color(rgb(pal::SUB))
-                .child(format!("{} 枚を {} ページに並べます", self.picks.len(), self.pages()))
+                .child(if self.summary {
+                    "ロットの様子を 1 ページにまとめます".to_string()
+                } else {
+                    format!("{} 枚を {} ページに並べます", self.picks.len(), self.pages())
+                })
                 .into_any_element(),
         };
         // 主の操作は、どの PC でも「PDF に保存」（青・右端）。印刷は 2 番手（印刷できない PC では灰にし、訳を字で添える）
@@ -680,7 +738,9 @@ impl Render for ReportWindow {
         let (vw, vh) = (f32::from(vs.width), f32::from(vs.height));
         let (w, h) = ((vw * 0.96).min(1440.), (vh * 0.94).min(960.));
         let n = self.picks.len();
-        let sub = if self.from.is_empty() {
+        let sub = if self.summary {
+            format!("{} の 1 枚まとめ", self.lot_name)
+        } else if self.from.is_empty() {
             format!("{} の {n} 枚", self.lot_name)
         } else {
             format!("{} の{}（{n} 枚）", self.lot_name, self.from)
@@ -721,6 +781,18 @@ pub fn open_from(lot: &str, images: Vec<Pick>, from: impl Into<SharedString>, wi
     let from = from.into();
     let r = views(cx).report.clone();
     r.update(cx, |r, cx| r.show(lot, images, from, window, cx));
+}
+
+/// 開いているロットの 1 枚まとめを開く。画像は渡しておく（「画像を並べる」に替えても、選んだ・表示中の画像が並ぶ）。
+pub fn open_summary(window: &mut Window, cx: &mut App) {
+    let Some(lot) = model(cx).read(cx).lot.as_ref().map(|l| l.path.clone()) else { return };
+    let (its, sel) = views(cx).grid.read(cx).report_targets(cx);
+    let picks: Vec<Pick> = {
+        let items = &model(cx).read(cx).items;
+        its.iter().filter_map(|&i| items.get(i)).map(Pick::from).collect()
+    };
+    open_from(&lot, picks, if sel { "選んだ画像" } else { "表示中の画像" }, window, cx);
+    views(cx).report.update(cx, |r, cx| r.set_summary(true, cx));
 }
 
 /// 開いているロットの画像を渡して開く（Ctrl+P。選んだ画像があればそれ、無ければ画像一覧に見えている画像。どの入口とも同じ数え方）。
@@ -777,6 +849,23 @@ pub fn scenes() -> Vec<Scene> {
         },
         // 複数ページ（12 枚を 1 枚に 4 つ → 3 ページ。見本は横に並べて折り返し、並びはページごとに見出し）
         Scene { name: "report-pages", run: |w, cx| open_scene(12, "A4", false, 4, true, w, cx), settle_ms: 2000 },
+        // 1 枚まとめ（縦・横）
+        Scene {
+            name: "report-summary",
+            run: |w, cx| {
+                open_scene(4, "A4", false, 4, true, w, cx);
+                views(cx).report.update(cx, |r, cx| r.set_summary(true, cx));
+            },
+            settle_ms: 2500,
+        },
+        Scene {
+            name: "report-summary-wide",
+            run: |w, cx| {
+                open_scene(4, "A4", true, 4, true, w, cx);
+                views(cx).report.update(cx, |r, cx| r.set_summary(true, cx));
+            },
+            settle_ms: 2500,
+        },
         Scene { name: "report-noprint", run: |w, cx| open_scene(4, "A4", false, 4, false, w, cx), settle_ms: 1500 },
     ]
 }

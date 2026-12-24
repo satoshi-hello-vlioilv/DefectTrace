@@ -42,6 +42,8 @@ pub struct CardData<'a> {
     pub lines: usize,
     pub selected: Picked,
     pub tag: Option<AnyElement>,
+    /// 値の順に並べているときの、その値（見出しの隣。なぜこの順かが分かるように）
+    pub value: Option<String>,
     /// 所見の札（値の枠の見出しの右。欠陥の写った画像には重ねない）
     pub note: Option<AnyElement>,
 }
@@ -105,6 +107,9 @@ pub fn card(d: CardData, group: SharedString, on_pairs: Option<AnyElement>, cx: 
         Some(m) => format!("欠陥No:{}", key_of(&m["no"])).into(),
         None => format!("{}/{}", it.cab, it.name).into(),
     };
+    // 並べている値は、いつも見出しの隣（右は仕分けの札の場所。目で縦に追えるよう、札の有無で動かさない）
+    let value = d.value.map(|v| div().font_family(mono_font()).font_weight(FontWeight::BOLD).text_color(rgb(pal::ACC)).child(v));
+    let head = div().flex().gap(u(6.)).child(head).children(value);
     let picture = div().flex().justify_center().child(
         div()
             .size(px(d.ts))

@@ -4,17 +4,16 @@
 //! （画像の明るさ・欠陥の形と大きさ・欠陥データの項目）から振り分けの条件を割り出し、ロットの画像を振り分ける（desktop/src/classify.rs）。
 //! 形は 3 回の案出しと別のエージェントの採点で L に決めた（program/tools/proposals/2026-11-02-classify*）:
 //!   左の欄の木のすぐ下に、グループの行（カードのドロップ先・記号と色・見本 n/3・当てはまる枚数・条件 1 行）。行を押すと一覧をそのグループに絞り、
-//!   絞り込みはフィルタの帯にも札で出す（同じ「絞る」は同じ置き場・同じ形）。一覧の並び（CAB 順／グループ順）は仕分けの欄の中。
+//!   絞り込みはフィルタの帯にも札で出す（同じ「絞る」は同じ置き場・同じ形）。一覧の並び（グループ順）は画像一覧の頭の段。
 //!   色は表裏（赤・青）・分類（赤・青・緑・橙）と重ならない色に記号を添える（色だけで区別しない）。札は 見本＝塗り・当てはまる＝枠。
 //! グループは この PC の作業場所の classes.json に残す。見本は特徴の値ごと残すので、ほかのロットにも使える。
 
 use crate::api::{api, q, Outbox, Res};
 use crate::model::{model, ModelEvent, Ph};
-use crate::prefs::{pref, set_pref};
 use crate::theme::{css_color, fs, mono_font, pal, u};
 use crate::views::layout::block;
 use crate::views::{views, DragImages, Scene, Views};
-use crate::widgets::{btn_mini, seg, seg_btn, tip, Squeeze};
+use crate::widgets::{btn_mini, tip, Squeeze};
 use gpui::prelude::*;
 use gpui::{
     div, img, px, rgb, AnyElement, App, ClickEvent, Context, Entity, FontWeight, Hsla, Image, ObjectFit, SharedString, Subscription, Window,
@@ -96,8 +95,6 @@ pub struct ClassifyView {
     res: Option<Value>,
     /// 一覧を絞っているグループ
     on: Option<String>,
-    /// 一覧の並び（true: グループ順）
-    by_group: bool,
     /// 割り出しの番号（遅れた答えを捨てる）
     running: u64,
     busy: bool,
@@ -137,7 +134,6 @@ impl ClassifyView {
             groups: vec![],
             res: None,
             on: None,
-            by_group: pref::<String>(cx, "clsSort").as_deref() == Some("group"),
             running: 0,
             busy: false,
             del: None,
@@ -553,13 +549,6 @@ impl ClassifyView {
         self.run(cx);
     }
 
-    fn set_sort(&mut self, by_group: bool, cx: &mut Context<Self>) {
-        self.by_group = by_group;
-        set_pref(cx, "clsSort", if by_group { "group" } else { "cab" });
-        refresh_cards(cx);
-        cx.notify();
-    }
-
     /// 仕分けの絞り込みを外す（フィルタの帯の「外す」・札の ×）。
     pub fn clear(&mut self, cx: &mut Context<Self>) {
         self.on = None;
@@ -568,12 +557,14 @@ impl ClassifyView {
     }
 
     // ---------------------------------------------------------------- 外への口（カードの札・帯の札・並び）
-    fn tag(&self, key: &str, cx: &App) -> Option<AnyElement> {
+    fn tag(&self, key: &str, short: bool, cx: &App) -> Option<AnyElement> {
         let c = ctx(cx)?;
         let (gi, ex) = self.group_of(&c, key)?;
         let g = &self.groups[gi];
         let (col, mk) = g.look();
-        let text = if ex { format!("{mk} {} 見本", g.name) } else { format!("{mk} {}", g.name) };
+        // short: 記号だけ（見出しに並びの値を出すとき。名前は指を乗せた説明と仕分けの欄に）
+        let name = if short { "" } else { g.name.as_str() };
+        let text = [mk, name, if ex { "見本" } else { "" }].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ");
         let why = if ex { format!("{} の見本", g.name) } else { format!("{} に当てはまる（{}）", g.name, self.rule_text(g)) };
         let d = div()
             .id(SharedString::from(format!("ctag-{key}")))
@@ -593,7 +584,7 @@ impl ClassifyView {
     }
 
     fn order(&self, cx: &App) -> Option<HashMap<String, usize>> {
-        if !self.by_group || self.groups.is_empty() {
+        if self.groups.is_empty() {
             return None;
         }
         let c = ctx(cx)?;
@@ -963,24 +954,6 @@ impl Render for ClassifyView {
             .drag_over::<DragImages>(|s, _, _, _| s.bg(rgb(pal::ACCBG)).border_2())
             .when(dragging, |d| d.border_2())
             .child("＋ グループを作る");
-        let sort = div().flex().items_center().gap(u(6.)).text_size(u(fs::SM)).text_color(rgb(pal::SUB)).child("一覧の並び").child(
-            seg()
-                .child(
-                    seg_btn("cls-sort-cab", "CAB 順", !self.by_group)
-                        .border_l_0()
-                        .text_size(u(fs::SM))
-                        .px(u(8.))
-                        .py(px(1.))
-                        .on_click(cx.listener(|me, _, _, cx| me.set_sort(false, cx))),
-                )
-                .child(
-                    seg_btn("cls-sort-group", "グループ順", self.by_group)
-                        .text_size(u(fs::SM))
-                        .px(u(8.))
-                        .py(px(1.))
-                        .on_click(cx.listener(|me, _, _, cx| me.set_sort(true, cx))),
-                ),
-        );
         // まだ条件を割り出せていない間は手順、割り出せたらこつ
         let howto = self.groups.iter().all(|g| g.examples.len() < NEED);
         let lines: Vec<String> = if howto {
@@ -1020,7 +993,6 @@ impl Render for ClassifyView {
             .when(!rows.is_empty(), |d| d.child(div().flex().flex_col().gap(u(6.)).children(rows)))
             .child(add)
             .when(!self.err.is_empty(), |d| d.child(div().text_size(u(fs::SM)).text_color(rgb(pal::NG)).child(self.err.clone())))
-            .child(sort)
             .child(notes);
         block("cls", bn, body, cx)
     }
@@ -1042,7 +1014,8 @@ pub fn scenes() -> Vec<Scene> {
             me.on = Some(id.clone());
             me.add_examples(id, keys, cx);
             if by_group {
-                me.set_sort(true, cx);
+                let grid = views(cx).grid;
+                cx.defer(move |cx| grid.update(cx, |g, cx| g.set_sort(super::grid::Sort::Group, cx)));
             }
         });
     }
@@ -1068,9 +1041,9 @@ pub fn scenes() -> Vec<Scene> {
 
 /// 画像のカードの左上に出す仕分けの札（そのグループに入っていれば）。key は cab/name。
 /// 見本は塗り（字にも「見本」）、当てはまる画像は枠。置き場（カードのどこに重ねるか）は呼ぶ側が決める。
-pub fn card_tag(key: &str, cx: &gpui::App) -> Option<gpui::AnyElement> {
+pub fn card_tag(key: &str, short: bool, cx: &gpui::App) -> Option<gpui::AnyElement> {
     let v = cx.try_global::<Views>()?;
-    v.classify.read(cx).tag(key, cx)
+    v.classify.read(cx).tag(key, short, cx)
 }
 
 /// 一覧を「グループ順」に並べるときの順（cab/name → 何番目）。CAB 順なら None。
@@ -1078,6 +1051,11 @@ pub fn card_tag(key: &str, cx: &gpui::App) -> Option<gpui::AnyElement> {
 pub fn group_order(cx: &gpui::App) -> Option<std::collections::HashMap<String, usize>> {
     let v = cx.try_global::<Views>()?;
     v.classify.read(cx).order(cx)
+}
+
+/// 仕分けのグループを 1 つでも作ってあるか（並びの選びに「グループ順」を出す）。
+pub fn has_groups(cx: &App) -> bool {
+    cx.try_global::<Views>().is_some_and(|v| !v.classify.read(cx).groups.is_empty())
 }
 
 /// グループ順の群の見出し（group_order の値 / GROUP_STRIDE の番号 → 記号・色・名前）。未分類（グループの数）は記号なし・「未分類」。

@@ -716,9 +716,14 @@ fn columns(cx: &App) -> Vec<Value> {
         let p = ini.iter().find(|p| p["id"] == id).cloned().unwrap_or_default();
         json!({"file": p["file"], "key": p["key"], "scale": p["scale"]})
     };
-    // ロットNo は、利用者が直した表示項目があればその項目
-    let no = model(cx).read(cx).pins.iter().find(|p| pins::is_lot_no_pin(p)).map(|p| json!({"file": p["file"], "key": p["key"]}));
-    vec![json!({"file": "@class", "key": "*"}), of("d_s_len"), no.unwrap_or_else(|| of("d_s_lot")), of("d_s_mat")]
+    vec![json!({"file": "@class", "key": "*"}), of("d_s_len"), lot_no_col(cx), of("d_s_mat")]
+}
+
+/// ロットNo の列（利用者が直した表示項目があればその項目）。
+pub(super) fn lot_no_col(cx: &App) -> Value {
+    let col = |p: &Value| json!({"file": p["file"], "key": p["key"], "scale": p["scale"]});
+    let mine = model(cx).read(cx).pins.iter().find(|p| pins::is_lot_no_pin(p)).map(|p| json!({"file": p["file"], "key": p["key"]}));
+    mine.unwrap_or_else(|| dt_core::pins::defaults().iter().find(|p| p["id"] == "d_s_lot").map(col).unwrap_or_default())
 }
 
 fn lot_of(eq: &str, path: &str, v: &Value) -> Option<TLot> {

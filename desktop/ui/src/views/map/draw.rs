@@ -16,6 +16,22 @@ use std::sync::Arc;
 /// 点が多いときに色ごとにまとめて描く図形（鍵: 色の番号と、塗りか線か）。
 type Batch = HashMap<(u32, bool), (Hsla, PathBuilder)>;
 
+/// 図の中の範囲（面・横・縦。拡大して見せる範囲では面を使わない）。
+#[derive(Clone, Debug, PartialEq)]
+pub struct Win {
+    pub side: String,
+    pub x0: f64,
+    pub x1: f64,
+    pub y0: f64,
+    pub y1: f64,
+}
+
+impl Win {
+    pub fn has(&self, p: &Pt) -> bool {
+        (self.x0..=self.x1).contains(&p.x) && (self.y0..=self.y1).contains(&p.y)
+    }
+}
+
 /// 帯の並び・軸の範囲（版 4.14 の mapGeom）。
 #[derive(Clone, Debug)]
 pub struct Geom {
@@ -35,6 +51,9 @@ pub struct Geom {
     pub x1: f64,
     pub y0: f64,
     pub y1: f64,
+    /// 全体の横の範囲・縦の終わり（拡大しても変わらない）
+    fx: (f64, f64),
+    fy: f64,
 }
 
 /// 縦軸の数の幅・横軸の数の段・面の名前の段。
@@ -62,9 +81,16 @@ impl Geom {
         let y1 = y1.max(len_m).max(1.0);
         // 右の欄の MAP の帯（およそ 150×300）を 1 として 1〜2.2 倍
         let mk = ((lw * ph) / (150.0 * 300.0)).max(0.0).sqrt().clamp(1.0, 2.2);
-        let mut g = Geom { sides, lw, top: TOP, left: LEFT, gap: GAP, ph, pad: 5.0, mk, x0, x1, y0: 0.0, y1 };
+        let mut g = Geom { sides, lw, top: TOP, left: LEFT, gap: GAP, ph, pad: 5.0, mk, x0, x1, y0: 0.0, y1, fx: (x0, x1), fy: y1 };
         g.pad = (mark_px(mark, &g, n_all) / 2.0 + 2.0).ceil().max(5.0);
         g
+    }
+    /// 拡大して見せる範囲を当てる。
+    pub fn zoomed(mut self, w: Option<&Win>) -> Geom {
+        if let Some(w) = w {
+            (self.x0, self.x1, self.y0, self.y1) = (w.x0, w.x1, w.y0, w.y1);
+        }
+        self
     }
     fn lane(&self, side: &str) -> Option<usize> {
         self.sides.iter().position(|s| s == side)
@@ -77,8 +103,66 @@ impl Geom {
     pub fn sy(&self, y: f64) -> f32 {
         self.top + self.pad + ((y - self.y0) / (self.y1 - self.y0)) as f32 * (self.ph - self.pad * 2.0)
     }
+    /// 描く位置（面が無い・拡大の外なら None）。
     pub fn at(&self, p: &Pt) -> Option<(f32, f32)> {
+        if !((self.x0..=self.x1).contains(&p.x) && (self.y0..=self.y1).contains(&p.y)) {
+            return None;
+        }
         Some((self.sx(p.x, &p.side)?, self.sy(p.y)))
+    }
+    /// 全体を出したときの範囲。
+    pub fn full(&self) -> Win {
+        Win { side: String::new(), x0: self.fx.0, x1: self.fx.1, y0: 0.0, y1: self.fy }
+    }
+    pub fn now(&self) -> Win {
+        Win { side: String::new(), x0: self.x0, x1: self.x1, y0: self.y0, y1: self.y1 }
+    }
+    /// 枠の中の位置 → (面, 横, 縦)。帯の外は、近い帯の端の値にする。lane: その面の帯の中で読む。
+    pub fn back(&self, x: f32, y: f32, lane: Option<&str>) -> Option<(String, f64, f64)> {
+        let l = match lane {
+            Some(s) => self.lane(s)?,
+            None => (((x - self.left) / (self.lw + self.gap)).floor().max(0.0) as usize).min(self.sides.len().checked_sub(1)?),
+        };
+        let frac = |v: f32, from: f32, len: f32| ((v - from) / len.max(1.0)).clamp(0.0, 1.0) as f64;
+        let fx = frac(x, self.left + l as f32 * (self.lw + self.gap) + self.pad, self.lw - self.pad * 2.0);
+        let fy = frac(y, self.top + self.pad, self.ph - self.pad * 2.0);
+        Some((self.sides[l].clone(), self.x0 + (self.x1 - self.x0) * fx, self.y0 + (self.y1 - self.y0) * fy))
+    }
+    /// 枠の中の位置を動かさずに k 倍に拡大した範囲（k < 1 で縮小。全体まで縮めば None）。
+    pub fn zoom(&self, x: f32, y: f32, k: f64) -> Option<Win> {
+        let (_, cx, cy) = self.back(x, y, None)?;
+        let f = self.full();
+        let span = |a: f64, b: f64, c: f64, fa: f64, fb: f64| {
+            // 縮小しすぎない・細かくしすぎない（全体の 1/200 まで）
+            let w = ((b - a) / k).clamp((fb - fa) / 200.0, fb - fa);
+            let a2 = (c - (c - a) / (b - a) * w).clamp(fa, fb - w);
+            (a2, a2 + w)
+        };
+        let (x0, x1) = span(self.x0, self.x1, cx, f.x0, f.x1);
+        let (y0, y1) = span(self.y0, self.y1, cy, f.y0, f.y1);
+        let whole = (x1 - x0) > (f.x1 - f.x0) * 0.995 && (y1 - y0) > (f.y1 - f.y0) * 0.995;
+        (!whole).then(|| Win { side: String::new(), x0, x1, y0, y1 })
+    }
+    /// 枠の中で dx・dy だけ引いて動かした範囲。
+    pub fn pan(&self, from: &Win, dx: f32, dy: f32) -> Win {
+        let f = self.full();
+        let go = |a: f64, b: f64, d: f32, len: f32, fa: f64, fb: f64| {
+            let a2 = (a - d as f64 / len.max(1.0) as f64 * (b - a)).clamp(fa, fb - (b - a));
+            (a2, a2 + (b - a))
+        };
+        let (x0, x1) = go(from.x0, from.x1, dx, self.lw - self.pad * 2.0, f.x0, f.x1);
+        let (y0, y1) = go(from.y0, from.y1, dy, self.ph - self.pad * 2.0, f.y0, f.y1);
+        Win { side: String::new(), x0, x1, y0, y1 }
+    }
+    /// 範囲を描く四角（枠の左上から。見えている所だけ。見えなければ None）。
+    pub fn rect(&self, w: &Win) -> Option<(f32, f32, f32, f32)> {
+        let (x0, x1) = (w.x0.max(self.x0), w.x1.min(self.x1));
+        let (y0, y1) = (w.y0.max(self.y0), w.y1.min(self.y1));
+        if x0 >= x1 || y0 >= y1 {
+            return None;
+        }
+        let (a, b) = (self.sx(x0, &w.side)?, self.sx(x1, &w.side)?);
+        Some((a, self.sy(y0), b, self.sy(y1)))
     }
 }
 
@@ -91,6 +175,8 @@ pub fn mark_px(mark: &Mark, g: &Geom, n: usize) -> f32 {
 #[derive(Default)]
 pub struct HitIndex {
     pub bounds: Option<Bounds<Pixels>>,
+    /// 描いたときの図の割り付け（指した所を値に戻す）
+    pub geom: Option<Geom>,
     /// points の位置と描いた位置
     pts: Vec<(usize, f32, f32)>,
     cells: HashMap<(i32, i32), Vec<u32>>,
@@ -106,7 +192,12 @@ impl HitIndex {
         for (k, &(_, x, y)) in pts.iter().enumerate() {
             cells.entry(((x / CELL).floor() as i32, (y / CELL).floor() as i32)).or_default().push(k as u32);
         }
-        HitIndex { bounds: Some(bounds), pts, cells, reach }
+        HitIndex { bounds: Some(bounds), geom: None, pts, cells, reach }
+    }
+    /// 窓の位置 → 枠の中の位置（図の割り付けと一緒に）。
+    pub fn inside(&self, pos: Point<Pixels>) -> Option<(&Geom, f32, f32)> {
+        let b = self.bounds?;
+        Some((self.geom.as_ref()?, f32::from(pos.x - b.origin.x), f32::from(pos.y - b.origin.y)))
     }
     /// 点（points の位置 k）を描いた、窓の上の位置。
     pub fn pos_of(&self, k: usize) -> Option<Point<Pixels>> {
@@ -162,6 +253,10 @@ pub struct Scene {
     pub box_orange: Vec<i64>,
     /// 指している点（輪を描く）
     pub hover: Option<usize>,
+    /// 拡大して見せる範囲（None なら全体）
+    pub zoom: Option<Win>,
+    /// 囲んだ範囲（絞っている範囲・囲んでいる途中の範囲）
+    pub region: Option<Win>,
 }
 
 pub fn text(window: &mut Window, cx: &mut App, s: &str, at: Point<Pixels>, color: Hsla, bold: bool, align: TextAlign) {
@@ -299,7 +394,7 @@ pub fn paint(bounds: Bounds<Pixels>, s: &Scene, window: &mut Window, cx: &mut Ap
         return HitIndex::default();
     }
     let n_all = d.points.len();
-    let g = Geom::new(w, h, s.sides.clone(), &d.points, d.len_m, &s.mark, n_all);
+    let g = Geom::new(w, h, s.sides.clone(), &d.points, d.len_m, &s.mark, n_all).zoomed(s.zoom.as_ref());
     let sub: Hsla = rgb(pal::SUB).into();
     let at = |x: f32, y: f32| point(o.x + px(x), o.y + px(y));
     // 帯（面ごと）: 地・面の色の枠・名前・横軸の数（帯の左端・真ん中・右端。帯が狭いときは両端だけ）
@@ -384,17 +479,33 @@ pub fn paint(bounds: Bounds<Pixels>, s: &Scene, window: &mut Window, cx: &mut Ap
     if !d.bands.is_empty() {
         let span = (g.ph - g.pad * 2.0) / ((g.y1 - g.y0) as f32).max(1e-9);
         for b in &d.bands {
+            if b.y > g.y1 || b.y + b.len < g.y0 {
+                continue;
+            }
             let (Some(x1), Some(x2)) = (g.sx(b.xa, &b.side), g.sx(b.xb, &b.side)) else { continue };
-            // 描く先の枠の外へ出さない（canvas の外は描かれなかった版 4.14 と同じ見え方に）
-            let (x1, x2) = (x1.clamp(0.0, w), x2.clamp(0.0, w));
-            let yy = g.sy(b.y);
-            let r = Bounds::new(at(x1.min(x2), yy - 1.0), size(px((x2 - x1).abs().max(2.0)), px((b.len as f32 * span).max(2.0))));
+            // 描く先の枠の外へ出さない（canvas の外は描かれなかった版 4.14 と同じ見え方に）。拡大しているときは、隣の帯にも出さない
+            let (lo, hi) = match (&s.zoom, g.lane(&b.side)) {
+                (Some(_), Some(l)) => (g.left + l as f32 * (g.lw + g.gap), g.left + l as f32 * (g.lw + g.gap) + g.lw),
+                _ => (0.0, w),
+            };
+            let (x1, x2) = (x1.clamp(lo, hi), x2.clamp(lo, hi));
+            let yy = g.sy(b.y.max(g.y0));
+            let len = (b.y + b.len).min(g.y1) - b.y.max(g.y0);
+            let r = Bounds::new(at(x1.min(x2), yy - 1.0), size(px((x2 - x1).abs().max(2.0)), px((len as f32 * span).max(2.0))));
             window.paint_quad(fill(r, rgba(col::BAND)));
         }
     }
     polyline(window, &s.chains, rgba(col::PITCH_SOFT).into(), 1.0);
-    // 記号
-    let n = s.visible.len();
+    // 囲んだ範囲（地を淡い青に。欠陥の色を変えないよう、記号より下に）
+    let region = s.region.as_ref().and_then(|r| g.rect(r));
+    if let Some((x0, y0, x1, y1)) = region {
+        window.paint_quad(fill(Bounds::new(at(x0, y0), size(px(x1 - x0), px(y1 - y0))), rgba(col::REGION)));
+    }
+    // 記号（自動の大きさは、いま見えている数で決める。拡大すると大きくなる）
+    let n = match &s.zoom {
+        Some(z) => s.visible.iter().filter(|&&k| z.has(&d.points[k])).count(),
+        None => s.visible.len(),
+    };
     let (size0, alpha) = s.mark.look_of(n);
     let msize = size0 * if s.mark.auto { g.mk } else { 1.0 };
     let r = (msize / 2.0).max(0.5);
@@ -464,6 +575,10 @@ pub fn paint(bounds: Bounds<Pixels>, s: &Scene, window: &mut Window, cx: &mut Ap
             stroke_rect(window, sq(x, y, hs + 2.0, o), 3.0, orange);
         }
     }
+    if let Some((x0, y0, x1, y1)) = region {
+        let b = Bounds::new(at(x0, y0), size(px(x1 - x0), px(y1 - y0)));
+        window.paint_quad(quad(b, px(0.), gpui::transparent_black(), px(1.5), acc, BorderStyle::Dashed));
+    }
     // 指している欠陥の輪（白い縁どりの青い輪）
     if let Some((x, y)) = s.hover.and_then(|k| g.at(&d.points[k])) {
         let white: Hsla = rgb(pal::PANE).into();
@@ -471,7 +586,9 @@ pub fn paint(bounds: Bounds<Pixels>, s: &Scene, window: &mut Window, cx: &mut Ap
         window.paint_quad(quad(sq(x, y, 11.0, o), px(11.), gpui::transparent_black(), px(2.), acc, BorderStyle::Solid));
     }
     let reach = mark_px(&s.mark, &g, n_all).max(12.0);
-    HitIndex::build(bounds, hits, reach)
+    let mut idx = HitIndex::build(bounds, hits, reach);
+    idx.geom = Some(g);
+    idx
 }
 
 /// 凡例の見本（図と同じ形・色の小さな図形。11px）。
@@ -499,6 +616,28 @@ mod tests {
         assert!((g.sx(0.0, "1").unwrap() - (46.0 + g.pad)).abs() < 1e-3);
         assert!((g.sx(1600.0, "2").unwrap() - (400.0 - g.pad)).abs() < 1e-3);
         assert_eq!(g.sx(5.0, "3"), None);
+    }
+
+    #[test]
+    fn zoom_keeps_the_pointed_place_and_stops_at_the_whole() {
+        let pts = vec![pt(1000.0, 100.0, "1", 0)];
+        let g = Geom::new(400.0, 300.0, vec!["1".into(), "2".into()], &pts, 3000.0, &Mark::default(), 1);
+        // 裏の帯の中の位置を値に戻し、描く位置に直すと元の所
+        let (side, x, y) = g.back(300.0, 120.0, None).unwrap();
+        assert_eq!(side, "2");
+        assert!((g.sx(x, "2").unwrap() - 300.0).abs() < 0.01 && (g.sy(y) - 120.0).abs() < 0.01);
+        let z = g.zoom(300.0, 120.0, 4.0).unwrap();
+        let g2 = g.clone().zoomed(Some(&z));
+        assert!((g2.sx(x, "2").unwrap() - 300.0).abs() < 0.01 && (g2.sy(y) - 120.0).abs() < 0.01, "指した所は動かない");
+        assert!((z.x1 - z.x0 - 250.0).abs() < 1e-6 && (z.y1 - z.y0 - 750.0).abs() < 1e-6);
+        assert_eq!(g2.zoom(300.0, 120.0, 0.1), None, "縮めきったら全体");
+        // 引いて動かしても、全体の外へは出ない
+        let p = g2.pan(&z, 1e5, 1e5);
+        assert_eq!((p.x0, p.y0), (0.0, 0.0));
+        assert!(g2.at(&pt(1000.0, 2999.0, "1", 0)).is_none(), "拡大の外は描かない");
+        assert_eq!(g2.rect(&Win { side: "1".into(), x0: 999.0, x1: 1000.0, y0: 0.0, y1: 1.0 }), None);
+        // 帯の外まで引いても、囲み始めた面の帯の端で止まる
+        assert_eq!(g.back(390.0, 1000.0, Some("1")).unwrap(), ("1".to_string(), 1000.0, 3000.0));
     }
 
     #[test]

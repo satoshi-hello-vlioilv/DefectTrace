@@ -1,9 +1,9 @@
 //! 左の欄: 段の番号で使う順に並べる。① 画像（紙に並ぶ順・ページごとのまとまり・↑↓・外す）→ ② 紙（用紙・向き・1 枚の画像の数・
 //! 画像ごとの情報・題と書き込み）。③ 出す は下の帯（report.rs の footer）。
 
-use super::{sheet, PaperSize, ReportWindow, Shot, PER_PAGE};
+use super::{sheet, PaperSize, ReportWindow, Shot, PER_PAGE, REPS};
 use crate::theme::{fs, mono_font, pal, u};
-use crate::widgets::{btn_link, btn_mini, check_label, seg, seg_btn, step_no, tip, Squeeze, Step};
+use crate::widgets::{btn_link, btn_mini, check_label, radio, seg, seg_btn, step_no, tip, Squeeze, Step};
 use gpui::prelude::*;
 use gpui::{div, px, rgb, AnyElement, Context, Div, FontWeight, ObjectFit, SharedString};
 use gpui_component::input::{Input, Textarea};
@@ -44,6 +44,74 @@ fn sec(title: &'static str, note: impl Into<SharedString>) -> Div {
 }
 
 impl ReportWindow {
+    /// 作る物（いちばん上。画像を並べる・1 枚まとめ）。
+    fn what(&self, cx: &mut Context<Self>) -> Div {
+        let b = |id: &'static str, t: &'static str, on: bool, help: &'static str, me: &Self, cx: &mut Context<Self>| {
+            seg_btn(id, t, me.summary == on)
+                .flex_1()
+                .justify_center()
+                .py(u(5.))
+                .tooltip(tip(help))
+                .on_click(cx.listener(move |me, _, _, cx| me.set_summary(on, cx)))
+        };
+        div().flex_none().px(u(16.)).pt(u(12.)).child(
+            seg()
+                .w_full()
+                .child(b("rpKindImg", "画像を並べる", false, "渡した画像を、ロットの基本情報と一緒に紙に並べる", self, cx).border_l_0())
+                .child(b(
+                    "rpKindSum",
+                    "1 枚まとめ",
+                    true,
+                    "MAP・分類別の件数・転写とピッチの候補・代表画像・所見を 1 枚に並べる",
+                    self,
+                    cx,
+                )),
+        )
+    }
+
+    /// 1 枚まとめの代表画像の選び（自動か、渡された画像か・何枚か）。
+    fn reps(&self, cx: &mut Context<Self>) -> Div {
+        let n = self.picks.len();
+        let way = |id: &'static str, on: bool, t: String, note: &'static str, me: &Self, cx: &mut Context<Self>| {
+            div()
+                .id(id)
+                .flex()
+                .gap(u(8.))
+                .cursor_pointer()
+                .on_click(cx.listener(move |me, _, _, cx| me.set_auto(on, cx)))
+                .child(div().pt(u(2.)).child(radio(me.auto == on)))
+                .child(div().flex().flex_col().min_w_0().child(t).child(div().text_size(u(fs::SM)).text_color(rgb(pal::SUB)).child(note)))
+        };
+        let count = seg().children(REPS.iter().enumerate().map(|(i, &k)| {
+            seg_btn(("rpRep", k), k.to_string(), self.reps == k)
+                .min_w(u(40.))
+                .justify_center()
+                .when(i == 0, |d| d.border_l_0())
+                .on_click(cx.listener(move |me, _, _, cx| me.set_reps(k, cx)))
+        }));
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .gap(u(10.))
+            .px(u(16.))
+            .pt(u(12.))
+            .child(step_head(1, "代表画像", "MAP と件数はいつも載ります"))
+            .child(way("rpAuto", true, "自動で選ぶ".into(), "所見のある画像 → 多い分類から、面積の大きい順", self, cx))
+            .when(n > 0, |d| {
+                d.child(way(
+                    "rpMine",
+                    false,
+                    format!("{}から（{n} 枚の先頭から）", if self.from.is_empty() { "渡した画像".into() } else { self.from.to_string() }),
+                    "紙に並ぶ順は「画像を並べる」で直せます",
+                    self,
+                    cx,
+                ))
+            })
+            .child(row("枚数", count))
+    }
+
     pub(super) fn side(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let paper = |id: &'static str, p: PaperSize, me: &Self, cx: &mut Context<Self>| {
             seg_btn(id, p.name(), me.paper == p)
@@ -76,7 +144,7 @@ impl ReportWindow {
             .pb(u(10.))
             .border_t_1()
             .border_color(rgb(pal::LINE))
-            .child(step_head(2, "紙", "用紙・並べ方・ページの頭"))
+            .child(step_head(2, "紙", if self.summary { "用紙・向き・ページの頭" } else { "用紙・並べ方・ページの頭" }))
             .child(row(
                 "用紙",
                 seg().child(paper("rpA4", PaperSize::A4, self, cx).border_l_0()).child(paper("rpA3", PaperSize::A3, self, cx)),
@@ -85,13 +153,15 @@ impl ReportWindow {
                 "向き",
                 seg().child(orient("rpTate", "縦", false, self, cx).border_l_0()).child(orient("rpYoko", "横", true, self, cx)),
             ))
-            .child(row("1 枚に", div().id("rpPerBox").child(per).tooltip(tip("1 枚の紙に並べる画像の数"))))
-            .child(row(
-                "情報",
-                check_label("rpInfo", info, div().text_size(u(fs::SM)).child("画像ごとに載せる"))
-                    .tooltip(tip("画像の下に、欠陥No・分類・面と、カードの表示項目を載せる"))
-                    .on_click(cx.listener(move |me, _, _, cx| me.set_info(!info, cx))),
-            ));
+            .when(!self.summary, |d| d.child(row("1 枚に", div().id("rpPerBox").child(per).tooltip(tip("1 枚の紙に並べる画像の数")))))
+            .when(!self.summary, |d| {
+                d.child(row(
+                    "情報",
+                    check_label("rpInfo", info, div().text_size(u(fs::SM)).child("画像ごとに載せる"))
+                        .tooltip(tip("画像の下に、欠陥No・分類・面と、カードの表示項目を載せる"))
+                        .on_click(cx.listener(move |me, _, _, cx| me.set_info(!info, cx))),
+                ))
+            });
         let words = div()
             .flex()
             .flex_col()
@@ -118,7 +188,8 @@ impl ReportWindow {
             .border_r_1()
             .border_color(rgb(pal::LINE))
             .bg(rgb(pal::SURFACE_2))
-            .child(self.order(cx))
+            .child(self.what(cx))
+            .child(if self.summary { self.reps(cx).into_any_element() } else { self.order(cx) })
             .child(paper_box)
             .child(words)
             .into_any_element()

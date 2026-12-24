@@ -172,3 +172,87 @@ fn shared_groups_keep_what_others_added() {
     assert_eq!((v["was"]["examples"].as_array().unwrap().len(), v["groups"].as_array().unwrap().len()), (10, 0));
     assert!(share(&l.app, json!({"id": "g1", "add": []})).unwrap_err().contains("ほかの人"));
 }
+
+/// フィルタの列: 目録に出る・件数は MAP の欠陥を条件で数えた物・条件を直すと数え直す・項目の無いロットは空
+#[test]
+fn a_filter_is_counted_across_lots() {
+    let l = lab("filter");
+    let save = |v: f64| {
+        let f = json!({"id": "f1", "name": "大きい", "all": true, "conds": [{"field": "area_mm", "op": ">=", "v": v}]});
+        ask(&l.app, "POST", "/api/filters", json!({"scope": "mine", "filter": f})).unwrap()
+    };
+    save(0.0);
+    let cols = ask(&l.app, "POST", "/api/lotcols", json!({"paths": [l.lots[0]]})).unwrap();
+    let c = cols.as_array().unwrap().iter().find(|c| c["file"] == "@filter").expect("目録にフィルタの列").clone();
+    assert_eq!((c["key"].as_str(), c["label"].as_str()), (Some("mine:f1"), Some("大きい（件）")));
+    let count = |cached: bool| {
+        let v = ask(&l.app, "POST", "/api/lotrows", json!({"paths": [l.lots[0]], "cols": [c], "cached": cached})).unwrap();
+        v[&l.lots[0]][0].clone()
+    };
+    let all: i64 = count(false).as_str().unwrap().parse().unwrap();
+    assert!(all > 0);
+    assert_eq!(count(true), json!(all.to_string()), "2 度目は覚えから");
+    save(1e9);
+    assert_eq!(count(true), Value::Null, "条件を直したら、前の数を出さない");
+    assert_eq!(count(false), json!("0"));
+    let bad = json!({"id": "f1", "name": "無い項目", "conds": [{"field": "nothing", "op": ">=", "v": 1}]});
+    ask(&l.app, "POST", "/api/filters", json!({"scope": "mine", "filter": bad})).unwrap();
+    assert_eq!(count(false), json!(""), "項目の無いロットは 0 件ではない");
+}
+
+/// 幅位置の列: 数は分類別の合計と同じ。面は番号でなく名前で分ける（DL2 は番号が逆）
+#[test]
+fn positions_add_up_to_the_defects() {
+    let l = lab("pos");
+    let cols = json!([{"file": "@pos", "key": "*"}, {"file": "@check", "key": "defects"}]);
+    let v = ask(&l.app, "POST", "/api/lotrows", json!({"paths": l.lots, "cols": cols})).unwrap();
+    let mut some = 0;
+    for p in &l.lots {
+        let Some(lot) = dt_core::posmap::parse(v[p][0].as_str().unwrap()) else { continue };
+        let n: i64 = lot.cells.iter().map(|c| c.3).sum();
+        // DL2 の試験のロットは、検査計の件数の控え（INSP_INFO）が 0 のまま
+        if !p.contains("DL2") {
+            assert_eq!(n.to_string(), v[p][1].as_str().unwrap(), "{p}");
+        }
+        assert!(lot.width.is_some_and(|w| w > 500.0));
+        some += (n > 0) as i32;
+    }
+    assert!(some >= 2, "{v}");
+}
+
+/// ピッチ候補の径に合うロール: 検査した設備の物が先・MIN〜MAX の間も合う
+#[test]
+fn rolls_that_fit_the_diameter() {
+    use dt_core::calc::rolls_of;
+    let row = |eq: &str, name: &str, max: &str, min: &str| {
+        serde_json::from_value(json!({"設備": eq, "ロール名": name, "ロール径MAX": max, "ロール径MIN": min, "入出位置": "ー"})).unwrap()
+    };
+    let m = dt_core::masters::Masters {
+        rolls: vec![
+            row("CAL", "近い", "601", ""),
+            row("LS3", "削れた", "640", "560"),
+            row("LS3", "違う", "300", ""),
+            row("2HI", "無し", "", ""),
+        ],
+        ..Default::default()
+    };
+    let r = rolls_of(600.0, "LS3", &m, 5.0);
+    let got: Vec<_> = r.iter().map(|x| (x["name"].as_str().unwrap(), x["here"] == true, x["off"].as_f64().unwrap())).collect();
+    assert_eq!(got, [("削れた", true, 0.0), ("近い", false, 1.0)]);
+    assert!(rolls_of(f64::NAN, "LS3", &m, 5.0).is_empty());
+}
+
+/// 並べ替えの元: 欠陥につながった全部の画像に、面積・長さ位置・幅位置がある。幅位置は OS から（帯の幅の中に入る）
+#[test]
+fn every_linked_image_has_the_values_to_sort_by() {
+    let l = lab("sort");
+    let q = format!("lot={}&g=img", l.lots[0].replace('/', "%2F"));
+    let r = l.app.handle("GET", "/api/imgsort", &q, b"").unwrap();
+    let v: Value = serde_json::from_slice(&r.body).unwrap();
+    let m = v.as_object().expect("画像ごとの値");
+    assert_eq!(m.len(), 24);
+    for (k, x) in m {
+        let n = |i: usize| x[i].as_f64().unwrap_or_else(|| panic!("{k} の {i} 番目が無い"));
+        assert!(k.contains('/') && n(0) > 0.0 && (0.0..=3021.5).contains(&n(1)) && (0.0..=1650.0).contains(&n(2)), "{k}: {x}");
+    }
+}

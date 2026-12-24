@@ -746,6 +746,37 @@ fn candidates(eq: &str, dia_in: f64, dia_out: f64, rolls: &[Row], tol: f64, res:
     out
 }
 
+/// 径の近いロール（ピッチ候補の推定径から、設備を決めずに引く）。
+///
+/// 径は新しいとき（MAX）から削って使い、MIN まで細くなる。だから MIN〜MAX の間（両端に ±tol% の余裕）に入れば「合う」。
+/// MIN の無いロールは MAX の ±tol% だけ。並び: 検査した設備のロールが先、次に径の近い順（MIN〜MAX に入る物は差 0）。
+/// ここから先の圧延・伸びでピッチが変わることは見ていない（見るのはピッチ計算）。
+pub fn rolls_of(dia: f64, eq: &str, m: &Masters, tol: f64) -> Vec<Value> {
+    let res = m.resolver();
+    let (lo, hi) = (1.0 - tol / 100.0, 1.0 + tol / 100.0);
+    let mut out: Vec<(bool, f64, Value)> = m
+        .rolls
+        .iter()
+        .filter_map(|r| {
+            let max = num(r.get("ロール径MAX")).filter(|d| *d > 0.0)?;
+            let min = num(r.get("ロール径MIN")).filter(|d| *d > 0.0 && *d <= max);
+            let from = min.unwrap_or(max);
+            if !(dia.is_finite() && from * lo <= dia && dia <= max * hi) {
+                return None;
+            }
+            let off = if dia > max { dia - max } else { (from - dia).max(0.0) };
+            let at = strip(&text(r.get("設備"))).to_string();
+            let here = !eq.is_empty() && (at == eq || res.same(&at, eq));
+            let loc = strip(&text(r.get("入出位置"))).to_string();
+            let v = json!({"equipment": at, "here": here, "name": strip(&text(r.get("ロール名"))),
+                           "location": if loc == "ー" { "" } else { loc.as_str() }, "max": max, "min": min, "off": crate::pyfmt::round_to(off, 1)});
+            Some((here, off, v))
+        })
+        .collect();
+    out.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.total_cmp(&b.1)));
+    out.into_iter().map(|x| x.2).collect()
+}
+
 /// 発見設備の既定（LotScope の画面 refreshFoundSelect と同じ決め）: 設備名があり実績のある（厚さが 0 より大きい）工程のうち、
 /// 検査計のある最後の工程。検査計のある工程が無ければ最後の実績の工程。答えは (工程の位置, 「番号:設備名」, 検査計があるか)。
 /// 番号が無い工程は並びの位置（1 から）
@@ -796,7 +827,8 @@ pub fn masters_status(m: &Masters, s: &Settings) -> Value {
     })
 }
 
-/// 計算の道: GET /api/calc/masters（?reload=1 で読み直す）・POST /api/calc {lot, inputs}・POST /api/calc/found {processes}。
+/// 計算の道: GET /api/calc/masters（?reload=1 で読み直す）・POST /api/calc {lot, inputs}・POST /api/calc/found {processes}・
+/// POST /api/calc/rolls {dias: [径 mm], eq: 検査した設備} → {tol, rolls: [径ごとの rolls_of]}。
 /// ほかの道は None
 pub fn route(
     cache: &MasterCache,
@@ -829,6 +861,13 @@ pub fn route(
                 Some((i, fe, meter)) => Reply::json(&json!({"index": i, "found_equipment": fe, "meter": meter})),
                 None => Reply::json(&json!({"index": null, "found_equipment": null, "meter": false})),
             }
+        }
+        ("POST", "/api/calc/rolls") => {
+            let (m, eq) = (m(), body["eq"].as_str().unwrap_or(""));
+            let dias = body["dias"].as_array().map(Vec::as_slice).unwrap_or_default();
+            let rolls: Vec<Vec<Value>> =
+                dias.iter().map(|d| d.as_f64().map(|d| rolls_of(d, eq, &m, s.tolerance_percent)).unwrap_or_default()).collect();
+            Reply::json(&json!({"tol": s.tolerance_percent, "rolls": rolls}))
         }
         _ => return None,
     })

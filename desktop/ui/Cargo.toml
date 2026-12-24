@@ -1,6 +1,6 @@
 [package]
 name = "defecttrace-ui"
-version = "5.8.0"
+version = "5.9.0"
 description = "DefectTrace（検査計画像ビュワー）の画面（GPUI）"
 edition = "2021"
 rust-version = "1.100"
@@ -29,7 +29,7 @@ gpui = { package = "gpui-pre", version = "=0.3.16" }
 # 部品の絵（入力欄の消す ×・知らせの印 など。gpui-component が使う Lucide の 101 個。gpui-component と同じ版で、新しい箱は増えない）
 gpui-kit-assets = { version = "=0.13.0", default-features = false, features = ["gpui-pre"] }
 gpui-component = "=0.13.0"
-serde = { version = "1", features = ["derive"] }
+serde = { version = "1", features = ["derive", "rc"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 # 長く待つ問い合わせ（LotDsp）を専用の糸で待ち、答えを画面へ渡す（GPUI が使っている物と同じ版。新しい箱は増えない）
