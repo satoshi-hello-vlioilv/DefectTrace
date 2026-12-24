@@ -18,6 +18,7 @@ use crate::model::model;
 use crate::theme::{fs, mono_font, pal, u};
 use crate::views::{views, Overlay, Scene};
 use crate::widgets::{btn, btn_primary, close_x, tip};
+use dt_core::text::text_of as s;
 use gpui::prelude::*;
 use gpui::{
     div, px, rgb, rgba, AnyElement, App, AppContext, Context, Div, Entity, FontWeight, Global, PromptLevel, ScrollHandle, SharedString,
@@ -158,13 +159,6 @@ fn hours(sec: i64) -> String {
 /// 時:分。
 fn hm(sec: i64) -> String {
     format!("{}:{:02}", sec / 3600, (sec % 3600) / 60)
-}
-fn s(v: &Value) -> String {
-    match v {
-        Value::String(x) => x.clone(),
-        Value::Null => String::new(),
-        x => x.to_string(),
-    }
 }
 
 // ---------------------------------------------------------------- 共通の部品（この窓の中で同じ物は同じ形）

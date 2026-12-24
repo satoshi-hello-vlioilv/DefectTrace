@@ -189,10 +189,6 @@ impl GridView {
         }
     }
 
-    pub fn sort(&self) -> Sort {
-        self.sort
-    }
-
     /// 並びを選ぶ（いちばん上から見せる）。
     pub fn set_sort(&mut self, s: Sort, cx: &mut Context<Self>) {
         self.sort = s;

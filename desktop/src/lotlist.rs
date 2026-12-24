@@ -147,13 +147,8 @@ fn filter_columns(app: &App) -> Vec<Value> {
         .as_array()
         .into_iter()
         .flatten()
-        .map(|f| col("@filter", &filter_key(f), &format!("{}（件）", of(f, "name")), "フィルタに当たる欠陥数"))
+        .map(|f| col("@filter", &crate::filters::key_of(f), &format!("{}（件）", of(f, "name")), "フィルタに当たる欠陥数"))
         .collect()
-}
-
-/// フィルタの鍵（置き場:id。画面と同じ）。
-fn filter_key(f: &Value) -> String {
-    format!("{}:{}", f["scope"].as_str().unwrap_or(""), f["id"].as_str().unwrap_or(""))
 }
 
 /// 読む列にフィルタの中身を付ける（`f`。消えたフィルタは付かない）。フィルタの列が無ければ、置き場（共有）を読まない。
@@ -163,7 +158,7 @@ fn with_filters(app: &App, cols: &[Value]) -> Vec<Value> {
         let all = app.filter_store().list();
         let fs = all["filters"].as_array().cloned().unwrap_or_default();
         for c in cols.iter_mut().filter(|c| c["file"] == "@filter") {
-            if let Some(f) = fs.iter().find(|f| c["key"] == filter_key(f).as_str()) {
+            if let Some(f) = fs.iter().find(|f| c["key"] == crate::filters::key_of(f).as_str()) {
                 c["f"] = json!({"all": f["all"], "conds": f["conds"]});
             }
         }

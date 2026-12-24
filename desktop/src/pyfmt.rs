@@ -4,6 +4,7 @@
 //! - `fmt_float`: 小数 3 桁で書き、後ろの 0 と点を落とす（1e7 以上は有効 6 桁）
 //! - `natcmp`: 数字の並びを数として比べる名前の並び（0002.cab < 0010.cab・2.bmp < 10.bmp）
 
+use serde_json::Value;
 use std::cmp::Ordering;
 
 /// Python の `round(x, n)`。
@@ -77,6 +78,29 @@ pub fn py_repr(v: f64) -> String {
         }
     }
     s
+}
+
+/// Python の `str(値)`（字はそのまま・小数は repr・null は None）。
+pub fn py_str(v: &Value) -> String {
+    match v {
+        Value::Null => "None".into(),
+        Value::Bool(b) => if *b { "True" } else { "False" }.into(),
+        Value::String(s) => s.clone(),
+        Value::Number(n) if n.is_f64() => py_repr(n.as_f64().unwrap_or(f64::NAN)),
+        x => x.to_string(),
+    }
+}
+
+/// Python の真偽（空の字・並び・表・0・null・false は偽）。
+pub fn truthy(v: &Value) -> bool {
+    match v {
+        Value::Null => false,
+        Value::Bool(b) => *b,
+        Value::Number(n) => n.as_f64() != Some(0.0),
+        Value::String(s) => !s.is_empty(),
+        Value::Array(a) => !a.is_empty(),
+        Value::Object(o) => !o.is_empty(),
+    }
 }
 
 /// 数字の並びを数として比べる（Python の natkey: 数字は数、ほかは小文字で）。

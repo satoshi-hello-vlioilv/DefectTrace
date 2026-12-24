@@ -19,6 +19,7 @@ use crate::views::{views, Scene};
 use crate::widgets::{btn_mini, measure, seg, seg_btn, tip, DragEnd, Squeeze};
 use data::{col, shape_of, MapState, Shape};
 use draw::{HitIndex, Win};
+use dt_core::text::{num_text, text_of};
 use gpui::prelude::*;
 use gpui::{
     anchored, canvas, deferred, div, point, px, rgb, AnyElement, App, AppContext, ClickEvent, Context, Div, Entity, FontWeight, Global,
@@ -695,11 +696,11 @@ fn popup<V: HasTarget + Render>(me: &mut V, window: &mut Window, cx: &mut Contex
     let kind = m.kind_of(&Value::String(p.kind.clone()));
     let rows: Vec<(String, String)> = match &im {
         Some(im) => {
-            m.card.iter().enumerate().map(|(i, c)| (c["label"].as_str().unwrap_or("").to_string(), data::text_of(&im["vals"][i]))).collect()
+            m.card.iter().enumerate().map(|(i, c)| (c["label"].as_str().unwrap_or("").to_string(), text_of(&im["vals"][i]))).collect()
         }
         None => vec![
-            (if d.label_x.is_empty() { "横".into() } else { d.label_x.clone() }, parts::num_text(p.x)),
-            (if d.label_y.is_empty() { "縦".into() } else { d.label_y.clone() }, parts::num_text(p.y)),
+            (if d.label_x.is_empty() { "横".into() } else { d.label_x.clone() }, num_text(p.x)),
+            (if d.label_y.is_empty() { "縦".into() } else { d.label_y.clone() }, num_text(p.y)),
         ],
     };
     let view = m.view;
@@ -715,13 +716,13 @@ fn popup<V: HasTarget + Render>(me: &mut V, window: &mut Window, cx: &mut Contex
         "画像の無い欠陥です"
     };
     let no = match &im {
-        Some(im) => data::text_of(&im["no"]),
+        Some(im) => text_of(&im["no"]),
         None => p.no.clone(),
     };
     let no = if no.is_empty() { "—".to_string() } else { no };
     let (kname, kmark, kcolor) = match &im {
-        Some(im) => (data::text_of(&im["kname"]), data::text_of(&im["kmark"]), data::text_of(&im["kcolor"])),
-        None => (data::text_of(&kind["name"]), data::text_of(&kind["mark"]), data::text_of(&kind["color"])),
+        Some(im) => (text_of(&im["kname"]), text_of(&im["kmark"]), text_of(&im["kcolor"])),
+        None => (text_of(&kind["name"]), text_of(&kind["mark"]), text_of(&kind["color"])),
     };
     // 札の大きさ（字の行はおよそ 17px・間 5px）。枠が低いときは画像を縮める
     let gap = 14.0;

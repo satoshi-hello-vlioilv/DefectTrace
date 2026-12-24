@@ -128,13 +128,6 @@ fn launch_update(boot: &Boot, paths: &Paths, notes: &mut Vec<String>) {
     }
 }
 
-fn same_dir(a: &Path, b: &Path) -> bool {
-    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
-        (Ok(x), Ok(y)) => x == y,
-        _ => a == b,
-    }
-}
-
 /// 窓の中で（起動画面に段を出しながら）する、この PC へ写す仕事。
 #[derive(Debug)]
 enum Job {
@@ -229,7 +222,7 @@ fn start(boot: Boot, slot: Arc<OnceLock<Arc<Native>>>) {
     };
     boot.step("program", "ok", &program.display().to_string());
     let paths = Paths::new(&locate::local_root());
-    let installed = same_dir(&program, &paths.app().join("program"));
+    let installed = update::same_dir(&program, &paths.app().join("program"));
     let mut notes = vec![];
     let mut applied = false;
     if installed {

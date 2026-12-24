@@ -7,7 +7,7 @@ use crate::config::Config;
 use crate::dat::{Dat, V};
 use crate::guard::Hold;
 use crate::images::{self, Images};
-use crate::lot::{self, fmt_num, fmt_val, glob, name_of, py_str, rec_get, rec_value, resolve_lot_pin, side_info, LotCache, LotRes};
+use crate::lot::{self, fmt_num, fmt_val, name_of, py_str, rec_get, rec_value, resolve_lot_pin, side_info, LotCache, LotRes};
 use crate::pins::Pins;
 use crate::pyfmt::{natcmp, round_to};
 use crate::xml;
@@ -1443,10 +1443,6 @@ impl App {
     /// 決まった間に片付ける糸を回す（窓が開いたときに呼ぶ）
     pub fn start_housekeeping(&self) {
         self.images.start_housekeeping();
-    }
-
-    pub fn glob(&self, lot: &Path, pat: &str) -> Vec<PathBuf> {
-        glob(lot, pat)
     }
 }
 

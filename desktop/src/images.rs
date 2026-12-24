@@ -579,10 +579,6 @@ impl Images {
         })
     }
 
-    pub fn pool(&self) -> &Pool {
-        &self.pool
-    }
-
     fn cache_of(&self, lot: &Path) -> PathBuf {
         let parts: Vec<String> = lot.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
         let eq = if parts.len() >= 5 { parts[parts.len() - 5].clone() } else { "x".into() };

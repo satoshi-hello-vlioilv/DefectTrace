@@ -39,6 +39,7 @@ pub mod release;
 pub mod report;
 pub mod roles;
 pub mod shelf;
+pub mod text;
 pub mod thumb;
 pub mod trend;
 pub mod update;

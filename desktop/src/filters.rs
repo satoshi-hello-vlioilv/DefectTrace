@@ -16,6 +16,11 @@ use serde_json::{json, Map, Value};
 use std::path::PathBuf;
 use std::sync::Mutex;
 
+/// 登録した条件の鍵（置き場:id）。
+pub fn key_of(f: &Value) -> String {
+    format!("{}:{}", f["scope"].as_str().unwrap_or(""), f["id"].as_str().unwrap_or(""))
+}
+
 pub const SCOPES: [&str; 3] = ["def", "share", "mine"];
 const OPS: [&str; 8] = [">=", "<=", ">", "<", "=", "!=", "between", "in"];
 

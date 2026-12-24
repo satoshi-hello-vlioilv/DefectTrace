@@ -32,6 +32,7 @@ use crate::app::Reply;
 use crate::config::Config;
 use crate::guard::Hold;
 use crate::masters::{is_space, strip};
+pub(crate) use crate::pyfmt::{py_str, truthy};
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -54,29 +55,6 @@ pub fn default_settings() -> Value {
 }
 
 // ------------------------------------------------------------------ 値と字（LotScope と同じ読み方）
-/// Python の str(値)（字はそのまま・小数は repr・null は None）
-pub(crate) fn py_str(v: &Value) -> String {
-    match v {
-        Value::Null => "None".into(),
-        Value::Bool(b) => (if *b { "True" } else { "False" }).into(),
-        Value::String(s) => s.clone(),
-        Value::Number(n) if n.is_i64() || n.is_u64() => n.to_string(),
-        Value::Number(n) => crate::pyfmt::py_repr(n.as_f64().unwrap_or(f64::NAN)),
-        x => x.to_string(),
-    }
-}
-
-/// Python の真偽
-pub(crate) fn truthy(v: &Value) -> bool {
-    match v {
-        Value::Null => false,
-        Value::Bool(b) => *b,
-        Value::Number(n) => n.as_f64() != Some(0.0),
-        Value::String(s) => !s.is_empty(),
-        Value::Array(a) => !a.is_empty(),
-        Value::Object(o) => !o.is_empty(),
-    }
-}
 
 /// str(v or "")
 pub(crate) fn text_of(v: Option<&Value>) -> String {

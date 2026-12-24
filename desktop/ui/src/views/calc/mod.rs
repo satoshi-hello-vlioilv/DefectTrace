@@ -32,6 +32,7 @@ use crate::prefs::{pref, set_pref};
 use crate::theme::{fs, pal, u};
 use crate::views::Scene;
 use data::Row;
+use dt_core::text::num_text;
 use gpui::prelude::*;
 use gpui::{div, rgb, App, AppContext, Context, Entity, Focusable, ScrollHandle, Task, Window};
 use gpui_component::input::{InputEvent, InputState};
@@ -251,11 +252,6 @@ impl CalcView {
 
     // ================================================================ 外から呼ぶ口（置き場・つなぎ方を変えるときに使う）
 
-    /// いまの見方（転写・ピッチ）。
-    pub fn mode(&self) -> CalcMode {
-        self.mode
-    }
-
     /// 見方を切り替える（転写・ピッチ）。
     pub fn set_mode(&mut self, m: CalcMode, cx: &mut Context<Self>) {
         if self.mode != m {
@@ -297,7 +293,7 @@ impl CalcView {
 
     /// 汚れ位置 A・B（m）を、出どころ src（例「転写候補の組 500.00 → 502.50 m」）を付けて入れ、計算し直す（転写の見方へ）。
     pub fn set_soil_from(&mut self, a: Option<f64>, b: Option<f64>, src: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
-        let t = |v: Option<f64>| v.map(data::num_text).unwrap_or_default();
+        let t = |v: Option<f64>| v.map(num_text).unwrap_or_default();
         self.soil_src = src.map(|s| (s, t(a), t(b)));
         self.soil_a.update(cx, |s, cx| s.set_value(t(a), window, cx));
         self.soil_b.update(cx, |s, cx| s.set_value(t(b), window, cx));
@@ -313,7 +309,7 @@ impl CalcView {
 
     /// 発見ピッチ（mm）を入れて計算し直す（ピッチの見方へ。ピッチ候補〈views/pitch.rs〉から）。
     pub fn set_found_pitch(&mut self, mm: f64, window: &mut Window, cx: &mut Context<Self>) {
-        let t = data::num_text((mm * 1000.0).round() / 1000.0);
+        let t = num_text((mm * 1000.0).round() / 1000.0);
         self.pitch.update(cx, |s, cx| s.set_value(t, window, cx));
         self.set_mode(CalcMode::Pitch, cx);
         self.schedule_recalc(cx);
@@ -584,7 +580,7 @@ impl CalcView {
                         for (e, k, d) in [(&me.pitch, "found_pitch_mm", "610"), (&me.tol, "tolerance_percent", "5")] {
                             if let Some(x) = data::num(s.get(k)) {
                                 if e.read(cx).value().trim() == d {
-                                    e.update(cx, |st, cx| st.set_value(data::num_text(x), window, cx));
+                                    e.update(cx, |st, cx| st.set_value(num_text(x), window, cx));
                                 }
                             }
                         }
@@ -786,7 +782,7 @@ impl CalcView {
         let cols = data::visible_cols(self.mode, &self.overrides());
         let rows = data::csv_rows(&cols, &self.rows, self.result.as_ref());
         let lot = self.lot.as_ref().map(|l| data::text(l.get("lot_no"))).filter(|s| !s.is_empty()).unwrap_or_else(|| "result".into());
-        crate::save::save_file(&format!("転写ピッチ解析_{lot}_{}.csv", self.mode.key()), data::csv_bytes(&rows), window, cx);
+        crate::save::save_file(&format!("転写ピッチ解析_{lot}_{}.csv", self.mode.key()), dt_core::text::csv(&rows), window, cx);
     }
 }
 

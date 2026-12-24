@@ -8,6 +8,7 @@ use crate::model::{key_of, model, Item, LotModel};
 use crate::views::report::Pick;
 use crate::views::views;
 use dt_core::report::MAX_PER_PAGE;
+use dt_core::text::{file_chars, text_of};
 use gpui::{App, ClipboardItem, Image, ImageFormat, PathPromptOptions, Window};
 use gpui_component::notification::Notification;
 use gpui_component::WindowExt;
@@ -98,7 +99,7 @@ fn file_name(m: &LotModel, i: usize) -> String {
         None => String::new(),
     };
     let stem = it.name.rsplit_once('.').map_or(it.name.as_str(), |x| x.0);
-    clean(
+    file_chars(
         &[l.eq.as_str(), &l.name, &what, &format!("{}-{stem}", it.cab)]
             .iter()
             .filter(|s| !s.is_empty())
@@ -108,18 +109,9 @@ fn file_name(m: &LotModel, i: usize) -> String {
     ) + ".png"
 }
 
-/// ファイルの名前に使えない字を外す。
-fn clean(s: &str) -> String {
-    s.chars().map(|c| if c.is_control() || r#"\/:*?"<>|"#.contains(c) { '_' } else { c }).collect()
-}
-
 /// 値の表: 見出し（設備・日時・欠陥No・分類・面・表示項目…・所見）と、画像ごとの行。
 fn values(m: &LotModel, its: &[usize], note: impl Fn(&Item) -> String) -> String {
-    let text = |v: &Value| match v {
-        Value::String(s) => s.replace(['\t', '\n', '\r'], " "),
-        Value::Null => String::new(),
-        v => v.to_string(),
-    };
+    let text = |v: &Value| text_of(v).replace(['\t', '\n', '\r'], " ");
     let mut head: Vec<String> = ["設備", "作業日時", "画像", "欠陥No", "分類", "面"].map(String::from).to_vec();
     head.extend(m.card.iter().map(|c| text(&c["label"])));
     head.push("所見".into());

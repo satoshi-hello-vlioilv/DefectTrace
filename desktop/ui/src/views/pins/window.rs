@@ -10,6 +10,7 @@ use crate::model::model;
 use crate::theme::{fs, mono_font, pal, u};
 use crate::views::DragPin;
 use crate::widgets::{btn_link, close_x, hint, tip};
+use dt_core::text::{repeat_all, text_of};
 use gpui::prelude::*;
 use gpui::{
     div, px, relative, rgb, rgba, AnyElement, App, Bounds, Context, ElementId, FontWeight, Global, HighlightStyle, Pixels, StyledText,
@@ -68,37 +69,18 @@ struct Group {
     rows: Vec<Row>,
 }
 
-/// [n] を [*] にしたキー（繰り返しをまとめた表示項目と見比べる）。
-fn wild_key(k: &str) -> String {
-    let mut out = String::new();
-    let mut rest = k;
-    while let Some(i) = rest.find('[') {
-        let after = &rest[i + 1..];
-        let n = after.bytes().take_while(|c| c.is_ascii_digit()).count();
-        if n > 0 && after[n..].starts_with(']') {
-            out.push_str(&rest[..i]);
-            out.push_str("[*]");
-            rest = &after[n + 1..];
-        } else {
-            out.push_str(&rest[..=i]);
-            rest = after;
-        }
-    }
-    out + rest
-}
-
 /// その行（file・key）を出している表示項目（[*] でまとめた物も）。
 fn pins_of(file: &str, key: &str, cx: &App) -> Vec<Value> {
-    let w = wild_key(key);
+    let w = repeat_all(key);
     model(cx).read(cx).pins.iter().filter(|p| p["file"] == file && (p["key"] == key || p["key"] == w.as_str())).cloned().collect()
 }
 
 /// 同じ項目（file・key）の決まり（名前・単位の倍率）: いまの表示項目 → 表示の初期値（裏の Pins::add と同じ順）。
 fn item_def(file: &str, key: &str, cx: &App) -> Option<Value> {
     pins_of(file, key, cx).into_iter().next().or_else(|| {
-        let w = wild_key(key);
+        let w = repeat_all(key);
         model(cx).read(cx).ini["pins"].as_array().and_then(|a| {
-            a.iter().find(|p| p["file"] == file && (p["key"] == key || wild_key(p["key"].as_str().unwrap_or("")) == w)).cloned()
+            a.iter().find(|p| p["file"] == file && (p["key"] == key || repeat_all(p["key"].as_str().unwrap_or("")) == w)).cloned()
         })
     })
 }
@@ -111,19 +93,11 @@ fn scaled(v: &str, scale: Option<f64>) -> String {
     }
 }
 
-fn s_of(v: &Value) -> String {
-    match v {
-        Value::String(s) => s.clone(),
-        Value::Null => String::new(),
-        v => v.to_string(),
-    }
-}
-
 /// 覚えた並びに並べ替える（覚えていない行は後ろへ、元の順で）。
 fn apply_order(order: Option<Vec<String>>, rows: Vec<Value>) -> Vec<Value> {
     let Some(ord) = order else { return rows };
     let mut rs: Vec<(usize, Value)> =
-        rows.into_iter().enumerate().map(|(i, r)| (ord.iter().position(|k| *k == s_of(&r[0])).unwrap_or(1_000_000 + i), r)).collect();
+        rows.into_iter().enumerate().map(|(i, r)| (ord.iter().position(|k| *k == text_of(&r[0])).unwrap_or(1_000_000 + i), r)).collect();
     rs.sort_by_key(|x| x.0);
     rs.into_iter().map(|x| x.1).collect()
 }
@@ -138,7 +112,7 @@ fn groups(cx: &App) -> Vec<Group> {
         let rows = apply_order(super::src_order(&file, cx), rows)
             .into_iter()
             .map(|r| {
-                let (k, v, l) = (s_of(&r[0]), s_of(&r[1]), s_of(&r[2]));
+                let (k, v, l) = (text_of(&r[0]), text_of(&r[1]), text_of(&r[2]));
                 let def = item_def(&file, &k, cx);
                 let scale = def.as_ref().and_then(|d| d["scale"].as_f64());
                 let label = def
@@ -156,7 +130,7 @@ fn groups(cx: &App) -> Vec<Group> {
             add("画像", "DETECT_INFO（選んだ画像）".into(), "image", "dat:DETECT_INFO".into(), &img["detect"], String::new());
         }
         for x in img["xml"].as_array().into_iter().flatten() {
-            add("画像", s_of(&x["name"]), "image", "@image".into(), &x["items"], String::new());
+            add("画像", text_of(&x["name"]), "image", "@image".into(), &x["items"], String::new());
         }
     }
     let Some(d) = m.lot_info.as_ref().filter(|d| d["error"].is_null()) else { return gs };
@@ -169,10 +143,10 @@ fn groups(cx: &App) -> Vec<Group> {
             Some(e) => e.to_string(),
             None => format!("{n}件{}", if n > 3 { "（レコード多数: 画像・MAP で使う）" } else { "" }),
         };
-        add("ロット", format!("{}.dat", s_of(&x["name"])), "lot", format!("dat:{}", s_of(&x["name"])), &x["fields"], info);
+        add("ロット", format!("{}.dat", text_of(&x["name"])), "lot", format!("dat:{}", text_of(&x["name"])), &x["fields"], info);
     }
     for x in d["xml"].as_array().into_iter().flatten() {
-        add("ロット", s_of(&x["name"]), "lot", s_of(&x["glob"]), &x["items"], String::new());
+        add("ロット", text_of(&x["name"]), "lot", text_of(&x["glob"]), &x["items"], String::new());
     }
     let files = d["files"].as_array().cloned().unwrap_or_default();
     gs.push(Group {
@@ -184,7 +158,7 @@ fn groups(cx: &App) -> Vec<Group> {
         rows: files
             .iter()
             .map(|f| {
-                let n = s_of(&f["name"]);
+                let n = text_of(&f["name"]);
                 Row {
                     key: n.clone(),
                     val: format!("{:.1} KB", f["size"].as_f64().unwrap_or(0.0) / 1024.0),
@@ -862,12 +836,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn repeated_keys_match_their_wild_pin() {
-        assert_eq!(wild_key("Root/幅[2]/値[10]"), "Root/幅[*]/値[*]");
-        assert_eq!(wild_key("a[b]"), "a[b]");
-    }
-
-    #[test]
     fn scaled_values_use_two_decimals() {
         assert_eq!(scaled("1.5", Some(1000.0)), "1500.00");
         assert_eq!(scaled("abc", Some(2.0)), "abc");
@@ -878,7 +846,7 @@ mod tests {
     fn remembered_order_comes_first() {
         let rows = vec![json!(["a", 1]), json!(["b", 2]), json!(["c", 3])];
         let out = apply_order(Some(vec!["c".into(), "a".into()]), rows);
-        let ks: Vec<String> = out.iter().map(|r| s_of(&r[0])).collect();
+        let ks: Vec<String> = out.iter().map(|r| text_of(&r[0])).collect();
         assert_eq!(ks, ["c", "a", "b"]);
     }
 }

@@ -7,6 +7,8 @@
 //! - 移していない物: まとめ（ロット番号の段）・色付け・計算列のスライサーの組・明細の行の番号・作業でまとめる・検索の索引
 
 use crate::formula::{self, Calc, V};
+use crate::lotdsp::digit;
+use crate::masters::{is_space, strip};
 use chrono::{Datelike, Duration as Days, NaiveDate};
 use rusqlite::functions::{Context, FunctionFlags};
 use rusqlite::types::{Value as Sql, ValueRef};
@@ -65,24 +67,6 @@ pub fn cell_text(v: ValueRef<'_>) -> Option<String> {
         ValueRef::Real(f) => Some(formula::js_num(f)),
         ValueRef::Text(t) => Some(String::from_utf8_lossy(t).into_owned()),
         ValueRef::Blob(b) => Some(format!("（バイナリ {} バイト）", b.len())),
-    }
-}
-
-fn is_space(c: char) -> bool {
-    c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c)
-}
-
-/// Python の str.strip()
-pub fn strip(s: &str) -> &str {
-    s.trim_matches(is_space)
-}
-
-/// 数字 1 字（半角・全角）
-fn digit(c: char) -> Option<u32> {
-    match c {
-        '0'..='9' => c.to_digit(10),
-        '０'..='９' => Some(c as u32 - '０' as u32),
-        _ => None,
     }
 }
 

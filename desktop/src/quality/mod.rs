@@ -49,7 +49,7 @@ fn conf(cfg: &Config) -> Conf {
     let d = default_settings();
     let q = &cfg.v["quality"];
     let pick = |k: &str| if q[k].is_null() { d[k].clone() } else { q[k].clone() };
-    let s = |k: &str| sql::strip(pick(k).as_str().unwrap_or("")).trim_matches('"').to_string();
+    let s = |k: &str| crate::masters::strip(pick(k).as_str().unwrap_or("")).trim_matches('"').to_string();
     let n = |k: &str| pick(k).as_f64().unwrap_or_else(|| d[k].as_f64().unwrap_or(0.));
     Conf {
         source: s("source"),

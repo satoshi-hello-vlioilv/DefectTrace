@@ -105,7 +105,8 @@ impl<K: Eq + Hash + Clone, V: Clone> Lru<K, V> {
     }
 
     /// 覚えている数と重さの合計（確かめ用）。
-    pub fn stats(&self) -> (usize, usize) {
+    #[cfg(test)]
+    fn stats(&self) -> (usize, usize) {
         let g = self.inner.hold();
         (g.map.len(), g.total)
     }

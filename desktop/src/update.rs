@@ -474,7 +474,8 @@ pub enum Step {
     Localize(PathBuf),
 }
 
-fn same(a: &Path, b: &Path) -> bool {
+/// 同じ場所か（実の場所で。たどれなければ字で）。
+pub fn same_dir(a: &Path, b: &Path) -> bool {
     match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
         (Ok(x), Ok(y)) => x == y,
         _ => a == b,
@@ -492,7 +493,7 @@ pub fn plan(p: &Paths, me: &Path, exe: &str, dev: bool) -> Step {
         return Step::Stay;
     }
     // app の exe（入口）。前の名前の exe（名前の歴史: 前の版の窓は入れ替えたあと前の名前で開き直す・前の名前のピン留め）も入口
-    if same(me, &p.app().join(exe)) || me.parent().is_some_and(|d| same(d, &p.app())) {
+    if same_dir(me, &p.app().join(exe)) || me.parent().is_some_and(|d| same_dir(d, &p.app())) {
         return Step::Handoff;
     }
     match me.parent() {

@@ -236,25 +236,6 @@ pub fn sgn(v: f64, d: usize) -> String {
     format!("{s}{:.*}", d, v.abs())
 }
 
-/// CSV の 1 行（どの値も " で包む。先頭に BOM を付けるのは呼ぶ側）。
-pub fn csv(rows: &[Vec<String>]) -> Vec<u8> {
-    let body = rows
-        .iter()
-        .map(|r| r.iter().map(|v| format!("\"{}\"", v.replace('"', "\"\""))).collect::<Vec<_>>().join(","))
-        .collect::<Vec<_>>()
-        .join("\r\n");
-    format!("\u{feff}{body}").into_bytes()
-}
-
-/// 数の値を CSV の字に（JavaScript の String(数) と同じく、整数は小数点なし）。
-pub fn num_text(v: f64) -> String {
-    if v.fract() == 0.0 && v.abs() < 1e15 {
-        format!("{}", v as i64)
-    } else {
-        format!("{v}")
-    }
-}
-
 /// 条件の選ぶ欄（版 4.14 の select。items は (値, 名前)）。open: 並びを開いている。押す・選ぶ・外を押すの動きは呼ぶ側。
 #[allow(clippy::too_many_arguments)]
 pub fn pick_field(
@@ -292,13 +273,5 @@ mod tests {
         assert_eq!(sgn(1.234, 2), "+1.23");
         assert_eq!(sgn(-0.5, 3), "−0.500");
         assert_eq!(sgn(0.0, 2), "±0.00");
-        assert_eq!(num_text(3.0), "3");
-        assert_eq!(num_text(3.25), "3.25");
-    }
-
-    #[test]
-    fn csv_quotes_every_value() {
-        let b = csv(&[vec!["a".into(), "b\"c".into()], vec!["1".into(), "".into()]]);
-        assert_eq!(String::from_utf8(b).unwrap(), "\u{feff}\"a\",\"b\"\"c\"\r\n\"1\",\"\"");
     }
 }

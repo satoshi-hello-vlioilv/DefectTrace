@@ -9,6 +9,7 @@
 //! 空のロット番号の行はまとめない。ここは画面に依らない計算（行の並べ直し・まとまりの一覧）と、覚えの形だけを持つ。
 
 use super::columns::Format;
+use dt_core::formula::js_num;
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
@@ -111,20 +112,11 @@ pub fn sort_key(v: &str) -> String {
     if !s.is_empty() && s.bytes().any(|b| b.is_ascii_digit()) && s.bytes().all(|b| b"0123456789.eE+-".contains(&b)) {
         if let Ok(n) = s.parse::<f64>() {
             if n.is_finite() {
-                return fmt_num(n);
+                return js_num(n);
             }
         }
     }
     s.to_string()
-}
-
-/// 数を JavaScript の String(n) と同じ形に（整数は小数点なし）。
-fn fmt_num(n: f64) -> String {
-    if n == n.trunc() && n.abs() < 1e21 {
-        format!("{}", n as i128)
-    } else {
-        format!("{n}")
-    }
 }
 
 /// 段の列の書式が値を丸めて見せるとき、中身にも同じ丸め方で並べさせる鍵の形（date・month・year・round:N。ほかは ""）。
