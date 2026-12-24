@@ -11,8 +11,9 @@
 
 use dt_core::app::Reply;
 use dt_core::guard::guard;
-use gpui::{App, Global, Image, ImageFormat, Task};
+use gpui::{App, Context, Global, Image, ImageFormat, Task};
 use serde_json::Value;
+use std::collections::VecDeque;
 use std::sync::Arc;
 
 /// 答える係。窓（exe）は「窓のこと＋中身」、撮影の道具は「作り物の窓＋中身」を渡す。
@@ -103,6 +104,18 @@ impl Api {
         cx.background_executor().spawn(async move { json_of(me.call(&method, &path, &query, &body)) })
     }
 
+    /// 本文の JSON を送り、答えのバイトをそのまま受ける（貼り付ける絵 /api/clip）。
+    pub fn send_for_bytes(&self, cx: &App, path: &str, body: Value) -> Task<Res<Vec<u8>>> {
+        let (me, path) = (self.clone(), path.to_string());
+        cx.background_executor().spawn(async move {
+            let r = me.call("POST", &path, "", &serde_json::to_vec(&body).unwrap_or_default());
+            if r.status >= 400 {
+                return Err(json_of(r).err().unwrap_or_default());
+            }
+            Ok(r.body)
+        })
+    }
+
     /// 画像（/thumb・/img）を GPUI の画像にする（裏の糸で。形は答えの Content-Type から）。
     pub fn image(&self, cx: &App, path: &str, query: String) -> Task<Res<Arc<Image>>> {
         let (me, path) = (self.clone(), path.to_string());
@@ -114,6 +127,51 @@ impl Api {
             let ctype = r.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("content-type")).map(|(_, v)| v.as_str()).unwrap_or("");
             Ok(Arc::new(Image::from_bytes(format_of(ctype, &r.body), r.body)))
         })
+    }
+}
+
+/// 送る順に 1 つずつ書く列（答えが全部の一覧のとき、並べて送ると、先に書いた答えが後から届いて新しい物を消す）。
+#[derive(Default)]
+pub struct Outbox {
+    queue: VecDeque<(&'static str, Value)>,
+    busy: bool,
+}
+
+impl Outbox {
+    /// 列の後ろに足し、止まっていれば送り始める。of: T の中の列・done: 1 つの答えが届くたび（送った先・答え）。
+    pub fn post<T: 'static>(
+        me: &mut T,
+        of: fn(&mut T) -> &mut Outbox,
+        (path, body): (&'static str, Value),
+        done: fn(&mut T, &'static str, Res<Value>, &mut Context<T>),
+        cx: &mut Context<T>,
+    ) {
+        let o = of(me);
+        o.queue.push_back((path, body));
+        if std::mem::replace(&mut o.busy, true) {
+            return;
+        }
+        cx.spawn(async move |this, cx| loop {
+            let next = this.update(cx, |me, cx| {
+                let o = of(me);
+                let next = o.queue.pop_front();
+                o.busy = next.is_some();
+                next.map(|(path, body)| (path, api(cx).send(cx, "POST", path, body)))
+            });
+            let Ok(Some((path, t))) = next else { return };
+            let r = t.await;
+            let _ = this.update(cx, |me, cx| done(me, path, r, cx));
+        })
+        .detach();
+    }
+
+    /// path へまだ送っていない物があるか。
+    pub fn waiting(&self, path: &str) -> bool {
+        self.queue.iter().any(|q| q.0 == path)
+    }
+
+    pub fn idle(&self) -> bool {
+        !self.busy
     }
 }
 

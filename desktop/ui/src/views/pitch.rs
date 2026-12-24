@@ -92,6 +92,48 @@ impl PitchData {
     }
 }
 
+/// 径の近いロール（/api/calc/rolls の答え）。
+#[derive(Clone, Debug, PartialEq)]
+struct Roll {
+    equipment: String,
+    /// 検査した設備のロール
+    here: bool,
+    name: String,
+    location: String,
+    max: f64,
+    min: f64,
+    /// 推定径との差（mm。範囲の中なら 0）
+    off: f64,
+}
+
+impl Roll {
+    /// 推定径が登録の径の範囲に入るか、どれだけ外か。
+    fn gap(&self) -> String {
+        if self.off > 0.0 {
+            format!("範囲から {:.0} mm 外", self.off.max(1.0))
+        } else {
+            "✓ 範囲の中".into()
+        }
+    }
+    fn parse(v: &Value) -> Roll {
+        let f = |k: &str| v[k].as_f64().unwrap_or(0.0);
+        let t = |k: &str| text_of(&v[k]);
+        Roll {
+            equipment: t("equipment"),
+            here: v["here"] == true,
+            name: t("name"),
+            location: t("location"),
+            max: f("max"),
+            // 使い始めの径だけの登録は、その径 1 つ
+            min: if f("min") > 0.0 { f("min") } else { f("max") },
+            off: f("off"),
+        }
+    }
+}
+
+/// 候補の行に初めから並べるロールの数
+const ROLLS: usize = 3;
+
 /// 並び（個数の多い順・長さ方向順・ピッチ順・ばらつきの小さい順）。
 pub const SORTS: [(&str, &str); 4] = [("n", "個数の多い順"), ("y", "長さ方向順"), ("p", "ピッチ順"), ("dev", "ばらつきの小さい順")];
 /// 欠け許容（途中の欠陥が検出されていない間隔を、連続とみなす回数）。
@@ -116,6 +158,12 @@ pub fn rows_of(d: &PitchData, img_only: bool, sort: &str) -> Vec<usize> {
 /// ピッチ候補（中央）。
 pub struct PitchView {
     data: Option<Arc<PitchData>>,
+    /// 候補ごとの、径の近いロール（data.chains と同じ順。まだなら空）と、径の許容（%）
+    rolls: Vec<Vec<Roll>>,
+    roll_tol: f64,
+    rolls_task: Option<Task<()>>,
+    /// 径の近いロールを全部出している候補
+    more: Option<usize>,
     /// 一覧の欄の幅（測った値。鎖を縮めて 1 段に収めるかを決める）
     list_w: std::rc::Rc<std::cell::Cell<f32>>,
     err: Option<String>,
@@ -209,6 +257,10 @@ impl PitchView {
         .detach();
         PitchView {
             data: None,
+            rolls: vec![],
+            roll_tol: 0.0,
+            rolls_task: None,
+            more: None,
             err: None,
             tol,
             tol_r,
@@ -237,21 +289,24 @@ impl PitchView {
         }));
     }
 
-    /// /api/pitch を読む。
-    pub fn load(&mut self, cx: &mut Context<Self>) {
-        let m = model(cx).read(cx);
-        let (Some(lot), g, gen) = (m.lot.clone(), m.group.clone().unwrap_or_else(|| "img".into()), m.gen) else { return };
+    /// 探す条件（問い合わせの字。1 枚まとめも同じ条件で数える）。
+    pub fn conditions(&self, cx: &App) -> String {
         let v = |e: &Entity<InputState>| input_text(e, cx);
-        let query = q(&[
-            ("lot", &lot.path),
-            ("g", &g),
+        q(&[
             ("tol", &v(&self.tol)),
             ("ytol", &v(&self.ytol)),
             ("n", &v(&self.n)),
             ("pmin", &v(&self.pmin)),
             ("pmax", &v(&self.pmax)),
             ("skip", self.skip),
-        ]);
+        ])
+    }
+
+    /// /api/pitch を読む。
+    pub fn load(&mut self, cx: &mut Context<Self>) {
+        let m = model(cx).read(cx);
+        let (Some(lot), g, gen) = (m.lot.clone(), m.group.clone().unwrap_or_else(|| "img".into()), m.gen) else { return };
+        let query = format!("{}&{}", q(&[("lot", &lot.path), ("g", &g)]), self.conditions(cx));
         if self.data.is_none() {
             model(cx).update(cx, |m, cx| m.set_phase("pitch", Ph::Run, gen, cx));
         }
@@ -267,6 +322,7 @@ impl PitchView {
                     Ok(d) => {
                         me.data = Some(Arc::new(PitchData::parse(&d)));
                         me.err = None;
+                        me.load_rolls(cx);
                         me.sel = None;
                         me.rebuild(cx);
                         mm.update(cx, |m, cx| m.set_phase("pitch", Ph::Done, gen, cx));
@@ -279,6 +335,72 @@ impl PitchView {
                 cx.notify();
             });
         }));
+    }
+
+    /// 候補の推定径に合うロールを引く（径の許容は転写・ピッチ計算の設定と同じ）。
+    fn load_rolls(&mut self, cx: &mut Context<Self>) {
+        (self.rolls, self.more) = (vec![], None);
+        let Some(d) = self.data.clone().filter(|d| !d.chains.is_empty()) else { return };
+        let eq = model(cx).read(cx).lot.as_ref().map(|l| l.eq.clone()).unwrap_or_default();
+        let body = serde_json::json!({"dias": d.chains.iter().map(|c| c.dia).collect::<Vec<_>>(), "eq": eq});
+        let t = api(cx).send(cx, "POST", "/api/calc/rolls", body);
+        self.rolls_task = Some(cx.spawn(async move |this, cx| {
+            let Ok(v) = t.await else { return };
+            let _ = this.update(cx, |me, cx| {
+                me.roll_tol = v["tol"].as_f64().unwrap_or(0.0);
+                let list = |v: &Value| v.as_array().into_iter().flatten().map(Roll::parse).collect();
+                me.rolls = v["rolls"].as_array().into_iter().flatten().map(list).collect();
+                cx.notify();
+            });
+        }));
+    }
+
+    /// 径の近いロール: 検査した設備の物を先に、初めは少しだけ（「ほか n」で全部）。
+    fn roll_line(&self, ci: usize, cx: &mut Context<Self>) -> Option<Div> {
+        let rs = self.rolls.get(ci)?;
+        let all = self.more == Some(ci);
+        let rest = rs.len().saturating_sub(ROLLS);
+        let line =
+            div().flex().flex_wrap().items_center().gap_x(u(6.)).gap_y(u(4.)).mb(u(6.)).text_size(u(fs::SM)).text_color(rgb(pal::SUB));
+        let label = div()
+            .id(("ptr-lab", ci))
+            .mr(u(4.))
+            .tooltip(tip("推定ロール径（ピッチ ÷ π）が、登録した径の範囲（前後の許容つき）に入るロール。板厚の変化は見ていないので、上流の工程ほど実際のピッチとずれます。確かめるには「ロールを探す」へ"))
+            .child(format!("径の近いロール（±{}%）", parts::num_text(self.roll_tol)));
+        if rs.is_empty() {
+            return Some(line.child(label).child("登録の中にありません"));
+        }
+        let more = (rest > 0).then(|| {
+            crate::widgets::btn_link(("ptr-more", ci), if all { "減らす".to_string() } else { format!("ほか {rest}") }).on_click(
+                cx.listener(move |me, _, _, cx| {
+                    cx.stop_propagation();
+                    me.more = if me.more == Some(ci) { None } else { Some(ci) };
+                    cx.notify();
+                }),
+            )
+        });
+        // 表で（1 行に 1 本。差を縦に見比べる）
+        let cell = |w: f32| div().w(u(w)).flex_none().whitespace_nowrap();
+        let head = div()
+            .flex()
+            .gap(u(10.))
+            .child(cell(190.).child(label))
+            .child(cell(110.).child("径 mm"))
+            .child(cell(130.).child("推定径との差"));
+        let rows = rs.iter().take(if all { rs.len() } else { ROLLS }).map(|r| {
+            let size = if r.min < r.max { format!("φ{:.0}〜{:.0}", r.min, r.max) } else { format!("φ{:.0}", r.max) };
+            div()
+                .flex()
+                .gap(u(10.))
+                .border_t_1()
+                .border_color(rgb(pal::LINE))
+                .text_color(rgb(pal::TXT))
+                .when(r.here, |d| d.font_weight(FontWeight::BOLD))
+                .child(cell(190.).overflow_hidden().text_ellipsis().child(format!("{} {}", r.equipment, r.name)))
+                .child(cell(110.).font_family(mono_font()).child(size))
+                .child(cell(130.).when(r.off <= 0.0, |d| d.text_color(rgb(pal::OK)).font_weight(FontWeight::BOLD)).child(r.gap()))
+        });
+        Some(line.child(div().flex().flex_col().child(head).children(rows).children(more)))
     }
 
     fn rebuild(&mut self, cx: &mut Context<Self>) {
@@ -744,6 +866,7 @@ impl PitchView {
                     // 左の線は面の色（枠の色は選んだときだけ紫）
                     .child(div().absolute().left_0().top_0().bottom_0().w(u(5.)).bg(parts::side_color(&c.side, cx)))
                     .child(head)
+                    .children(self.roll_line(ci, cx))
                     .child({
                         // 入りきらない鎖は次の段へ折り返す（間隔と次の欠陥はひとまとまりで送る。横に送らせない）
                         let mut it = strip.into_iter();

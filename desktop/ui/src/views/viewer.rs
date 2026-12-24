@@ -120,10 +120,11 @@ pub struct Viewer {
     scale_key: String,
     scale_task: Option<Task<()>>,
     cal: Option<Cal>,
+    note: Entity<crate::marks::NoteBox>,
 }
 
 impl Viewer {
-    pub fn new(_window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.subscribe(&model(cx), |me, _, e: &ModelEvent, cx| {
             if me.open && matches!(e, ModelEvent::Selected | ModelEvent::ImgInfo | ModelEvent::LotInfo | ModelEvent::LinkReady) {
                 cx.notify();
@@ -152,6 +153,7 @@ impl Viewer {
             scale_key: String::new(),
             scale_task: None,
             cal: None,
+            note: cx.new(|cx| crate::marks::NoteBox::new(window, cx)),
         }
     }
 
@@ -447,6 +449,18 @@ impl Viewer {
             .child(dark_btn("vPrev", "前").tooltip(tip("前の画像 (←)")).on_click(|_, _, cx| model(cx).update(cx, |m, cx| m.step(-1, cx))))
             .child(dark_btn("vNext", "次").tooltip(tip("次の画像 (→)")).on_click(|_, _, cx| model(cx).update(cx, |m, cx| m.step(1, cx))))
             .child(
+                dark_btn("vCopy", "⧉ コピー")
+                    .tooltip(tip(
+                        "この画像を、ロット・欠陥の情報・所見と一緒の絵にしてコピー（Ctrl+C。メール・Excel に Ctrl+V で貼れます）",
+                    ))
+                    .on_click(|_, w, cx| crate::clip::run(crate::clip::Do::Copy, w, cx)),
+            )
+            .child(
+                dark_btn("vSave", "⤓ 保存")
+                    .tooltip(tip("この画像を、情報と一緒の絵（PNG）で保存"))
+                    .on_click(|_, w, cx| crate::clip::run(crate::clip::Do::Save, w, cx)),
+            )
+            .child(
                 btn_primary("vClose", "閉じる")
                     .tooltip(tip("閉じる（Esc）"))
                     .on_click(cx.listener(|me, _, w, cx| crate::views::Overlay::close(me, w, cx))),
@@ -735,6 +749,7 @@ impl Viewer {
             if d["head"].is_object() {
                 col.push(info::defect_head(&d["head"]));
             }
+            col.push(self.note.clone().into_any_element());
             // 本画面の画像情報と同じ行（× で表示から外す・並べ替え。版 4.14 の vInfo は imgInfo と同じ中身）
             col.extend(info::image_rows(true, cx));
             if d["detect_index"].is_null() {

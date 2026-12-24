@@ -16,13 +16,13 @@ use crate::model::{model, View};
 use crate::theme::{fs, pal, u};
 use crate::views::layout::{block, layout_state};
 use crate::views::{views, Scene};
-use crate::widgets::{measure, seg, seg_btn, tip, Squeeze};
+use crate::widgets::{btn_mini, measure, seg, seg_btn, tip, DragEnd, Squeeze};
 use data::{col, shape_of, MapState, Shape};
-use draw::HitIndex;
+use draw::{HitIndex, Win};
 use gpui::prelude::*;
 use gpui::{
     anchored, canvas, deferred, div, point, px, rgb, AnyElement, App, AppContext, ClickEvent, Context, Div, Entity, FontWeight, Global,
-    Hsla, MouseMoveEvent, Pixels, Point, SharedString, Window,
+    Hsla, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, ScrollDelta, ScrollEvent, SharedString, Window,
 };
 
 use serde_json::Value;
@@ -53,6 +53,38 @@ struct Target {
     hit: Rc<RefCell<HitIndex>>,
     /// 指している欠陥（points の位置）と、その窓の上の位置
     hover: Option<(usize, Point<Pixels>)>,
+    drag: Option<Drag>,
+    /// 引き終えた所（続けて来る「押した」で欠陥を選ばない）
+    dragged: bool,
+}
+
+/// 図の上を引いている間の様子。
+struct Drag {
+    from: Point<Pixels>,
+    now: Point<Pixels>,
+    /// 動かす前の、見せている範囲（動かすとき）。囲むときは None
+    pan: Option<Win>,
+}
+
+impl Drag {
+    /// 押しただけ（手のぶれ）ではなく、引いたとみなす動き（px）
+    const LEAST: f32 = 5.0;
+
+    fn moved(&self) -> bool {
+        let d = self.now - self.from;
+        f32::from(d.x).abs() >= Self::LEAST || f32::from(d.y).abs() >= Self::LEAST
+    }
+    /// 囲んだ範囲（囲み始めた面の帯の中だけ）。
+    fn region(&self, hit: &HitIndex) -> Option<Win> {
+        if self.pan.is_some() || !self.moved() {
+            return None;
+        }
+        let (g, x, y) = hit.inside(self.from)?;
+        let (side, xa, ya) = g.back(x, y, None)?;
+        let (_, x, y) = hit.inside(self.now)?;
+        let (_, xb, yb) = g.back(x, y, Some(&side))?;
+        Some(Win { side, x0: xa.min(xb), x1: xa.max(xb), y0: ya.min(yb), y1: ya.max(yb) })
+    }
 }
 
 trait HasTarget: 'static + Sized {
@@ -67,7 +99,7 @@ const MAP_HEAD: f32 = 18.0;
 const POP_W: f32 = 240.0;
 
 /// 描く物を集める（状態は canvas の外で読む）。
-fn scene(st: &MapState, hover: Option<usize>, cx: &App) -> Option<draw::Scene> {
+fn scene(st: &MapState, hover: Option<usize>, drawing: Option<Win>, cx: &App) -> Option<draw::Scene> {
     let d = st.data.clone().filter(|d| d.ok && !d.points.is_empty())?;
     let m = model(cx).read(cx);
     let view = m.view;
@@ -107,19 +139,31 @@ fn scene(st: &MapState, hover: Option<usize>, cx: &App) -> Option<draw::Scene> {
         box_blue,
         box_orange: if view == View::Pairs { sel_line.map(|(a, b)| vec![a, b]).unwrap_or_default() } else { vec![] },
         hover,
+        zoom: st.zoom.clone(),
+        region: drawing.or(st.region.as_ref().filter(|_| matches!(view, View::Grid | View::Map)).map(|r| r.0.clone())),
     })
 }
 
-/// 描く先（canvas）と、押す（選ぶ）・ダブルクリック（拡大）・指を乗せる（浮かせる札）。
-fn map_canvas<V: HasTarget + Render>(
-    id: &'static str,
-    st: &Entity<MapState>,
-    hit: Rc<RefCell<HitIndex>>,
-    hover: Option<usize>,
-    cx: &mut Context<V>,
-) -> impl IntoElement {
-    let sc = scene(st.read(cx), hover, cx);
+/// 描く先（canvas）と、押す（選ぶ）・ダブルクリック（拡大の窓）・指を乗せる（浮かせる札）・ホイール（図の拡大）・引く（囲んで絞る。
+/// 転写・ピッチの見方と、右・中ボタンでは、拡大した図を動かす）。
+fn map_canvas<V: HasTarget + Render>(id: &'static str, st: &Entity<MapState>, t: &Target, cx: &mut Context<V>) -> impl IntoElement {
+    let hit = t.hit.clone();
+    let drawing = t.drag.as_ref().and_then(|d| d.region(&hit.borrow()));
+    let panning = t.drag.as_ref().is_some_and(|d| d.pan.is_some());
+    let sc = scene(st.read(cx), t.hover.map(|h| h.0), drawing, cx);
     let hit2 = hit.clone();
+    let down = |b: MouseButton| {
+        cx.listener(move |me: &mut V, e: &MouseDownEvent, _, cx| {
+            let zoom = map_state(cx).read(cx).zoom.clone();
+            let pan = zoom.filter(|_| b != MouseButton::Left);
+            let t = me.target();
+            t.dragged = false;
+            if pan.is_some() || b == MouseButton::Left {
+                t.drag = Some(Drag { from: e.position, now: e.position, pan });
+            }
+        })
+    };
+    let (left, middle, right) = (down(MouseButton::Left), down(MouseButton::Middle), down(MouseButton::Right));
     let c = canvas(
         |_, _, _| {},
         move |bounds, _, window, cx| {
@@ -139,9 +183,51 @@ fn map_canvas<V: HasTarget + Render>(
         .flex_1()
         .min_h(px(CANVAS_MIN))
         .w_full()
-        .cursor_crosshair()
+        .map(|d| if panning { d.cursor_grabbing() } else { d.cursor_crosshair() })
         .child(c)
+        .on_mouse_down(MouseButton::Left, left)
+        .on_mouse_down(MouseButton::Middle, middle)
+        .on_mouse_down(MouseButton::Right, right)
+        .on_scroll(cx.listener(|me: &mut V, e: &ScrollEvent, _, cx| {
+            let k = match e.delta {
+                ScrollDelta::Lines(p) if p.y != 0.0 => ZOOM_STEP.powf(p.y.signum() as f64),
+                ScrollDelta::Pixels(p) if p.y != px(0.) => (f32::from(p.y) as f64 / 200.0).exp(),
+                _ => return,
+            };
+            cx.stop_propagation();
+            zoom_at(me.target(), Some(e.position), k, cx);
+        }))
+        .on_drag_end(cx.listener(|me: &mut V, _, _, cx| {
+            let t = me.target();
+            let Some(d) = t.drag.take().filter(Drag::moved) else { return };
+            t.dragged = true;
+            let w = d.region(&t.hit.borrow());
+            if w.is_some() {
+                // 画像の見方では絞り、転写・ピッチの見方（自分の絞り方を持つ）では囲んだ所を拡大する
+                let narrow = matches!(model(cx).read(cx).view, View::Grid | View::Map);
+                map_state(cx).update(cx, |s, cx| if narrow { s.set_region(w, cx) } else { s.set_zoom(w, cx) });
+            }
+            cx.notify();
+        }))
         .on_mouse_move(cx.listener(move |me: &mut V, e: &MouseMoveEvent, _, cx| {
+            // 引いている間: 囲む四角を伸ばす・拡大した図を動かす
+            // （窓の外で離して届かなかったときは、戻ってきたところで終える）
+            if e.pressed_button.is_none() {
+                me.target().drag = None;
+            }
+            if me.target().drag.is_some() {
+                let t = me.target();
+                t.hover = None;
+                let Some(d) = &mut t.drag else { return };
+                d.now = e.position;
+                if let Some(from) = d.pan.clone() {
+                    let by = d.now - d.from;
+                    let w = t.hit.borrow().geom.as_ref().map(|g| g.pan(&from, by.x.into(), by.y.into()));
+                    map_state(cx).update(cx, |s, cx| s.set_zoom(w, cx));
+                }
+                cx.notify();
+                return;
+            }
             // 点が変わったときだけ描き直す（指を動かすたびに札を作り直さない）
             let h = hit.borrow().hit(e.position);
             let t = me.target();
@@ -156,10 +242,137 @@ fn map_canvas<V: HasTarget + Render>(
             }
         }))
         .on_click(cx.listener(|me: &mut V, e: &ClickEvent, window, cx| {
+            if std::mem::take(&mut me.target().dragged) {
+                return;
+            }
             let pos = e.position();
             let h = me.target().hit.borrow().hit(pos).map(|h| h.0);
             on_click(h, e.click_count() >= 2, window, cx);
         }))
+}
+
+/// ホイール 1 目盛り・「＋」「−」1 回の倍率
+const ZOOM_STEP: f64 = 1.25;
+
+/// 図を k 倍に拡大する（at: 動かさない所。None なら真ん中）。
+fn zoom_at(t: &Target, at: Option<Point<Pixels>>, k: f64, cx: &mut App) {
+    let hit = t.hit.borrow();
+    let Some(b) = hit.bounds else { return };
+    let Some((g, x, y)) = hit.inside(at.unwrap_or_else(|| b.center())) else { return };
+    let w = g.zoom(x, y, k);
+    map_state(cx).update(cx, |s, cx| s.set_zoom(w, cx));
+}
+
+/// 拡大の操作（＋・−・全体へ戻す）。
+fn zoom_bar<V: HasTarget + Render>(st: &Entity<MapState>, cx: &mut Context<V>) -> Div {
+    let zoomed = st.read(cx).zoom.is_some();
+    let b = |id: &'static str, t: &'static str, k: f64, help: &'static str, cx: &mut Context<V>| {
+        seg_btn(id, t, false)
+            .px(u(9.))
+            .tooltip(tip(help))
+            .on_click(cx.listener(move |me: &mut V, _, _, cx| zoom_at(me.target(), None, k, cx)))
+    };
+    let st2 = st.clone();
+    let whole = seg_btn("mapZoom0", if zoomed { "⤡ 全体" } else { "全体" }, false)
+        // 拡大しても並びがずれないよう、幅は決めておく
+        .w(u(66.))
+        .justify_center()
+        .px(u(4.))
+        .text_color(rgb(if zoomed { pal::ACC } else { pal::SUB }))
+        .tooltip(tip("全体を出す"))
+        .on_click(move |_, _, cx| st2.update(cx, |s, cx| s.set_zoom(None, cx)));
+    seg()
+        .child(b("mapZoomIn", "＋", ZOOM_STEP * ZOOM_STEP, HOW, cx).border_l_0())
+        .child(b("mapZoomOut", "−", 1.0 / ZOOM_STEP / ZOOM_STEP, "縮小", cx))
+        .child(whole)
+}
+
+/// 図の下の 1 行: 囲んでいれば、範囲の中の数と次の操作（外すのは、帯の札の ×）。大きい MAP では、囲んでいないとき使い方を出す
+/// （小さい MAP では図の高さを取らないよう、使い方は「＋」の説明に出す）。
+fn region_line(st: &Entity<MapState>, big: bool, cx: &App) -> Option<Div> {
+    let line = div().flex().flex_none().items_center().gap(u(8.)).h(u(22.)).text_size(u(fs::SM)).text_color(rgb(pal::SUB));
+    if !matches!(model(cx).read(cx).view, View::Grid | View::Map) {
+        return None;
+    }
+    let Some((w, n, imgs)) = st.read(cx).region.clone() else {
+        return big.then(|| line.child(HOW));
+    };
+    let zoomed = st.read(cx).zoom.as_ref() == Some(&w);
+    let st = st.clone();
+    Some(
+        line.child(
+            div()
+                .squeeze_text()
+                .text_color(rgb(pal::TXT))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(format!("囲みの中: 欠陥 {n}・画像 {imgs} 枚")),
+        )
+        .child(div().flex_1())
+        .when(big && imgs > 0, |d| {
+            d.child(
+                crate::widgets::btn_primary("mapRegionList", "一覧で見る")
+                    .py(px(0.))
+                    .on_click(|_, _, cx| model(cx).update(cx, |m, cx| m.set_view(View::Grid, cx))),
+            )
+        })
+        // もう囲みいっぱいに拡大していれば出さない
+        .when(!zoomed, move |d| {
+            d.child(btn_mini("mapRegionZoom", "⤢ 囲みを拡大").text_color(rgb(pal::ACC)).on_click(move |_, _, cx| {
+                let w = w.clone();
+                st.update(cx, |s, cx| s.set_zoom(Some(w), cx))
+            }))
+        }),
+    )
+}
+
+/// MAP の動かし方（図の下の 1 行・「＋」の説明）
+const HOW: &str = "ホイールで拡大・ドラッグで囲むと、その範囲の画像に絞る（右ボタンのドラッグで図を動かす）";
+
+/// フィルタの帯に出す、囲んだ範囲の札（絞っているときだけ。× で外す）。
+pub fn region_chip(slim: bool, cx: &App) -> Option<AnyElement> {
+    let name = model(cx).read(cx).rk.as_ref().map(|_| model(cx).read(cx).rn.clone())?;
+    // 狭い帯では空きを詰め、範囲の数まで読めるようにする
+    let label = if slim { name.replace(' ', "").replace("長さ", "長") } else { name.clone() };
+    Some(
+        div()
+            .id("map-chip")
+            .flex()
+            .squeeze_box()
+            .items_center()
+            .gap(u(4.))
+            .pl(u(6.))
+            .pr(u(2.))
+            .py(px(1.))
+            .rounded(u(14.))
+            .border_1()
+            .border_color(rgb(pal::ACC))
+            .bg(rgb(pal::ACCBG))
+            .text_size(u(12.5))
+            .whitespace_nowrap()
+            .tooltip(tip(format!("MAP で囲んだ範囲で絞っています（{name}）")))
+            .child(div().keep().text_color(rgb(pal::ACC)).child("◫"))
+            .child(div().squeeze_text().font_weight(FontWeight::SEMIBOLD).child(label))
+            .child(
+                div()
+                    .id("map-chip-x")
+                    .keep()
+                    .px(u(5.))
+                    .text_size(u(fs::MD))
+                    .cursor_pointer()
+                    .hover(|s| s.text_color(rgb(pal::NG)))
+                    .tooltip(tip("囲みを外す"))
+                    .on_click(|_, _, cx| clear_region(cx))
+                    .child("×"),
+            )
+            .into_any_element(),
+    )
+}
+
+/// 囲みの絞り込みを外す（帯の「外す」・札の ×）。
+pub fn clear_region(cx: &mut App) {
+    if model(cx).read(cx).rk.is_some() {
+        map_state(cx).update(cx, |s, cx| s.set_region(None, cx));
+    }
 }
 
 /// 押した・ダブルクリックした（版 4.14 の bindMap）。押す・ダブルクリックは、浮かせる札と同じ点を使う（札で見た欠陥と選ばれる欠陥をずらさない）。
@@ -440,6 +653,11 @@ fn legend(st: &Entity<MapState>, big: bool, cx: &App) -> Div {
         View::Pitch => out = out.child(item().text_color(rgb(col::PITCH)).child("― ピッチ")),
         _ => {}
     }
+    // 小さい MAP では、すぐ下の「横・縦」の欄が軸を言うので、その場所に囲めることを出す（行を増やさない）
+    let hint = !big && matches!(m.view, View::Grid | View::Map);
+    if hint {
+        return out.when(s.region.is_none(), |d| d.child(item().text_color(rgb(pal::ACC)).child("⬚ ドラッグで囲んで絞る・ホイールで拡大")));
+    }
     out.child(item().child(format!("縦:{} 横:{}", d.label_y, d.label_x)))
 }
 
@@ -679,11 +897,20 @@ impl Render for MapBlock {
                     .flex_none()
                     .gap(u(6.))
                     .relative()
-                    .child(div().flex().flex_none().items_center().gap(u(6.)).child(side_seg(&st, cx)))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .justify_between()
+                            .gap(u(6.))
+                            .child(side_seg(&st, cx))
+                            .child(zoom_bar(&st, cx)),
+                    )
                     .child(mark_bar(&st, false, window, cx).flex_none())
                     .child(measure(self.top_h.clone(), false, who)),
             )
-            .child(map_canvas("map", &st, self.t.hit.clone(), self.t.hover.map(|h| h.0), cx))
+            .child(map_canvas("map", &st, &self.t, cx))
             .child(
                 div()
                     .flex()
@@ -691,6 +918,7 @@ impl Render for MapBlock {
                     .flex_none()
                     .gap(u(6.))
                     .relative()
+                    .children(region_line(&st, false, cx))
                     .child(legend(&st, false, cx).flex_none())
                     .child(slots(false, cx).flex_none())
                     .children(msg(&st, cx))
@@ -734,6 +962,7 @@ impl Render for BigMap {
             .gap_x(u(12.))
             .gap_y(u(6.))
             .child(side_seg(&st, cx))
+            .child(zoom_bar(&st, cx))
             .child(mark_bar(&st, true, window, cx))
             .child(slots(true, cx))
             .children(msg(&st, cx));
@@ -753,7 +982,8 @@ impl Render for BigMap {
             .border_color(rgb(pal::LINE))
             .rounded(u(6.))
             .child(ctl)
-            .child(map_canvas("mapBig", &st, self.t.hit.clone(), self.t.hover.map(|h| h.0), cx))
+            .child(map_canvas("mapBig", &st, &self.t, cx))
+            .children(region_line(&st, true, cx))
             .child(legend(&st, true, cx).flex_none());
         let pop = popup(self, window, cx);
         div().flex().flex_col().size_full().child(body).children(pop)
@@ -762,7 +992,35 @@ impl Render for BigMap {
 
 /// 撮影の場面（examples/shoot.rs が撮る）。
 pub fn scenes() -> Vec<Scene> {
+    /// 表面の幅 500〜1100・長さ 0〜1600 を囲む。
+    fn enclose(cx: &mut App) {
+        let st = map_state(cx);
+        let side = st.read(cx).side_list(cx).first().cloned().unwrap_or_default();
+        st.update(cx, |s, cx| s.set_region(Some(Win { side, x0: 400.0, x1: 1500.0, y0: 0.0, y1: 1700.0 }), cx));
+    }
     vec![
+        // 右の MAP で囲んで一覧を絞った所・中央の MAP で囲んだ所・囲みを拡大した所
+        Scene { name: "map-region", run: |_, cx| enclose(cx), settle_ms: 800 },
+        Scene {
+            name: "map-region-big",
+            run: |_, cx| {
+                model(cx).update(cx, |m, cx| m.set_view(View::Map, cx));
+                enclose(cx)
+            },
+            settle_ms: 800,
+        },
+        Scene {
+            name: "map-zoom",
+            run: |_, cx| {
+                model(cx).update(cx, |m, cx| m.set_view(View::Map, cx));
+                enclose(cx);
+                map_state(cx).update(cx, |s, cx| {
+                    let w = s.region.as_ref().map(|r| r.0.clone());
+                    s.set_zoom(w, cx)
+                });
+            },
+            settle_ms: 800,
+        },
         Scene { name: "view-map", run: |_, cx| model(cx).update(cx, |m, cx| m.set_view(View::Map, cx)), settle_ms: 600 },
         Scene {
             name: "map-hover",

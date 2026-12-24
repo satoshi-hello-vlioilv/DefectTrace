@@ -48,6 +48,9 @@ type R = Result<Reply, Reply>;
 const LOTSUM_BYTES: usize = 16 << 20;
 const IMGMAP_BYTES: usize = 128 << 20;
 
+/// MAP とロットの比較に出す欠陥の数の上限（これより多いと、描くのが遅くなる）。
+const MAP_POINTS: usize = 50_000;
+
 /// アプリの状態（設定・表示項目・ロットの覚え・画像の仕事）。
 pub struct App {
     pub cfg: Arc<Config>,
@@ -64,10 +67,14 @@ pub struct App {
     lot_re: Regex,
     /// 共有のフィルタの置き場（たどるのは遅い〈BOX〉ので 1 分覚える）
     shared_dir: std::sync::Mutex<Option<(std::time::Instant, Option<PathBuf>)>>,
+    /// 新しいロットの見張りが読んだときの、ファイルの印（lotstore::lot_sig）
+    fresh_sigs: Mutex<HashMap<String, String>>,
     /// この PC の使い始め（使用状況の心拍）
     session: crate::presence::Session,
     /// 画像の特徴（仕分け・物差しの推定。ロット・画像の組ごとに最近の 3 つ）
     feats: Mutex<Vec<(LotKey, Arc<LotFeats>)>>,
+    /// 確認の印と所見（この PC だけ。src/marks.rs）
+    pub marks: crate::marks::Marks,
     /// 転写・ピッチ計算のマスタ（10 秒覚える。src/calc.rs）
     calc: crate::calc::MasterCache,
     /// ロット検索（LotDsp。src/lotdsp）
@@ -121,6 +128,13 @@ pub fn parse_query(q: &str) -> Vec<(String, String)> {
             let (k, v) = kv.split_once('=').unwrap_or((kv, ""));
             (unquote(k), unquote(v))
         })
+        .collect()
+}
+
+/// 問い合わせの字に入れられる形にする（unquote の逆）。
+pub fn quote(s: &str) -> String {
+    s.bytes()
+        .map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") })
         .collect()
 }
 
@@ -235,8 +249,10 @@ impl App {
         let lotdsp = crate::lotdsp::LotDsp::new(&cfg.home, crate::masters::lotscope_homes());
         let quality = crate::quality::Quality::new(&cfg.home);
         let lotstore = crate::lotstore::LotStore::open(&cfg.home, &format!("{}|{how}", env!("CARGO_PKG_VERSION")));
+        let marks = crate::marks::Marks::new(&cfg.home);
         Arc::new(App {
             cfg,
+            marks,
             program,
             pins,
             lots: LotCache::default(),
@@ -246,6 +262,7 @@ impl App {
             imgmap: Lru::new(IMGMAP_BYTES),
             lot_re,
             shared_dir: Default::default(),
+            fresh_sigs: Default::default(),
             session: Default::default(),
             feats: Default::default(),
             calc: Default::default(),
@@ -290,7 +307,7 @@ impl App {
         d
     }
 
-    fn filter_store(&self) -> crate::filters::Store {
+    pub(crate) fn filter_store(&self) -> crate::filters::Store {
         crate::filters::Store { home: self.cfg.home.clone(), shared: self.shared_dir() }
     }
 
@@ -425,10 +442,67 @@ impl App {
     }
 
     /// 仕分けと物差し:
-    /// - GET /api/classes・POST /api/classes {groups}: この PC のグループ（作業場所の classes.json）
+    /// - GET /api/classes: この PC のグループ（作業場所の classes.json。共有を待たない）
+    /// - GET /api/classes/share: 共有のグループ（{groups}。届かない・読めないときは null と、読めない訳 error）
+    /// - POST /api/classes {groups}: この PC のグループを残す・POST /api/classes/share: 共有のグループを変える（class_share）
     /// - GET /api/classify/feat?lot&g&cab&name: 1 枚の特徴（見本として残す。ほかのロットでも使えるように値で持つ）と欠陥の枠
     /// - POST /api/classify {lot, g, groups: [{id, examples: [{feat: {特徴: 値}}]}]}: 条件を割り出し、ロットの画像を振り分ける
     /// - GET /api/scale?lot&g&eq: 物差し（合わせた値が先・無ければ推定）・POST /api/scale {eq, x, y}（null で消す）
+    fn class_shelf(&self) -> Option<crate::shelf::Shelf<'static>> {
+        Some(crate::shelf::Shelf {
+            file: self.shared_dir()?.join("classes-shared.json"),
+            key: "groups",
+            what: "共有の仕分けグループ",
+            fix: "だれかが共有のグループを保存すると、共有へ戻ります",
+            copy: self.cfg.home.join(crate::keep::BACKUP).join("shared-classes.json"),
+        })
+    }
+
+    /// 共有のグループを 1 つ変える（POST /api/classes/share）。答えは共有のグループの一覧。
+    /// {group}: 共有へ出す・{id, name?, look?, add?: [見本], remove?: [{lot, g, key}]}: 直す・{id, delete: true}: 消す。
+    /// 直すときは変えた所だけを受け取り、書く直前に読み直した物へ当てる（同じ時にほかの人が足した見本を消さない）
+    fn class_share(&self, b: &Value) -> R {
+        let bad = |e: &str| Reply::error(400, e);
+        let sh = self.class_shelf().ok_or_else(|| bad("共有の置き場に届きません（共有のグループは、更新の置き場〈BOX〉に置きます）"))?;
+        // 読んで直して書く間に、同じ PC・ほかの PC の直しを割り込ませない
+        static TURN: Mutex<()> = Mutex::new(());
+        let _turn = TURN.hold();
+        let _lock = sh.lock();
+        let mut all = sh.read().map_err(|e| bad(&e))?;
+        let id = b["group"]["id"].as_str().or(b["id"].as_str()).filter(|s| !s.is_empty()).ok_or_else(|| bad("グループがありません"))?;
+        let same = |x: &Value, y: &Value| ["lot", "g", "key"].iter().all(|k| x[*k] == y[*k]);
+        let at = all.iter().position(|g| g["id"] == id);
+        // 消した物も返す（自分だけに戻すとき、ほかの人が足した見本ごと受け取る）
+        let was = at.map(|i| all[i].clone());
+        match at {
+            _ if b["delete"] == true => all.retain(|g| g["id"] != id),
+            _ if b["group"].is_object() => {
+                all.retain(|g| g["id"] != id);
+                all.push(b["group"].clone());
+            }
+            Some(i) => {
+                let g = &mut all[i];
+                for k in ["name", "look"] {
+                    if !b[k].is_null() {
+                        g[k] = b[k].clone();
+                    }
+                }
+                let mut ex = g["examples"].as_array().cloned().unwrap_or_default();
+                let gone: Vec<&Value> = b["remove"].as_array().into_iter().chain(b["add"].as_array()).flatten().collect();
+                ex.retain(|e| !gone.iter().any(|x| same(e, x)));
+                ex.extend(b["add"].as_array().cloned().unwrap_or_default());
+                g["examples"] = json!(ex);
+            }
+            None => return Err(bad("そのグループは、ほかの人が共有から消しています")),
+        }
+        if let Some(g) = all.iter_mut().find(|g| g["id"] == id) {
+            g["by"] = json!(self.who().login);
+            g["at"] = json!(chrono::Local::now().format("%Y-%m-%d %H:%M").to_string());
+        }
+        sh.write(&all).map_err(|e| Reply::error(500, &e))?;
+        Ok(Reply::json(&json!({"groups": all, "was": was})))
+    }
+
     fn classify_api(&self, method: &str, path: &str, a: &Args, b: &Value) -> R {
         use crate::classify::{learn, rule_json, score};
         let home = &self.cfg.home;
@@ -436,6 +510,12 @@ impl App {
             ("GET", "/api/classes") => {
                 Ok(Reply::json(&my_file(&home.join("classes.json"), CLASSES).value.unwrap_or_else(|| json!({"groups": []}))))
             }
+            ("GET", "/api/classes/share") => Ok(Reply::json(&match self.class_shelf().map(|s| s.read()) {
+                None => json!({"groups": null}),
+                Some(Ok(l)) => json!({"groups": l}),
+                Some(Err(e)) => json!({"groups": null, "error": e}),
+            })),
+            ("POST", "/api/classes/share") => self.class_share(b),
             ("POST", "/api/classes") => {
                 let groups = b["groups"].as_array().cloned().ok_or_else(|| Reply::error(400, "groups がありません"))?;
                 let p = home.join("classes.json");
@@ -532,6 +612,63 @@ impl App {
         }
     }
 
+    /// 確認の印と所見（この PC だけ）: GET /api/marks・POST /api/marks/lot {ids, state}・POST /api/marks/note {id, g, key, text}。
+    /// 答えはどれも全部の印と所見。
+    fn marks_api(&self, method: &str, path: &str, b: &Value) -> R {
+        let s = |k: &str| b[k].as_str().unwrap_or("");
+        let r = match (method, path) {
+            ("GET", "/api/marks") => return Ok(Reply::json(&self.marks.all())),
+            ("POST", "/api/marks/lot") => self.marks.set_state(&strs(&b["ids"]), s("state")),
+            ("POST", "/api/marks/note") => self.marks.set_note(s("id"), s("g"), s("key"), s("text")),
+            _ => return Err(Reply::error(404, "知らない問い合わせです")),
+        };
+        r.map(|v| Reply::json(&v)).map_err(|e| Reply::error(500, &e))
+    }
+
+    /// 2 つのロットの比較（POST {a, b, g?, tol?}）: それぞれの欠陥（MAP の点と同じ形）と、同じ面・同じ幅位置に続いている所（compare.rs）。
+    /// 幅位置は OS からの距離（x_mm − base_x）、長さは m。面の番号は設備で逆のことがある（DL2）ので、名前（表・裏）で合わせる。
+    fn compare(&self, b: &Value) -> R {
+        use crate::compare::Spot;
+        let tol = b["tol"].as_f64().filter(|t| t.is_finite() && *t >= 0.0).unwrap_or(5.0);
+        let g = safe_part(b["g"].as_str().unwrap_or("img"))?;
+        // 分類の番号は設備によって別の名前のことがあるので、名前に付けた番号で突き合わせる
+        let mut names: Vec<String> = vec![];
+        let mut one = |k: &str| -> Result<(Value, Vec<Spot>), Reply> {
+            let lot = b[k].as_str().ok_or_else(|| Reply::error(400, "比べるロットがありません"))?;
+            let res = self.lotres(lot)?;
+            let det = res.dat("DETECT_INFO");
+            if det.records.is_empty() {
+                return Err(Reply::error(
+                    400,
+                    &format!("{}: {}", name_of(Path::new(lot)), det.error.as_deref().unwrap_or("欠陥データがありません")),
+                ));
+            }
+            // 画像の無いロットでも、位置だけで比べられる
+            let rev = self.image_map(lot, g).map(|m| m.rev()).unwrap_or_default();
+            let (mut spots, mut pts) = (vec![], vec![]);
+            let mut ids: HashMap<i64, i64> = HashMap::new();
+            for d in crate::place::defects(&res, &det).take(MAP_POINTS) {
+                let same = *ids.entry(d.kind).or_insert_with(|| {
+                    let name = res.kind_info(Some(&V::I(d.kind))).name;
+                    let at = names.iter().position(|n| *n == name).unwrap_or_else(|| {
+                        names.push(name);
+                        names.len() - 1
+                    });
+                    at as i64
+                });
+                spots.push(Spot { side: d.side, kind: same, x: d.x, y: d.y, i: d.i });
+                let no = det.get(&det.records[d.i], "detectNo").map(V::to_json);
+                pts.push(json!([round_to(d.x, 2), round_to(d.y, 3), d.side, d.kind, rev.get(&d.i), no, d.i]));
+            }
+            let insp = res.dat("INSP_INFO");
+            let n = |k: &str, s: f64| insp.first().and_then(|r| lot::to_num(rec_get(&res, &insp, r, k).as_ref(), Some(s)));
+            Ok((json!({"points": pts, "kinds": res.kinds_json(), "len_m": n("insp_end_y", 0.001), "width": n("@insp_width", 1.0)}), spots))
+        };
+        let ((a, sa), (c, sb)) = (one("a")?, one("b")?);
+        let lanes: Vec<Value> = crate::compare::lanes(&sa, &sb, tol).iter().map(|l| l.json(&names)).collect();
+        Ok(Reply::json(&json!({"a": a, "b": c, "tol": tol, "lanes": lanes})))
+    }
+
     /// 欠陥のフィルタ: 一覧（GET）・保存（POST {scope, filter}）・消す（DELETE ?scope&id）・使える項目（GET fields?lot）・
     /// 当てる（POST apply {lot, g, filters: [...]} → 満たす欠陥の画像の名前と欠陥の番号）
     fn filters_api(&self, method: &str, path: &str, a: &Args, b: &Value) -> R {
@@ -604,6 +741,9 @@ impl App {
             ("POST", "/api/lotsum") => Ok(self.lotsum_many(&b)),
             ("GET", "/api/lots") => self.lots_list(&a),
             (m, "/api/roles") => self.roles_api(m, &b),
+            (m, p) if p == "/api/marks" || p.starts_with("/api/marks/") => self.marks_api(m, p, &b),
+            ("POST", "/api/compare") => self.compare(&b),
+            ("POST", "/api/clip") => crate::report::clip(self, &b),
             ("POST", "/api/findlot") => Ok(Reply::json(&self.find_lot(&b))),
             ("POST", "/api/lotcols") => Ok(Reply::json(&crate::lotlist::columns(self, &strs(&b["paths"])))),
             ("POST", "/api/lotrows") => Ok(self.lot_rows(&b)),
@@ -613,12 +753,11 @@ impl App {
             ("GET", "/api/info") => a.req("lot").and_then(|l| self.lot_info(l)).map(|v| Reply::json(&v)),
             ("GET", "/api/dat") => self.dat(&a),
             ("GET", "/api/imgmap") => self.api_imgmap(&a),
+            ("GET", "/api/imgsort") => self.imgsort(&a),
             ("GET", "/api/imginfo") => self.imginfo(&a),
             ("GET", "/api/map") => self.map(&a),
             (m, p) if p == "/api/filters" || p.starts_with("/api/filters/") => self.filters_api(m, p, &a, &b),
-            (m, p) if p == "/api/classes" || p.starts_with("/api/classify") || p.starts_with("/api/scale") => {
-                self.classify_api(m, p, &a, &b)
-            }
+            (m, p) if p.starts_with("/api/class") || p.starts_with("/api/scale") => self.classify_api(m, p, &a, &b),
             // 転写・ピッチ計算（src/calc.rs）
             (m, p) if p == "/api/calc" || p.starts_with("/api/calc/") => {
                 return crate::calc::route(&self.calc, &self.cfg, self.program.as_deref(), m, p, a.get("reload") == Some("1"), &b)
@@ -796,7 +935,20 @@ impl App {
     }
 
     /// 一覧の行を並べて作る（共有の読みを待つ間に次を進める。8 本まで）。
+    /// fresh: 覚えを捨てて読み直す（検査の途中で現れた新しいロットは、最初に読んだ値が書きかけのことがある）
     fn lotsum_many(&self, b: &Value) -> Reply {
+        if b["fresh"] == true {
+            // ファイルが前に見た時のままなら、読んだ物を捨てない（検査の終わったロットを毎分読み直さない）
+            let mut sigs = self.fresh_sigs.hold();
+            let mut ps = strs(&b["paths"]);
+            ps.retain(|p| {
+                let sig = crate::lotstore::lot_sig(Path::new(p));
+                sigs.insert(p.clone(), sig.clone()) != Some(sig)
+            });
+            drop(sigs);
+            ps.iter().for_each(|p| self.lotsum.remove(p));
+            self.lots.forget(&ps);
+        }
         let paths: Vec<String> =
             b["paths"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default();
         let next = std::sync::atomic::AtomicUsize::new(0);
@@ -1046,6 +1198,24 @@ impl App {
             "card": cpins.iter().map(|p| json!({"id": p["id"], "label": p["label"]})).collect::<Vec<_>>()})))
     }
 
+    /// 一覧の並べ替えに使う値: {"cab/name": [面積 mm2, 長さ位置 m, 幅位置 mm（OS から）]}（分からない値は null。欠陥の無い画像は出さない）。
+    fn imgsort(&self, a: &Args) -> R {
+        let (lot, g) = (a.req("lot")?, safe_part(a.req("g")?)?);
+        let m = self.image_map(lot, g)?;
+        let res = self.lotres(lot)?;
+        let det = res.dat("DETECT_INFO");
+        let at: HashMap<usize, (f64, f64)> = crate::place::defects(&res, &det).map(|d| (d.i, (d.y, d.x))).collect();
+        let map: Map<String, Value> = m
+            .map
+            .iter()
+            .map(|(k, i)| {
+                let area = det.get(&det.records[*i], "area_mm").and_then(V::num);
+                (k.clone(), json!([area, at.get(i).map(|p| p.0), at.get(i).map(|p| p.1)]))
+            })
+            .collect();
+        Ok(Reply::json(&json!(map)))
+    }
+
     fn imginfo(&self, a: &Args) -> R {
         let (lot, g, stem, name) = (a.req("lot")?, safe_part(a.req("g")?)?, safe_part(a.req("cab")?)?, safe_part(a.req("name")?)?);
         let job = self.images.job(Path::new(lot), true).map_err(|e| Reply::error(404, &e))?;
@@ -1144,7 +1314,7 @@ impl App {
                 det.get(r, "detectNo").map(V::to_json),
                 i
             ]));
-            if pts.len() >= 50000 {
+            if pts.len() >= MAP_POINTS {
                 break;
             }
         }

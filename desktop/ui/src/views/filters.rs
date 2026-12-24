@@ -286,12 +286,21 @@ impl Filters {
         self.apply(cx);
     }
 
+    /// この条件だけを使う（ロット表の件数を押してロットを開くとき。絞りはロットの対応付けが済むと当たる）。
+    pub fn only(&mut self, k: &str, cx: &mut Context<Self>) {
+        self.active = vec![k.to_string()];
+        self.temp = None;
+        self.save_active(cx);
+        self.apply(cx);
+    }
+
     /// 全部外す（仕分けの絞り込みも）。
     pub fn clear(&mut self, cx: &mut Context<Self>) {
         self.active.clear();
         self.temp = None;
         self.save_active(cx);
         crate::views::classify::clear(cx);
+        crate::views::map::clear_region(cx);
         self.apply(cx);
     }
 }
@@ -432,18 +441,25 @@ impl Render for FilterBar {
             return div().into_any_element();
         }
         let (shown, total) = (m.shown_count(), m.items.len());
+        let slim = views(cx).card_zone.read(cx).slim();
         let has_lot = m.lot.is_some();
         let f = self.f.read(cx);
         let fs_on = f.active_filters();
         let cls = crate::views::classify::bar_chip(cx);
-        let on = !fs_on.is_empty() || cls.is_some();
+        let region = crate::views::map::region_chip(slim, cx);
+        let on = !fs_on.is_empty() || cls.is_some() || region.is_some();
         let err = f.err.clone();
-        let mut chips: Vec<AnyElement> = cls.into_iter().collect();
+        let mut chips: Vec<AnyElement> = region.into_iter().chain(cls).collect();
         chips.extend(fs_on.iter().map(|x| self.chip(x, cx)));
+        let many = chips.len() > 1;
         let chips_box = if on {
             div().squeeze_row().gap(u(6.)).children(chips)
         } else {
-            div().flex_1().squeeze_text().text_size(u(12.5)).text_color(rgb(pal::SUB)).child("なし（全部の画像を出しています）")
+            div().flex_1().squeeze_text().text_size(u(12.5)).text_color(rgb(pal::SUB)).child(if slim {
+                "なし"
+            } else {
+                "なし（全部の画像を出しています）"
+            })
         };
         let count: AnyElement = match (err, has_lot && fctx(cx).is_some()) {
             (Some(e), _) => div().text_size(u(fs::MD)).text_color(rgb(pal::NG)).child(e).into_any_element(),
@@ -468,6 +484,8 @@ impl Render for FilterBar {
                 fw1.update(cx, |w, cx| w.toggle_pick(cx));
             },
         ));
+        let tight = slim && on;
+        let rule = div().flex_none().w(px(1.)).h(u(18.)).bg(rgb(pal::LINE));
         // 小窓は帯の右端の下（版 4.14 の .f-pop: right 12px）
         let pop = pick_open.then(|| {
             let vh = f32::from(window.viewport_size().height);
@@ -489,22 +507,28 @@ impl Render for FilterBar {
             .border_color(rgb(pal::LINE))
             .bg(rgb(col::BAND))
             .min_w_0()
-            .child(div().flex_none().text_size(u(12.5)).text_color(rgb(pal::SUB)).font_weight(FontWeight::SEMIBOLD).child("フィルタ"))
+            // 狭くて絞っているときは、札（外す × つき）が見出しの代わり。範囲の数まで読めるように場所を譲る
+            .when(!tight, |d| {
+                d.child(div().flex_none().text_size(u(12.5)).text_color(rgb(pal::SUB)).font_weight(FontWeight::SEMIBOLD).child("フィルタ"))
+            })
             .child(chips_box)
             .child(pick)
-            .child(fbtn("fOpen", "⚲ 作る・管理…").tooltip(tip("条件を作る・直す・消す")).on_click(move |_, w, cx| {
-                fw2.update(cx, |me, cx| me.open_win(None, w, cx));
-            }))
+            .child(fbtn("fOpen", if tight { "⚲ 作る…" } else { "⚲ 作る・管理…" }).tooltip(tip("条件を作る・直す・消す")).on_click(
+                move |_, w, cx| {
+                    fw2.update(cx, |me, cx| me.open_win(None, w, cx));
+                },
+            ))
             .child(div().flex_none().id("fCount").tooltip(tip("表示している画像 / ロットの画像")).child(count))
-            .when(on, |d| {
+            // 札が 1 つなら、外すのは札の ×
+            .when(many, |d| {
                 d.child(
                     fbtn("fClear", "外す")
                         .tooltip(tip("フィルタをすべて外す"))
                         .on_click(move |_, _, cx| fe.update(cx, |me, cx| me.clear(cx))),
                 )
             })
-            // 印刷・PDF（画像一覧のとき。表示中の枚数の隣。選んでいなくても届く入口）
-            .children(crate::views::grid::print_shown_button(cx))
+            // ロットの 1 枚まとめ（画像一覧でも MAP でも同じ場所）。並べる・印刷は、一覧の頭の段（grid.rs）
+            .when(has_lot, |d| d.child(rule).children(crate::views::grid::summary_button(tight, cx)))
             .when_some(pop, |d, (a, b)| d.child(a).child(b))
             .into_any_element()
     }

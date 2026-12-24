@@ -9,6 +9,7 @@ use crate::prefs::{pref, set_pref};
 use gpui::{App, AppContext, Context, Entity, EventEmitter, Global, Task};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// 開いているロット。
@@ -67,6 +68,8 @@ pub enum View {
     Map,
     Pairs,
     Pitch,
+    /// ほかのロットと重ねて比べる（views/compare.rs）
+    Compare,
 }
 
 /// 画面全体の窓（主の切り替え）。
@@ -201,6 +204,11 @@ pub struct LotModel {
     /// 仕分けで絞る画像（cab/name）と名前
     pub ck: Option<HashSet<String>>,
     pub cn: String,
+    /// MAP で囲んだ範囲で絞る画像（cab/name）と、帯に出す名前
+    pub rk: Option<HashSet<String>>,
+    pub rn: String,
+    /// 一覧の並び（items の番号。全部の画像）。CAB 順なら None。画像一覧が決める
+    pub seq: Option<Arc<Vec<usize>>>,
     pub view: View,
     pub mode: Mode,
     pub phase: Phase,
@@ -254,6 +262,9 @@ impl LotModel {
             fn_count: 0,
             ck: None,
             cn: String::new(),
+            rk: None,
+            rn: String::new(),
+            seq: None,
             view: View::Grid,
             mode: Mode::Images,
             phase: Phase::default(),
@@ -282,7 +293,7 @@ impl LotModel {
             return true; // 3 万枚で鍵の字を作らない（描くたびに数える）
         }
         let k = it.mkey();
-        self.fk.as_ref().is_none_or(|s| s.contains(&k)) && self.ck.as_ref().is_none_or(|s| s.contains(&k))
+        [&self.fk, &self.ck, &self.rk].into_iter().flatten().all(|s| s.contains(&k))
     }
     /// 画像の下に出す欠陥の項目の数。対応付けの前は、出す予定の数（表示項目のうち、置き場がカードの物）を先に答える
     /// （対応付けが済んでもカードの高さが変わらないように）。欠陥データの無いロットは 0。
@@ -294,10 +305,16 @@ impl LotModel {
         }
     }
     pub fn narrowed(&self) -> bool {
-        self.fk.is_some() || self.ck.is_some()
+        self.fk.is_some() || self.ck.is_some() || self.rk.is_some()
     }
     pub fn shown_count(&self) -> usize {
         self.items.iter().filter(|it| self.shown(it)).count()
+    }
+    /// 一覧に出している画像の番号（一覧の並びの順）。
+    pub fn listed(&self) -> impl DoubleEndedIterator<Item = usize> + '_ {
+        // 並びを決めた後に画像が増えた（読み込み中）なら、並び直すまでは元の順
+        let seq = self.seq.as_deref().filter(|s| s.len() == self.items.len());
+        (0..self.items.len()).map(move |k| seq.map_or(k, |s| s[k])).filter(|&i| self.shown(&self.items[i]))
     }
     /// フィルタの答えを当てる（keys: 画像 cab/name・detects: 欠陥の番号・n: 重ねた数）。None で外す。
     pub fn set_filter(&mut self, r: Option<(Vec<String>, Vec<i64>, usize)>, gen: u64, cx: &mut Context<Self>) {
@@ -335,11 +352,17 @@ impl LotModel {
         }
         self.apply_shown(cx);
     }
+    /// MAP で囲んだ範囲で絞る（keys: 範囲の欠陥の画像・name: 帯に出す名前）。None で外す。
+    pub fn set_region(&mut self, r: Option<(HashSet<String>, String)>, cx: &mut Context<Self>) {
+        (self.rk, self.rn) = r.map(|(k, n)| (Some(k), n)).unwrap_or_default();
+        self.apply_shown(cx);
+    }
     fn apply_shown(&mut self, cx: &mut Context<Self>) {
         // 選んでいる画像が外れたら、当てはまる最初の画像へ
         if let Some(c) = self.cur {
             if self.items.get(c).is_some_and(|it| !self.shown(it)) {
-                match self.items.iter().position(|it| self.shown(it)) {
+                let first = self.listed().next();
+                match first {
                     Some(i) => self.select(i, cx),
                     None => self.cur = None,
                 }
@@ -457,6 +480,9 @@ impl LotModel {
         self.fn_count = 0;
         self.ck = None;
         self.cn.clear();
+        self.rk = None;
+        self.rn.clear();
+        self.seq = None;
         self.phase = Phase { info: Ph::Run, ..Phase::default() };
         self.t0 = Instant::now();
         self.samples.clear();
@@ -702,21 +728,13 @@ impl LotModel {
     }
     /// ← → の送り（絞っているときは当てはまる画像だけを順に）。
     pub fn step(&mut self, d: isize, cx: &mut Context<Self>) {
-        let Some(mut i) = self.cur.map(|c| c as isize) else {
-            if let Some(i) = self.items.iter().position(|it| self.shown(it)) {
-                self.select(i, cx);
-            }
-            return;
+        let to = match self.cur {
+            None => self.listed().next(),
+            Some(c) if d > 0 => self.listed().skip_while(|&i| i != c).nth(d as usize),
+            Some(c) => self.listed().rev().skip_while(|&i| i != c).nth(d.unsigned_abs()),
         };
-        loop {
-            i += d;
-            if i < 0 || i as usize >= self.items.len() {
-                return;
-            }
-            if self.shown(&self.items[i as usize]) {
-                self.select(i as usize, cx);
-                return;
-            }
+        if let Some(i) = to {
+            self.select(i, cx);
         }
     }
     pub fn current(&self) -> Option<&Item> {
@@ -726,12 +744,9 @@ impl LotModel {
     pub fn cur_title(&self) -> String {
         let Some(c) = self.cur else { return String::new() };
         let it = &self.items[c];
-        if self.narrowed() {
-            let k = self.items[..=c].iter().filter(|x| self.shown(x)).count();
-            format!("{}/{}  ({k}/{}・絞り込み中)", it.cab, it.name, self.shown_count())
-        } else {
-            format!("{}/{}  ({}/{})", it.cab, it.name, c + 1, self.items.len())
-        }
+        let k = self.listed().position(|i| i == c).unwrap_or(c) + 1;
+        let tail = if self.narrowed() { "・絞り込み中" } else { "" };
+        format!("{}/{}  ({k}/{}{tail})", it.cab, it.name, self.shown_count())
     }
 
     /// 画像情報（/api/imginfo）。続けて選ぶ間は読まない（60ms 待ってから）。
@@ -900,6 +915,7 @@ impl LotModel {
             let why: Vec<String> = [
                 self.fk.as_ref().map(|_| format!("フィルタ {} つ", self.fn_count)),
                 self.ck.as_ref().map(|_| format!("仕分け {}", self.cn)),
+                self.rk.as_ref().map(|_| format!("MAP の範囲 {}", self.rn)),
             ]
             .into_iter()
             .flatten()

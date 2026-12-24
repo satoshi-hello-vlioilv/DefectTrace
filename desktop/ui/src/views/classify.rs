@@ -4,17 +4,16 @@
 //! （画像の明るさ・欠陥の形と大きさ・欠陥データの項目）から振り分けの条件を割り出し、ロットの画像を振り分ける（desktop/src/classify.rs）。
 //! 形は 3 回の案出しと別のエージェントの採点で L に決めた（program/tools/proposals/2026-11-02-classify*）:
 //!   左の欄の木のすぐ下に、グループの行（カードのドロップ先・記号と色・見本 n/3・当てはまる枚数・条件 1 行）。行を押すと一覧をそのグループに絞り、
-//!   絞り込みはフィルタの帯にも札で出す（同じ「絞る」は同じ置き場・同じ形）。一覧の並び（CAB 順／グループ順）は仕分けの欄の中。
+//!   絞り込みはフィルタの帯にも札で出す（同じ「絞る」は同じ置き場・同じ形）。一覧の並び（グループ順）は画像一覧の頭の段。
 //!   色は表裏（赤・青）・分類（赤・青・緑・橙）と重ならない色に記号を添える（色だけで区別しない）。札は 見本＝塗り・当てはまる＝枠。
 //! グループは この PC の作業場所の classes.json に残す。見本は特徴の値ごと残すので、ほかのロットにも使える。
 
-use crate::api::{api, q};
+use crate::api::{api, q, Outbox, Res};
 use crate::model::{model, ModelEvent, Ph};
-use crate::prefs::{pref, set_pref};
 use crate::theme::{css_color, fs, mono_font, pal, u};
 use crate::views::layout::block;
 use crate::views::{views, DragImages, Scene, Views};
-use crate::widgets::{seg, seg_btn, tip, Squeeze};
+use crate::widgets::{btn_mini, tip, Squeeze};
 use gpui::prelude::*;
 use gpui::{
     div, img, px, rgb, AnyElement, App, ClickEvent, Context, Entity, FontWeight, Hsla, Image, ObjectFit, SharedString, Subscription, Window,
@@ -52,6 +51,9 @@ pub struct Group {
     pub look: Option<usize>,
     #[serde(default)]
     pub examples: Vec<Example>,
+    /// 共有のグループ（全員で使う。置き場は /api/classes/share。自分のは classes.json）
+    #[serde(skip)]
+    pub shared: bool,
     #[serde(flatten)]
     pub rest: Map<String, Value>,
 }
@@ -93,8 +95,6 @@ pub struct ClassifyView {
     res: Option<Value>,
     /// 一覧を絞っているグループ
     on: Option<String>,
-    /// 一覧の並び（true: グループ順）
-    by_group: bool,
     /// 割り出しの番号（遅れた答えを捨てる）
     running: u64,
     busy: bool,
@@ -103,6 +103,14 @@ pub struct ClassifyView {
     /// 名前を直しているグループと入力欄
     edit: Option<(String, Entity<InputState>)>,
     err: String,
+    /// 共有の置き場に届いているか
+    can_share: bool,
+    /// 自分のグループを読み終えたか・読む前に残そうとした物
+    ready: bool,
+    early: Vec<String>,
+    /// 共有をやめて自分の物に戻している途中のグループ
+    keep: HashMap<String, Group>,
+    out: Outbox,
     /// 見本の縮小画像（問い合わせ → 画像。読み中は None）
     thumbs: HashMap<String, Option<Arc<Image>>>,
     _subs: Vec<Subscription>,
@@ -116,52 +124,180 @@ impl ClassifyView {
             ModelEvent::LinkReady => me.run(cx),
             ModelEvent::LotOpened => {
                 me.res = None;
+                // ほかの人が直した共有のグループを取り込む
+                me.load_shared(cx);
                 cx.notify();
             }
             _ => {}
         });
-        let me = ClassifyView {
+        let mut me = ClassifyView {
             groups: vec![],
             res: None,
             on: None,
-            by_group: pref::<String>(cx, "clsSort").as_deref() == Some("group"),
             running: 0,
             busy: false,
             del: None,
             edit: None,
             err: String::new(),
+            can_share: false,
+            ready: false,
+            early: vec![],
+            keep: HashMap::new(),
+            out: Outbox::default(),
             thumbs: HashMap::new(),
             _subs: vec![sub],
         };
+        me.load_mine(cx);
+        me
+    }
+
+    /// 自分のグループを読む（起動したとき）。読み終えるまで書かない（読む前に作った物だけで上書きして、前の物を消さない）。
+    fn load_mine(&mut self, cx: &mut Context<Self>) {
         let t = api(cx).get(cx, "/api/classes", String::new());
         cx.spawn(async move |this, cx| {
             let r = t.await;
             let _ = this.update(cx, |me, cx| {
                 match r {
-                    Ok(v) => me.groups = serde_json::from_value(v["groups"].clone()).unwrap_or_default(),
+                    Ok(v) => {
+                        let mut all: Vec<Group> = serde_json::from_value(v["groups"].clone()).unwrap_or_default();
+                        // 読む前に作った物は後ろへ
+                        all.append(&mut me.groups);
+                        me.groups = all;
+                        me.ready = true;
+                        if me.groups.iter().any(|g| me.early.contains(&g.id)) {
+                            me.save(cx);
+                        }
+                    }
                     Err(e) => me.err = format!("グループを読めません: {e}"),
                 }
+                me.load_shared(cx);
                 me.run(cx);
             });
         })
         .detach();
-        me
     }
 
-    // ---------------------------------------------------------------- 残す・当てる
-    fn save(&mut self, cx: &mut Context<Self>) {
-        let t = api(cx).send(cx, "POST", "/api/classes", json!({"groups": self.groups}));
+    /// 共有のグループを読み直す（ロットを開くたび。ほかの人の直しを取り込む）。
+    fn load_shared(&mut self, cx: &mut Context<Self>) {
+        let t = api(cx).get(cx, "/api/classes/share", String::new());
         cx.spawn(async move |this, cx| {
             let r = t.await;
             let _ = this.update(cx, |me, cx| {
-                me.err = match r {
-                    Ok(_) => String::new(),
-                    Err(e) => format!("グループを残せません: {e}"),
-                };
+                // 自分の直しを送っている間に読んだ物は古いことがある。送り終えてから読み直す
+                if !me.out.idle() {
+                    return me.load_shared(cx);
+                }
+                let before = me.groups.clone();
+                match r {
+                    Ok(v) => {
+                        me.can_share = v["groups"].is_array();
+                        if me.can_share {
+                            me.take_shared(&v["groups"]);
+                        }
+                        if let Some(e) = v["error"].as_str() {
+                            me.err = format!("共有のグループを読めません: {e}");
+                        }
+                    }
+                    Err(e) => me.err = format!("共有のグループを読めません: {e}"),
+                }
+                if me.groups != before {
+                    me.run(cx);
+                }
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    /// 共有のグループを、読んだ物に入れ替える（自分の物はそのまま・共有は後ろに並べる）。
+    fn take_shared(&mut self, v: &Value) {
+        let mut all: Vec<Group> = serde_json::from_value(v.clone()).unwrap_or_default();
+        all.iter_mut().for_each(|g| g.shared = true);
+        self.groups.retain(|g| !g.shared && !all.iter().any(|x| x.id == g.id));
+        self.groups.extend(all);
+    }
+
+    /// 共有のグループの変えた所を、順に送る（置き場では読み直した物へ当てるので、ほかの人の直しを消さない）。
+    fn send_shared(&mut self, changes: Vec<Value>, cx: &mut Context<Self>) {
+        for c in changes {
+            self.post("/api/classes/share", c, cx);
+        }
+    }
+
+    fn post(&mut self, path: &'static str, body: Value, cx: &mut Context<Self>) {
+        Outbox::post(self, |me| &mut me.out, (path, body), Self::posted, cx);
+    }
+
+    /// 1 つ書けた・書けなかった。
+    fn posted(&mut self, path: &'static str, r: Res<Value>, cx: &mut Context<Self>) {
+        match (path, r) {
+            ("/api/classes/share", Ok(v)) => {
+                self.err.clear();
+                // 後にまだ送る直しがあれば、画面はその分も入った今のまま（最後の答えで合わせる）
+                if !self.out.waiting("/api/classes/share") {
+                    self.take_shared(&v["groups"]);
+                }
+                // 自分だけに戻した物: 共有にあった最新の中身（ほかの人が足した見本も）を自分の物にする
+                let left = |id: &String| v["groups"].as_array().is_some_and(|a| a.iter().any(|g| g["id"] == json!(id)));
+                let (_, back): (Vec<_>, Vec<_>) = self.keep.clone().into_iter().partition(|(id, _)| left(id));
+                for (id, mine) in back {
+                    self.keep.remove(&id);
+                    let was = serde_json::from_value::<Group>(v["was"].clone()).ok().filter(|g| g.id == id);
+                    self.groups.retain(|x| x.id != id);
+                    self.groups.insert(0, Group { shared: false, ..was.unwrap_or(mine) });
+                }
+                self.save(cx);
+                self.run(cx);
+            }
+            // 残せなかった直しは、画面からも外す（置き場の物に合わせる）
+            ("/api/classes/share", Err(e)) => {
+                self.keep.clear();
+                self.err = format!("共有のグループを直せません: {e}");
+                self.load_shared(cx);
+                cx.notify();
+            }
+            (_, Ok(_)) => cx.notify(),
+            (_, Err(e)) => {
+                self.err = format!("グループを残せません: {e}");
+                cx.notify();
+            }
+        }
+    }
+
+    /// 自分のグループを共有へ（全員の画面に出る）。
+    fn share(&mut self, gid: &str, cx: &mut Context<Self>) {
+        if let Some(g) = self.groups.iter().find(|g| g.id == gid) {
+            self.send_shared(vec![json!({"group": g})], cx);
+        }
+    }
+
+    /// 共有をやめて、自分だけの物に戻す（ほかの人の画面からは消える）。
+    fn unshare(&mut self, gid: &str, cx: &mut Context<Self>) {
+        self.del = None;
+        let Some(g) = self.groups.iter().find(|g| g.id == gid).cloned() else { return };
+        self.keep.insert(gid.to_string(), g);
+        self.post("/api/classes/share", json!({"id": gid, "delete": true}), cx);
+    }
+
+    /// グループ gid の変えた所を残す: 共有なら変えた所だけを送り、自分のなら一覧ごと書く。
+    fn store(&mut self, gid: &str, mut change: Value, cx: &mut Context<Self>) {
+        if self.groups.iter().any(|g| g.id == gid && g.shared) {
+            change["id"] = json!(gid);
+            self.send_shared(vec![change], cx);
+        } else {
+            self.save(cx);
+        }
+    }
+
+    // ---------------------------------------------------------------- 残す・当てる
+    fn save(&mut self, cx: &mut Context<Self>) {
+        let mine: Vec<&Group> = self.groups.iter().filter(|g| !g.shared).collect();
+        if !self.ready {
+            self.early = mine.iter().map(|g| g.id.clone()).collect();
+            return;
+        }
+        let body = json!({"groups": mine});
+        self.post("/api/classes", body, cx);
     }
 
     /// 条件を割り出し、ロットの画像を振り分ける（グループが変わるたび・ロットを開くたび）。
@@ -300,15 +436,26 @@ impl ClassifyView {
                 if got.is_empty() || ctx(cx).map(|x| x.gen) != Some(c.gen) {
                     return;
                 }
-                for (key, feat) in got {
-                    for o in me.groups.iter_mut() {
-                        o.examples.retain(|e| !(e.lot == c.lot && e.g == c.g && e.key == key));
-                    }
-                    if let Some(g) = me.groups.iter_mut().find(|g| g.id == gid) {
-                        g.examples.push(Example { lot: c.lot.clone(), g: c.g.clone(), key, feat });
+                // 入れ先からも同じ画像を外してから足す（続けて 2 度落としても 1 枚）。共有のグループは、外す見本・足す見本だけを送る
+                let mut shared: Vec<Value> = vec![];
+                for o in me.groups.iter_mut() {
+                    let is = |e: &Example| e.lot == c.lot && e.g == c.g && got.iter().any(|(k, _)| *k == e.key);
+                    let gone: Vec<Example> = o.examples.iter().filter(|e| is(e)).cloned().collect();
+                    o.examples.retain(|e| !is(e));
+                    if o.shared && o.id != gid && !gone.is_empty() {
+                        shared.push(json!({"id": o.id, "remove": gone}));
                     }
                 }
+                let new: Vec<Example> =
+                    got.into_iter().map(|(key, feat)| Example { lot: c.lot.clone(), g: c.g.clone(), key, feat }).collect();
+                if let Some(g) = me.groups.iter_mut().find(|g| g.id == gid) {
+                    if g.shared {
+                        shared.push(json!({"id": gid, "add": new}));
+                    }
+                    g.examples.extend(new);
+                }
                 me.save(cx);
+                me.send_shared(shared, cx);
                 me.run(cx);
             });
         })
@@ -324,6 +471,7 @@ impl ClassifyView {
             name: format!("グループ {}", self.groups.len() + 1),
             look: Some(lk),
             examples: vec![],
+            shared: false,
             rest: Map::new(),
         };
         let id = g.id.clone();
@@ -352,11 +500,11 @@ impl ClassifyView {
         let Some((gid, st)) = self.edit.take() else { return };
         let v = st.read(cx).value().trim().chars().take(24).collect::<String>();
         if let Some(g) = self.groups.iter_mut().find(|g| g.id == gid) {
-            if !v.is_empty() {
-                g.name = v;
+            if !v.is_empty() && g.name != v {
+                g.name = v.clone();
+                self.store(&gid, json!({"name": v}), cx);
             }
         }
-        self.save(cx);
         if self.on.is_some() {
             self.apply_filter(cx);
         }
@@ -377,30 +525,28 @@ impl ClassifyView {
             cx.notify();
             return;
         }
+        let shared = self.groups.iter().any(|g| g.id == gid && g.shared);
         self.groups.retain(|g| g.id != gid);
+        if shared {
+            self.send_shared(vec![json!({"id": gid, "delete": true})], cx);
+        } else {
+            self.save(cx);
+        }
         self.del = None;
         if self.on.as_deref() == Some(gid) {
             self.on = None;
         }
-        self.save(cx);
         self.run(cx);
     }
 
     fn remove_example(&mut self, gid: &str, i: usize, cx: &mut Context<Self>) {
         if let Some(g) = self.groups.iter_mut().find(|g| g.id == gid) {
             if i < g.examples.len() {
-                g.examples.remove(i);
+                let e = g.examples.remove(i);
+                self.store(gid, json!({"remove": [e]}), cx);
             }
         }
-        self.save(cx);
         self.run(cx);
-    }
-
-    fn set_sort(&mut self, by_group: bool, cx: &mut Context<Self>) {
-        self.by_group = by_group;
-        set_pref(cx, "clsSort", if by_group { "group" } else { "cab" });
-        refresh_cards(cx);
-        cx.notify();
     }
 
     /// 仕分けの絞り込みを外す（フィルタの帯の「外す」・札の ×）。
@@ -411,12 +557,14 @@ impl ClassifyView {
     }
 
     // ---------------------------------------------------------------- 外への口（カードの札・帯の札・並び）
-    fn tag(&self, key: &str, cx: &App) -> Option<AnyElement> {
+    fn tag(&self, key: &str, short: bool, cx: &App) -> Option<AnyElement> {
         let c = ctx(cx)?;
         let (gi, ex) = self.group_of(&c, key)?;
         let g = &self.groups[gi];
         let (col, mk) = g.look();
-        let text = if ex { format!("{mk} {} 見本", g.name) } else { format!("{mk} {}", g.name) };
+        // short: 記号だけ（見出しに並びの値を出すとき。名前は指を乗せた説明と仕分けの欄に）
+        let name = if short { "" } else { g.name.as_str() };
+        let text = [mk, name, if ex { "見本" } else { "" }].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ");
         let why = if ex { format!("{} の見本", g.name) } else { format!("{} に当てはまる（{}）", g.name, self.rule_text(g)) };
         let d = div()
             .id(SharedString::from(format!("ctag-{key}")))
@@ -436,7 +584,7 @@ impl ClassifyView {
     }
 
     fn order(&self, cx: &App) -> Option<HashMap<String, usize>> {
-        if !self.by_group || self.groups.is_empty() {
+        if self.groups.is_empty() {
             return None;
         }
         let c = ctx(cx)?;
@@ -547,6 +695,46 @@ impl ClassifyView {
             }
         };
         let armed = self.del.as_ref() == Some(&g.id);
+        // 共有: 自分のなら「共有する」・共有の物は「共有」の札（消すときに「自分だけに戻す」も選べる）
+        let share = |id: &str, t: &'static str, why: String| {
+            btn_mini(SharedString::from(format!("{id}-{gid}")), t).text_size(u(fs::XS)).text_color(rgb(pal::ACC)).tooltip(tip(why))
+        };
+        let gids = gid.clone();
+        let share: Option<AnyElement> = if g.shared && armed {
+            Some(
+                share(
+                    "cls-unsh",
+                    "自分だけに戻す",
+                    "共有をやめて、このグループを自分だけの物にする（ほかの人の画面からは消えます）".into(),
+                )
+                .on_click(cx.listener(move |me, _, _, cx| {
+                    cx.stop_propagation();
+                    me.unshare(&gids, cx)
+                }))
+                .into_any_element(),
+            )
+        } else if g.shared {
+            let by = ["by", "at"].iter().filter_map(|k| g.rest.get(*k)?.as_str()).collect::<Vec<_>>().join(" ");
+            let by = if by.is_empty() { String::new() } else { format!("\n最後に直した人: {by}") };
+            Some(
+                div()
+                    .id(SharedString::from(format!("cls-sh-{gid}")))
+                    .tooltip(tip(format!("全員で使うグループ。だれでも見本を足し、直せます{by}")))
+                    .child(crate::views::filters::scope_badge("share"))
+                    .into_any_element(),
+            )
+        } else if !armed && self.can_share && g.examples.len() >= NEED {
+            Some(
+                share("cls-share", "共有する", "このグループを全員で使う（ほかの人の仕分けにも出て、だれでも見本を足せます）".into())
+                    .on_click(cx.listener(move |me, _, _, cx| {
+                        cx.stop_propagation();
+                        me.share(&gids, cx)
+                    }))
+                    .into_any_element(),
+            )
+        } else {
+            None
+        };
         let gid3 = gid.clone();
         let del = div().id(SharedString::from(format!("cls-del-{gid}"))).flex_none().cursor_pointer().on_click(cx.listener(
             move |me, _, _, cx| {
@@ -561,8 +749,12 @@ impl ClassifyView {
                 .bg(rgb(pal::NG))
                 .text_color(rgb(pal::PANE))
                 .text_size(u(fs::SM))
-                .tooltip(tip("もう一度押すと消します"))
-                .child("消す？")
+                .tooltip(tip(if g.shared {
+                    "もう一度押すと、共有から消します（全員の画面から消えます）"
+                } else {
+                    "もう一度押すと消します"
+                }))
+                .child(if g.shared { "全員から消す？" } else { "消す？" })
         } else {
             del.px(u(4.)).text_color(rgb(pal::SUB)).hover(|s| s.text_color(rgb(pal::NG))).tooltip(tip("グループを消す")).child("×")
         };
@@ -671,7 +863,17 @@ impl ClassifyView {
                 )
                 .child(del),
         )
-        .when(!exs.is_empty(), |d| d.child(div().flex().flex_wrap().gap(u(4.)).children(exs)))
+        .when(!exs.is_empty() || share.is_some(), |d| {
+            // 見本の右の端に、共有のこと（名前の段は、共有していてもいなくても同じ形）
+            d.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(u(6.))
+                    .child(div().flex().flex_1().min_w_0().flex_wrap().gap(u(4.)).children(exs))
+                    .children(share),
+            )
+        })
         .when(!rule.is_empty(), |d| {
             // 見本が足りない間の言葉はグループの色に寄せる（次にすることが目に入る）
             d.child(div().text_size(u(fs::SM)).line_height(rems_lh()).text_color(if need { col } else { rgb(pal::SUB).into() }).child(rule))
@@ -752,24 +954,6 @@ impl Render for ClassifyView {
             .drag_over::<DragImages>(|s, _, _, _| s.bg(rgb(pal::ACCBG)).border_2())
             .when(dragging, |d| d.border_2())
             .child("＋ グループを作る");
-        let sort = div().flex().items_center().gap(u(6.)).text_size(u(fs::SM)).text_color(rgb(pal::SUB)).child("一覧の並び").child(
-            seg()
-                .child(
-                    seg_btn("cls-sort-cab", "CAB 順", !self.by_group)
-                        .border_l_0()
-                        .text_size(u(fs::SM))
-                        .px(u(8.))
-                        .py(px(1.))
-                        .on_click(cx.listener(|me, _, _, cx| me.set_sort(false, cx))),
-                )
-                .child(
-                    seg_btn("cls-sort-group", "グループ順", self.by_group)
-                        .text_size(u(fs::SM))
-                        .px(u(8.))
-                        .py(px(1.))
-                        .on_click(cx.listener(|me, _, _, cx| me.set_sort(true, cx))),
-                ),
-        );
         // まだ条件を割り出せていない間は手順、割り出せたらこつ
         let howto = self.groups.iter().all(|g| g.examples.len() < NEED);
         let lines: Vec<String> = if howto {
@@ -782,7 +966,7 @@ impl Render for ClassifyView {
             vec![
                 "見本を足すほど条件が確かになります（違う種類の画像は別のグループへ）".into(),
                 "名前はダブルクリックで直す・見本は小さな画像の × で外す".into(),
-                "グループはこの PC に残り、ほかのロットを開いても使えます".into(),
+                "グループはほかのロットでも使えます。「共有する」で全員の仕分けに出ます".into(),
             ]
         };
         let notes = div().flex().flex_col().pl(u(4.)).text_size(u(fs::SM)).text_color(rgb(pal::SUB)).children(
@@ -809,7 +993,6 @@ impl Render for ClassifyView {
             .when(!rows.is_empty(), |d| d.child(div().flex().flex_col().gap(u(6.)).children(rows)))
             .child(add)
             .when(!self.err.is_empty(), |d| d.child(div().text_size(u(fs::SM)).text_color(rgb(pal::NG)).child(self.err.clone())))
-            .child(sort)
             .child(notes);
         block("cls", bn, body, cx)
     }
@@ -831,21 +1014,36 @@ pub fn scenes() -> Vec<Scene> {
             me.on = Some(id.clone());
             me.add_examples(id, keys, cx);
             if by_group {
-                me.set_sort(true, cx);
+                let grid = views(cx).grid;
+                cx.defer(move |cx| grid.update(cx, |g, cx| g.set_sort(super::grid::Sort::Group, cx)));
             }
         });
     }
     vec![
         Scene { name: "classify", run: |w, cx| setup(w, cx, false), settle_ms: 2500 },
+        Scene {
+            name: "classify-share",
+            run: |w, cx| {
+                setup(w, cx, false);
+                views(cx).classify.update(cx, |me, cx| {
+                    let mut g = me.groups[0].clone();
+                    (g.id, g.name, g.look, g.shared) = ("gs".into(), "ロール傷".into(), Some(1), true);
+                    me.groups.push(g);
+                    me.can_share = true;
+                    cx.notify();
+                });
+            },
+            settle_ms: 2500,
+        },
         Scene { name: "classify-group", run: |w, cx| setup(w, cx, true), settle_ms: 2500 },
     ]
 }
 
 /// 画像のカードの左上に出す仕分けの札（そのグループに入っていれば）。key は cab/name。
 /// 見本は塗り（字にも「見本」）、当てはまる画像は枠。置き場（カードのどこに重ねるか）は呼ぶ側が決める。
-pub fn card_tag(key: &str, cx: &gpui::App) -> Option<gpui::AnyElement> {
+pub fn card_tag(key: &str, short: bool, cx: &gpui::App) -> Option<gpui::AnyElement> {
     let v = cx.try_global::<Views>()?;
-    v.classify.read(cx).tag(key, cx)
+    v.classify.read(cx).tag(key, short, cx)
 }
 
 /// 一覧を「グループ順」に並べるときの順（cab/name → 何番目）。CAB 順なら None。
@@ -853,6 +1051,11 @@ pub fn card_tag(key: &str, cx: &gpui::App) -> Option<gpui::AnyElement> {
 pub fn group_order(cx: &gpui::App) -> Option<std::collections::HashMap<String, usize>> {
     let v = cx.try_global::<Views>()?;
     v.classify.read(cx).order(cx)
+}
+
+/// 仕分けのグループを 1 つでも作ってあるか（並びの選びに「グループ順」を出す）。
+pub fn has_groups(cx: &App) -> bool {
+    cx.try_global::<Views>().is_some_and(|v| !v.classify.read(cx).groups.is_empty())
 }
 
 /// グループ順の群の見出し（group_order の値 / GROUP_STRIDE の番号 → 記号・色・名前）。未分類（グループの数）は記号なし・「未分類」。
@@ -898,5 +1101,114 @@ mod tests {
     fn ids_read_like_before() {
         assert_eq!(base36(0), "0");
         assert_eq!(base36(36 * 36 + 35), "10z");
+    }
+
+    use dt_core::app::Reply;
+    use gpui::HeadlessAppContext;
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+
+    /// 作り物の置き場（自分のグループと共有のグループ）。書くたびに少し待つ（並べて送ると順が入れ替わるように）。
+    #[derive(Default)]
+    struct Fake {
+        mine: Mutex<Value>,
+        shared: Mutex<Vec<Value>>,
+        /// 自分のグループを読むのにかかる時間（ms）
+        slow: u64,
+    }
+    impl crate::Backend for Fake {
+        fn call(&self, method: &str, path: &str, _: &str, body: &[u8]) -> Reply {
+            let b: Value = serde_json::from_slice(body).unwrap_or_default();
+            let v = match (method, path) {
+                ("GET", "/api/classes") => {
+                    std::thread::sleep(Duration::from_millis(self.slow));
+                    json!({"groups": *self.mine.lock().unwrap()})
+                }
+                ("POST", "/api/classes") => {
+                    std::thread::sleep(Duration::from_millis(5 * b["groups"].as_array().map_or(0, |a| a.len() as u64)));
+                    *self.mine.lock().unwrap() = b["groups"].clone();
+                    json!({"ok": true})
+                }
+                ("GET", "/api/classes/share") => json!({"groups": *self.shared.lock().unwrap()}),
+                ("POST", "/api/classes/share") => {
+                    let mut all = self.shared.lock().unwrap();
+                    let was = all.iter().position(|g| g["id"] == b["id"]).map(|i| all.remove(i));
+                    json!({"groups": *all, "was": was})
+                }
+                _ => json!({}),
+            };
+            Reply::json(&v)
+        }
+    }
+
+    /// 画面を作り、f を試して、静まるまで待つ。
+    fn play(fake: &Arc<Fake>, wait_first: bool, f: impl FnOnce(&mut ClassifyView, &mut Window, &mut Context<ClassifyView>) + 'static) {
+        let ts = Arc::new(gpui_wgpu::CosmicTextSystem::new("IPAPGothic"));
+        let mut cx = HeadlessAppContext::with_platform(ts, Arc::new(crate::Assets), || Ok(None));
+        let b = fake.clone();
+        let win = cx
+            .open_window(gpui::size(px(1280.), px(720.)), move |w, cx| {
+                crate::install(cx, b, None);
+                crate::main_view(w, cx)
+            })
+            .unwrap();
+        let settle = |cx: &mut HeadlessAppContext| {
+            let end = Instant::now() + Duration::from_millis(600);
+            while Instant::now() < end {
+                cx.run_until_parked();
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        if wait_first {
+            settle(&mut cx);
+        }
+        cx.update_window(win.into(), |_, w, cx| {
+            let v = views(cx).classify;
+            v.update(cx, |me, cx| f(me, w, cx))
+        })
+        .unwrap();
+        settle(&mut cx);
+    }
+
+    fn ids(v: &Value) -> Vec<String> {
+        v.as_array().into_iter().flatten().filter_map(|g| g["id"].as_str().map(String::from)).collect()
+    }
+
+    #[test]
+    fn a_group_made_before_reading_ends_does_not_wipe_the_old_ones() {
+        let f = Arc::new(Fake { mine: Mutex::new(json!([{"id": "old", "name": "穴", "examples": []}])), slow: 200, ..Default::default() });
+        play(&f, false, |me, w, cx| {
+            me.new_group(w, cx);
+        });
+        let left = ids(&f.mine.lock().unwrap());
+        assert!(left.len() == 2 && left[0] == "old", "{left:?}");
+    }
+
+    #[test]
+    fn a_deleted_group_stays_deleted() {
+        let two = json!([{"id": "a", "name": "穴", "examples": []}, {"id": "b", "name": "傷", "examples": []}]);
+        let f = Arc::new(Fake { mine: Mutex::new(two), ..Default::default() });
+        play(&f, true, |me, _, cx| {
+            me.delete("a", cx);
+            me.delete("a", cx);
+        });
+        assert_eq!(ids(&f.mine.lock().unwrap()), ["b"]);
+    }
+
+    #[test]
+    fn taking_a_shared_group_back_keeps_what_others_added() {
+        let ex = |k: &str| json!({"lot": "L", "g": "img", "key": k, "feat": {}});
+        let f = Arc::new(Fake { mine: Mutex::new(json!([])), ..Default::default() });
+        *f.shared.lock().unwrap() = vec![json!({"id": "s", "name": "穴", "examples": [ex("1")]})];
+        let g = f.clone();
+        play(&f, true, move |me, _, cx| {
+            assert_eq!(me.groups.len(), 1);
+            // 画面が読んだ後に、ほかの人が見本を足した
+            g.shared.lock().unwrap()[0]["examples"].as_array_mut().unwrap().push(ex("2"));
+            me.unshare("s", cx);
+        });
+        let mine = f.mine.lock().unwrap();
+        assert_eq!((ids(&mine), mine[0]["examples"].as_array().map(Vec::len)), (vec!["s".to_string()], Some(2)));
+        assert!(f.shared.lock().unwrap().is_empty());
     }
 }

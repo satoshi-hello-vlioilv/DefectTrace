@@ -190,6 +190,14 @@ impl Config {
     }
 
     /// 縮小画像・展開した画像の置き場（設定が空なら作業場所の cache）。
+    /// ロットの場所がどの設備の下か（設備の名前。どれでもなければ空）。
+    pub fn eq_of(&self, lot: &Path) -> String {
+        let all = self.v["equipments"].as_array().into_iter().flatten();
+        all.filter(|e| e["path"].as_str().is_some_and(|p| !p.is_empty() && lot.starts_with(p)))
+            .find_map(|e| e["name"].as_str())
+            .unwrap_or("")
+            .to_string()
+    }
     pub fn cache_dir(&self) -> PathBuf {
         match self.str("cache_dir") {
             s if s.trim().is_empty() => self.home.join("cache"),

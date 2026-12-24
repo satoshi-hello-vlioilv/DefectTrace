@@ -18,8 +18,10 @@ mod fxwin;
 mod group;
 mod look;
 mod panel;
+pub mod posview;
 pub mod quality;
 pub mod rules;
+pub mod trend;
 mod vfilter;
 pub mod xlsx;
 
@@ -29,7 +31,7 @@ use crate::prefs::{pref, set_pref};
 use crate::theme::{fs, pal, u};
 use crate::views::tree::Scope;
 use crate::views::Scene;
-use crate::widgets::{btn, btn_primary, tip, DragEnd, Face, Ruler};
+use crate::widgets::{btn, btn_primary, check_label, count_badge, seg, seg_btn, tip, DragEnd, Face, Ruler};
 use columns::{Cell, Look, Overflow, Row, Store, Table, GRIP_SETTLE_MS, LINE_H, TINTS, WRAP_MAX, W_MAX, W_MIN};
 use gpui::prelude::*;
 use gpui::{
@@ -236,8 +238,23 @@ impl ScrollbarHandle for HScroll {
     }
 }
 
+/// ロット表の見方。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum LookAs {
+    #[default]
+    Table,
+    /// 欠陥の傾向（棒）
+    Trend,
+    /// 幅位置の推移（升目の濃さ）
+    Pos,
+}
+
 /// ロット表（窓「ロット表」）
 pub struct LotTable {
+    /// 見方（表・欠陥の傾向・幅位置の推移）と、図の部品（品質異常には無い）
+    pub(crate) look_as: LookAs,
+    pub(crate) trend: Option<Entity<trend::TrendView>>,
+    pub(crate) pos: Option<Entity<posview::PosView>>,
     focus: FocusHandle,
     scope: Option<Scope>,
     lots: Vec<LotRef>,
@@ -287,6 +304,8 @@ pub struct LotTable {
     /// 見出しの左上（画面の上の位置。列の取っ手の場所を外から確かめる `grip_probe` が使う）
     head_at: Rc<std::cell::Cell<Point<Pixels>>>,
     menu: Option<HeadMenu>,
+    /// 「フィルタの件数 ▾」を開いている
+    fcols_open: bool,
     ask: Option<Ask>,
     panel: Option<panel::Panel>,
     fx: Option<fxwin::FxWin>,
@@ -357,6 +376,9 @@ impl LotTable {
         let rules = pref(cx, keys.rules).unwrap_or_default();
         let tgt = qs.as_ref().map(|q| q.target()).unwrap_or_else(|| TARGET.to_string());
         LotTable {
+            look_as: LookAs::Table,
+            trend: qs.is_none().then(|| cx.new(trend::TrendView::new)),
+            pos: qs.is_none().then(|| cx.new(posview::PosView::new)),
             focus: cx.focus_handle(),
             scope: None,
             lots: vec![],
@@ -397,6 +419,7 @@ impl LotTable {
             grid_at: Rc::default(),
             head_at: Rc::default(),
             menu: None,
+            fcols_open: false,
             ask: None,
             panel: None,
             fx: None,
@@ -553,7 +576,7 @@ impl LotTable {
 
     /// 欠陥の記録（DETECT_INFO・数 MB）を読む列。
     fn heavy(&self, k: &str) -> bool {
-        self.by_name.get(k).is_some_and(|c| c.file == "@class" || c.id == "@check|defects")
+        self.by_name.get(k).is_some_and(|c| matches!(c.file.as_str(), "@class" | "@filter") || c.id == "@check|defects")
     }
 
     /// 1 つの列の問い合わせ（{file, key} と、同じ項目の表示項目の scale・fmt）。
@@ -889,6 +912,12 @@ impl LotTable {
         self.data_ver += 1;
         let gen = self.gen;
         self.fill(gen, true, cx);
+        if let Some(t) = &self.trend {
+            t.update(cx, |t, _| t.stale());
+        }
+        if let Some(t) = &self.pos {
+            t.update(cx, |t, _| t.stale());
+        }
         cx.notify();
     }
 
@@ -959,7 +988,7 @@ impl LotTable {
                     let mut need: Vec<(String, bool)> = rows.iter().take(40).map(|r| (t.cell(c, r).text, false)).collect();
                     need.push((t.label(c).to_string(), true));
                     for (s, h) in need {
-                        let w = self.measure(&s, h, window);
+                        let w = self.measure(if h { self.head_text(c, &s) } else { &s }, h, window);
                         texts.insert((s, h), w);
                     }
                     // 見出しの印（並べ替え・絞り込み）は列名の幅を取らない（LotScope と同じ +10）
@@ -1294,6 +1323,157 @@ impl LotTable {
         self.read_sample(gen, heavy, true, cx);
     }
 
+    /// 見出しに出す字。フィルタの列は「（件）」を省く（表の上の札と同じ名前・列を細く。書き出しには単位が付く）。
+    fn head_text<'a>(&self, c: &str, label: &'a str) -> &'a str {
+        match self.by_name.get(c).is_some_and(|s| s.file == "@filter") {
+            true => label.trim_end_matches("（件）"),
+            false => label,
+        }
+    }
+
+    /// 登録したフィルタの列（「…（件）」）。
+    fn filter_cols(&self) -> Vec<String> {
+        self.cols.iter().filter(|c| self.by_name[*c].file == "@filter").cloned().collect()
+    }
+
+    /// フィルタの件数の列を出す・しまう。出すときは、探させないよう作業日時のすぐ右に置く。
+    fn toggle_filter_col(&mut self, c: &str, cx: &mut Context<Self>) {
+        let shown = self.shown_cols();
+        let on = shown.iter().any(|x| x == c);
+        // 先に出しているフィルタの列があればその右、無ければロット・日付・時刻の右
+        let front = |x: &String| {
+            self.by_name.get(x).is_some_and(|s| s.file == "@filter" || matches!(s.id.as_str(), "@lot|lot" | "@lot|date" | "@lot|time"))
+        };
+        let after = shown.iter().take_while(|x| front(x)).last().cloned();
+        let all = self.table().all_columns();
+        self.st.patch(&self.tgt, &["hidden", "order"], |l| {
+            if on {
+                l.hidden.push(c.into());
+                return;
+            }
+            l.hidden.retain(|x| x != c);
+            // 並びをまだ決めていない表では、いまの並びから始める
+            let mut order: Vec<String> = l.order.iter().cloned().chain(all.iter().filter(|x| !l.order.contains(x)).cloned()).collect();
+            order.retain(|x| x != c);
+            let at = after.and_then(|a| order.iter().position(|x| *x == a)).map_or(0, |i| i + 1);
+            order.insert(at, c.into());
+            l.order = order;
+        });
+        self.st.touch();
+        self.rerender(cx);
+    }
+
+    /// 登録したフィルタを札で並べ、押すと件数の列を出す・しまう。
+    fn filter_chips(&self, cx: &mut Context<Self>) -> Div {
+        let shown: HashSet<String> = self.view.as_ref().map(|v| v.cols.iter().cloned().collect()).unwrap_or_default();
+        let cols = self.filter_cols();
+        let none = cols.is_empty();
+        let chips = cols.into_iter().enumerate().map(|(i, c)| {
+            let on = shown.contains(&c);
+            let name = c.trim_end_matches("（件）").to_string();
+            div()
+                .id(("lvFchip", i))
+                .flex_none()
+                .px(u(10.))
+                .py(px(1.))
+                .rounded(u(14.))
+                .border_1()
+                .border_color(rgb(if on { pal::ACC } else { pal::LINE }))
+                .bg(rgb(if on { pal::ACCBG } else { pal::PANE }))
+                .text_color(rgb(if on { pal::ACC } else { pal::TXT }))
+                .text_size(u(fs::SM))
+                .whitespace_nowrap()
+                .cursor_pointer()
+                .tooltip(tip(if on {
+                    "この件数の列をしまう"
+                } else {
+                    "このフィルタに当たる欠陥の数を、列に出す"
+                }))
+                .child(format!("{}{name}", if on { "✓ " } else { "＋ " }))
+                .on_click(cx.listener(move |this, _, _, cx| this.toggle_filter_col(&c, cx)))
+        });
+        div()
+            .w_full()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(u(6.))
+            .child(div().text_size(u(fs::SM)).text_color(rgb(pal::SUB)).child("フィルタの件数を列に出す"))
+            .children(chips)
+            .when(none, |d| d.child(crate::widgets::hint("画像一覧の「⚲ 作る・管理…」で条件を保存すると、ここに出ます")))
+    }
+
+    /// 「フィルタの件数 ▾」: 登録したフィルタに当たる欠陥の数を、列に出す・しまう。
+    fn filter_menu(&self, window: &Window, cx: &mut Context<Self>) -> Div {
+        let cols = self.filter_cols();
+        let shown: HashSet<String> = self.view.as_ref().map(|v| v.cols.iter().cloned().collect()).unwrap_or_default();
+        let on = cols.iter().filter(|c| shown.contains(*c)).count();
+        let label = div()
+            .flex()
+            .items_center()
+            .gap(u(4.))
+            .child("⚲ フィルタの件数")
+            .when(on > 0, |d| d.child(count_badge(on.to_string())))
+            .child(div().text_size(u(fs::XS)).child("▾"));
+        let trigger = btn("lvFilters", label).tooltip(tip("登録したフィルタに当たる欠陥が、ロットごとに何件あるかを列に出す")).on_click(
+            cx.listener(|this, _, _, cx| {
+                this.fcols_open = !this.fcols_open;
+                cx.notify();
+            }),
+        );
+        let d = div().relative().flex_none().child(trigger);
+        if !self.fcols_open {
+            return d;
+        }
+        let rows = cols.iter().enumerate().map(|(i, c)| {
+            let k = c.clone();
+            check_label(("lvFcol", i), shown.contains(c), c.trim_end_matches("（件）").to_string())
+                .on_click(cx.listener(move |this, _, _, cx| this.toggle_filter_col(&k, cx)))
+        });
+        let none = "登録したフィルタがありません。画像一覧の上の「⚲ 作る・管理…」で条件を保存すると、ここに出ます";
+        let pop = div()
+            .id("lvFiltersPop")
+            .occlude()
+            .mt(u(4.))
+            .w(u(320.))
+            .max_h(u(420.))
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap(u(8.))
+            .px(u(14.))
+            .py(u(12.))
+            .bg(rgb(pal::PANE))
+            .border_1()
+            .border_color(rgb(pal::LINE))
+            .rounded(u(8.))
+            .shadow_lg()
+            .child(div().font_weight(FontWeight::BOLD).child("件数を出すフィルタ"))
+            .when(cols.is_empty(), |d| d.child(crate::widgets::hint(none)))
+            .children(rows)
+            .when(!cols.is_empty(), |d| {
+                d.child(crate::widgets::hint(
+                    "チェックすると列が出ます。見出しを押すと多い順、件数を押すとそのロットをこの条件で絞って開きます",
+                ))
+            });
+        let me = cx.entity();
+        d.child(crate::widgets::dismiss(window, move |_, cx| {
+            me.update(cx, |me, cx| {
+                me.fcols_open = false;
+                cx.notify();
+            })
+        }))
+        .child(crate::widgets::float_below(true, pop))
+    }
+
+    /// フィルタの件数を押した: その条件だけで絞って、ロットを開く。
+    fn open_with_filter(&mut self, path: &str, c: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(k) = self.by_name.get(c).map(|s| s.key.clone()) {
+            crate::views::filters::filters(cx).update(cx, |f, cx| f.only(&k, cx));
+        }
+        self.open_lot(path, window, cx);
+    }
+
     fn open_lot(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(q) = &self.qs {
             // 品質異常: 行のロット番号で転写・ピッチ計算へ（LotScope と同じ: ロット番号を押すと計算へ移って取り込む）
@@ -1376,7 +1556,7 @@ impl LotTable {
 
     // ================================================================ 描く
 
-    fn render_bar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_bar(&mut self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let ready = self.scope.is_some() && !self.cols.is_empty();
         // 範囲の道は削らない（狭いときは検索の欄が縮む）
         let mut scope = div().flex().flex_none().items_center().gap(u(4.)).whitespace_nowrap();
@@ -1414,6 +1594,7 @@ impl LotTable {
             None => scope = scope.child(div().text_color(rgb(pal::SUB)).child("範囲を選んでください")),
         }
         let count = match &self.view {
+            Some(_) if self.look_as != LookAs::Table => format!("{} ロット", fmt_n(self.lots.len() as u64)),
             Some(v) if ready => format!(
                 "{}{} ロット・{} 列",
                 fmt_n(v.rows.len() as u64),
@@ -1426,7 +1607,32 @@ impl LotTable {
             _ => String::new(),
         };
         let dis = |b: Stateful<Div>| if ready { b } else { b.opacity(0.45).cursor_default() };
-        let gbar = self.group_bar(cx);
+        let gbar = if self.look_as != LookAs::Table { None } else { self.group_bar(cx) };
+        let now = self.look_as;
+        // 狭いときは見方の字を短くして、検索とボタンを同じ段に収める
+        let short = window.viewport_size().width < px(1700.);
+        let to = |id: &'static str, name: &'static str, v: LookAs, help: &'static str, cx: &mut Context<Self>| {
+            seg_btn(id, name, now == v).tooltip(tip(help)).on_click(cx.listener(move |this: &mut Self, _: &ClickEvent, _, cx| {
+                this.look_as = v;
+                cx.notify();
+            }))
+        };
+        let chart_seg = seg()
+            .child(to("lvAsTable", "▦ 表", LookAs::Table, "ロットの値を表で並べる", cx).border_l_0())
+            .child(to(
+                "lvAsChart",
+                if short { "▥ 傾向" } else { "▥ 欠陥の傾向" },
+                LookAs::Trend,
+                "範囲のロットの欠陥数を、日・設備・材質・分類で並べる",
+                cx,
+            ))
+            .child(to(
+                "lvAsPos",
+                if short { "▩ 幅位置" } else { "▩ 幅位置の推移" },
+                LookAs::Pos,
+                "同じ幅位置に続く欠陥が、いつ始まり・いつ消えたかを見る",
+                cx,
+            ));
         // 狭いときは折り返す（ボタンを切らない）
         div()
             .flex()
@@ -1439,17 +1645,19 @@ impl LotTable {
             .border_b_1()
             .border_color(rgb(pal::LINE))
             .child(scope)
+            .child(chart_seg)
             .child(div().min_w_0().truncate().text_color(rgb(pal::SUB)).text_size(u(fs::SM)).child(count))
-            // 検索とボタンは 1 まとまり（狭いときは、まとめて次の段へ）
-            .child(
+            // 検索とボタンは 1 まとまり（狭いときは、まとめて次の段へ）。グラフのときは使わないので出さない
+            .when(now == LookAs::Table, |d| {
+                d.child(
                 div()
                     .flex()
                     .flex_1()
                     .justify_end()
                     .items_center()
                     .gap(u(8.))
-                    .min_w(u(560.))
-                    .child(div().flex_1().min_w(u(120.)).max_w(u(300.)).child(Input::new(&self.search)))
+                    .min_w(u(520.))
+                    .child(div().flex_1().min_w(u(100.)).max_w(u(300.)).child(Input::new(&self.search)))
                     .child(
                         dis(btn("lvReload", "↻ 読み直す"))
                             .tooltip(tip(
@@ -1457,6 +1665,7 @@ impl LotTable {
                             ))
                             .on_click(cx.listener(|this, _, _, cx| this.reload(cx))),
                     )
+                    .when(ready && self.filter_cols().is_empty(), |d| d.child(self.filter_menu(window, cx)))
                     .child(
                         dis(btn("lvCols", "表示列…"))
                             .tooltip(tip("出す列・並び・表示名・幅・値の整え方・計算で作る列・読み替え（LotScope と同じ表示列の設定）"))
@@ -1484,7 +1693,9 @@ impl LotTable {
                             .on_click(cx.listener(|this, _, w, cx| this.export("xlsx", w, cx))),
                     ),
             )
+            })
             // まとめているときの段の札は、帯の下に 1 行で（品質異常と同じく表のすぐ上。検索とボタンの置き場を動かさない）
+            .when(ready && now == LookAs::Table && !self.filter_cols().is_empty(), |d| d.child(self.filter_chips(cx)))
             .children(gbar.map(|g| div().w_full().flex().items_center().child(g)))
     }
 
@@ -1711,7 +1922,7 @@ impl LotTable {
         let filtered = self.qs.as_ref().is_some_and(|q| q.filters_column(c, &self.cols));
         let locked = locks.iter().any(|k| k == c);
         let lotc = c == self.lot_col;
-        let label = t.label(c).to_string();
+        let label = self.head_text(c, t.label(c)).to_string();
         let facts = [
             mark.filter(|_| self.qs.is_some()).map(|(i, d, n)| {
                 format!(
@@ -1955,6 +2166,15 @@ impl LotTable {
                         this.open_lot(&path, w, cx);
                     }));
                 }
+            }
+            // フィルタの件数: 押すと、その条件で絞ってロットを開く（1 件以上のときだけ）
+            if self.by_name.get(c).is_some_and(|s| s.file == "@filter") && x.text.parse::<f64>().is_ok_and(|n| n > 0.0) {
+                txt = txt.text_color(rgb(pal::ACC)).font_weight(FontWeight::BOLD).underline();
+                let (path, c) = (r.path.clone(), c.clone());
+                td = td.cursor_pointer().on_click(cx.listener(move |this, _, w, cx| {
+                    cx.stop_propagation();
+                    this.open_with_filter(&path, &c, w, cx);
+                }));
             }
             let mut body = x.text.clone();
             if j == 0 && r.error.is_some() {
@@ -2361,11 +2581,29 @@ impl Render for LotTable {
         self.look = crate::prefs::pref::<Look>(cx, LOOK_KEY).unwrap_or_default().clean();
         self.read_arrange(cx);
         let grid = self.render_grid(window, cx);
+        // 傾向（グラフ）: 表と同じ範囲のロットで描く
+        let scope = self.scope.clone().filter(|_| !self.lots.is_empty());
+        let chart: Option<AnyElement> = match self.look_as {
+            LookAs::Table => None,
+            LookAs::Trend => self.trend.clone().map(|t| {
+                if let Some(s) = &scope {
+                    t.update(cx, |t, cx| t.show(s, &self.lots, cx));
+                }
+                t.into_any_element()
+            }),
+            LookAs::Pos => self.pos.clone().map(|t| {
+                if let Some(s) = &scope {
+                    t.update(cx, |t, cx| t.show(s, &self.lots, cx));
+                }
+                t.into_any_element()
+            }),
+        };
         let menu = self.render_menu(cx);
         let panel = self.render_panel(window, cx);
         let fx = self.render_fx(window, cx);
         let ask = self.render_ask(window, cx);
-        let bar = if self.qs.is_some() { self.q_bar(window, cx).into_any_element() } else { self.render_bar(cx).into_any_element() };
+        let bar =
+            if self.qs.is_some() { self.q_bar(window, cx).into_any_element() } else { self.render_bar(window, cx).into_any_element() };
         let qpop = self.q_pops(window, cx);
         let lpop = self.render_look(window, cx);
         div()
@@ -2391,8 +2629,8 @@ impl Render for LotTable {
             }))
             .on_drag_end(cx.listener(|this, _, _, cx| this.end_resize(cx)))
             .child(bar)
-            .children(self.render_progress())
-            .child(grid)
+            .children(if chart.is_some() { None } else { self.render_progress() })
+            .child(chart.unwrap_or_else(|| grid.into_any_element()))
             .children(menu)
             .children(panel)
             .children(fx)
@@ -2447,6 +2685,98 @@ fn on_quality(cx: &mut App, f: fn(&mut LotTable, &mut Context<LotTable>)) {
 /// 撮影の場面（examples/shoot.rs が撮る）。
 pub fn scenes() -> Vec<Scene> {
     vec![
+        Scene {
+            name: "trend",
+            run: |_, cx| {
+                to_table(cx);
+                table(cx).update(cx, |t, cx| {
+                    t.look_as = LookAs::Trend;
+                    cx.notify();
+                })
+            },
+            settle_ms: 3500,
+        },
+        Scene {
+            name: "trend-day",
+            // 作り物の 3 か月分（ロットの多いときの見え方。1 本に指を乗せる）
+            run: |_, cx| {
+                to_table(cx);
+                table(cx).update(cx, |t, cx| {
+                    t.look_as = LookAs::Trend;
+                    cx.notify();
+                });
+                cx.spawn(async |cx| {
+                    cx.background_executor().timer(std::time::Duration::from_millis(2500)).await;
+                    cx.update(|cx| {
+                        let t = table(cx).read(cx).trend.clone();
+                        t.map(|t| t.update(cx, |t, cx| t.pretend(cx)))
+                    });
+                })
+                .detach();
+            },
+            settle_ms: 4000,
+        },
+        // フィルタの件数の列を 2 つ出し、選びの小窓を開いた所
+        Scene {
+            name: "filter-cols",
+            run: |_, cx| {
+                for (id, name, field, op, v) in
+                    [("s1", "面積 2mm² 以上", "area_mm", ">=", "2"), ("s2", "OS 側 500mm まで", "x_mm", "<=", "600")]
+                {
+                    let f = json!({"id": id, "name": name, "all": true, "conds": [{"field": field, "op": op, "v": v}]});
+                    api(cx).send(cx, "POST", "/api/filters", json!({"scope": "mine", "filter": f})).detach();
+                }
+                to_table(cx);
+                cx.spawn(async |cx| {
+                    cx.background_executor().timer(std::time::Duration::from_millis(1500)).await;
+                    cx.update(|cx| {
+                        table(cx).update(cx, |t, cx| {
+                            for c in t.filter_cols().into_iter().take(2) {
+                                t.toggle_filter_col(&c, cx);
+                            }
+                            t.fcols_open = true;
+                            cx.notify();
+                        })
+                    });
+                })
+                .detach();
+            },
+            settle_ms: 3500,
+        },
+        Scene {
+            name: "pos",
+            run: |_, cx| {
+                to_table(cx);
+                table(cx).update(cx, |t, cx| {
+                    t.look_as = LookAs::Pos;
+                    cx.notify();
+                })
+            },
+            settle_ms: 3500,
+        },
+        Scene {
+            name: "pos-many",
+            // 作り物の 48 ロット（続いた筋が 3 本。1 つに指を乗せる）
+            run: |_, cx| {
+                to_table(cx);
+                table(cx).update(cx, |t, cx| {
+                    t.look_as = LookAs::Pos;
+                    cx.notify();
+                });
+                cx.spawn(async |cx| {
+                    for ms in [2500, 200] {
+                        // 2 度目は、1 度目で決まった割り付けの上に指を乗せる
+                        cx.background_executor().timer(std::time::Duration::from_millis(ms)).await;
+                        cx.update(|cx| {
+                            let t = table(cx).read(cx).pos.clone();
+                            t.map(|t| t.update(cx, |t, cx| t.pretend(cx)))
+                        });
+                    }
+                })
+                .detach();
+            },
+            settle_ms: 4000,
+        },
         Scene { name: "quality", run: |_, cx| on_quality(cx, |_, _| {}), settle_ms: 1800 },
         Scene { name: "quality-look", run: |_, cx| on_quality(cx, |t, cx| t.toggle_look(cx)), settle_ms: 2000 },
         Scene {

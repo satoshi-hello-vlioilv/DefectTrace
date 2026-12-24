@@ -322,21 +322,21 @@ impl PairsView {
         }));
     }
 
+    /// 探す条件（問い合わせの字。1 枚まとめも同じ条件で数える）。
+    pub fn conditions(&self, cx: &App) -> String {
+        let tol = input_text(&self.tol, cx).parse::<f64>().unwrap_or(0.0).max(0.0);
+        q(&[("tol", &parts::num_text(tol)), ("maxdy", &input_text(&self.maxdy, cx)), ("mirror", if self.mirror { "1" } else { "0" })])
+    }
+
     /// /api/pairs を読む。
     pub fn load(&mut self, cx: &mut Context<Self>) {
         let m = model(cx).read(cx);
         let (Some(lot), g, gen) = (m.lot.clone(), m.group.clone().unwrap_or_else(|| "img".into()), m.gen) else { return };
-        let tol = input_text(&self.tol, cx).parse::<f64>().unwrap_or(0.0).max(0.0);
-        let md = input_text(&self.maxdy, cx);
-        let mirror = if self.mirror { "1" } else { "0" };
+        let query = format!("{}&{}", q(&[("lot", &lot.path), ("g", &g)]), self.conditions(cx));
         if self.data.is_none() {
             model(cx).update(cx, |m, cx| m.set_phase("pairs", Ph::Run, gen, cx));
         }
-        let t = api(cx).get(
-            cx,
-            "/api/pairs",
-            q(&[("lot", &lot.path), ("g", &g), ("tol", &parts::num_text(tol)), ("maxdy", &md), ("mirror", mirror)]),
-        );
+        let t = api(cx).get(cx, "/api/pairs", query);
         self.task = Some(cx.spawn(async move |this, cx| {
             let r = t.await;
             let _ = this.update(cx, |me, cx| {

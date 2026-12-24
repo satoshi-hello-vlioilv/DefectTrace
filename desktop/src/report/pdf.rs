@@ -238,6 +238,22 @@ fn draw(c: &mut Content, it: &Item, gl: &Glyphs, ph: f32, xobj: &HashMap<usize, 
                 c.stroke();
             }
         }
+        Item::Polys { polys, color } => {
+            let (r, g, b) = rgb(color);
+            c.set_fill_rgb(f(r), f(g), f(b));
+            for p in polys {
+                for (i, v) in p.iter().enumerate() {
+                    if i == 0 {
+                        c.move_to(pt(v[0]), y(v[1]));
+                    } else {
+                        c.line_to(pt(v[0]), y(v[1]));
+                    }
+                }
+                c.close_path();
+            }
+            // 重なりも塗る（偶奇だと、重なった所が抜ける）
+            c.fill_nonzero();
+        }
         Item::Image { x, y: iy, w, h, src } => match xobj.get(src) {
             Some(_) => {
                 c.save_state();

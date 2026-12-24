@@ -1,5 +1,6 @@
 //! MAP の中身（/api/map の答え・記号の見た目・面の選び・見えている点）。右の MAP と中央の大きな MAP が同じ物を使う。
 
+use super::draw::Win;
 use crate::api::{api, q};
 use crate::model::{key_of, model, ModelEvent, Ph, View};
 use crate::prefs::{pref, set_pref};
@@ -23,6 +24,8 @@ pub mod col {
     pub const BAND: u32 = 0xc6282847;
     /// 凡例の多量の見本（rgba(198,40,40,.5)）
     pub const BAND_KEY: u32 = 0xc6282880;
+    /// 囲んだ範囲の地（主の色の 12%）
+    pub const REGION: u32 = 0x1e5aa81f;
     /// 密度の地（rgb(30,70,140)）
     pub const DENSITY: u32 = 0x1e468c;
     /// 転写候補（橙）とその淡い線（rgba(225,120,0,.35)）
@@ -237,6 +240,10 @@ pub struct MapState {
     pub side: String,
     /// 描いている点（面とフィルタで絞った後の points の位置）
     pub visible: Arc<Vec<usize>>,
+    /// 拡大して見せている範囲（右と中央の MAP で同じ所を見せる）
+    pub zoom: Option<Win>,
+    /// 囲んで絞っている範囲と、その中の欠陥の数・画像の数
+    pub region: Option<(Win, usize, usize)>,
     pub size_slider: Entity<SliderState>,
     pub alpha_slider: Entity<SliderState>,
     /// 中央の MAP を出したときの、右の MAP のたたみ（見出しを押して戻したことを知るため）
@@ -271,7 +278,18 @@ impl MapState {
         }
         let m = model(cx);
         cx.subscribe_in(&m, window, |me, _, e: &ModelEvent, window, cx| me.on_model(e, window, cx)).detach();
-        MapState { data: None, mk, side: "all".into(), visible: Arc::default(), size_slider, alpha_slider, fold_seen: None, task: None }
+        MapState {
+            data: None,
+            mk,
+            side: "all".into(),
+            visible: Arc::default(),
+            zoom: None,
+            region: None,
+            size_slider,
+            alpha_slider,
+            fold_seen: None,
+            task: None,
+        }
     }
 
     fn on_model(&mut self, e: &ModelEvent, _window: &mut Window, cx: &mut Context<Self>) {
@@ -279,6 +297,8 @@ impl MapState {
             ModelEvent::LotOpened => {
                 self.data = None;
                 self.visible = Arc::default();
+                self.zoom = None;
+                self.region = None;
                 self.task = None;
                 cx.notify();
             }
@@ -343,8 +363,15 @@ impl MapState {
                 }
                 match r {
                     Ok(d) => {
-                        me.data = Some(Arc::new(MapData::parse(&d)));
+                        let d = MapData::parse(&d);
+                        let same = me.data.as_ref().is_some_and(|o| (&o.label_x, &o.label_y) == (&d.label_x, &d.label_y));
+                        me.data = Some(Arc::new(d));
                         me.refilter(cx);
+                        // 軸の項目を替えたら、拡大と囲みは前の値の物なので外す。同じ軸なら、囲みの画像を数え直す
+                        me.zoom = me.zoom.take().filter(|_| same);
+                        if let Some((w, ..)) = me.region.take() {
+                            me.set_region(same.then_some(w), cx);
+                        }
                         mm.update(cx, |m, cx| m.set_phase("map", Ph::Done, gen, cx));
                     }
                     Err(e) => {
@@ -410,6 +437,36 @@ impl MapState {
                 .collect(),
             _ => vec![],
         });
+    }
+
+    /// 囲んだ範囲で絞る（範囲の欠陥の画像だけを一覧に出す）。None で外す。
+    pub fn set_region(&mut self, w: Option<Win>, cx: &mut Context<Self>) {
+        let r = w.zip(self.data.clone()).map(|(w, d)| {
+            let inside: Vec<&Pt> = d.points.iter().filter(|p| p.side == w.side && w.has(p)).collect();
+            let keys: HashSet<String> = inside.iter().filter_map(|p| p.img.clone()).collect();
+            (w, inside.len(), keys)
+        });
+        let sent = r.as_ref().map(|(w, _, keys)| (keys.clone(), self.region_name(w, cx)));
+        self.region = r.map(|(w, n, keys)| (w, n, keys.len()));
+        model(cx).update(cx, |m, cx| m.set_region(sent, cx));
+        cx.notify();
+    }
+
+    /// 範囲の名前（表面 横 100〜300・縦 800〜1200）。
+    pub fn region_name(&self, w: &Win, cx: &gpui::App) -> String {
+        let side = model(cx).read(cx).side_name(&Value::String(w.side.clone()));
+        let axis = |l: &str, or: &'static str| match l {
+            l if l.contains('幅') => "幅",
+            l if l.contains('長') => "長さ",
+            _ => or,
+        };
+        let (x, y) = self.data.as_ref().map(|d| (axis(&d.label_x, "横"), axis(&d.label_y, "縦"))).unwrap_or(("横", "縦"));
+        format!("{side}・{x} {:.0}〜{:.0}・{y} {:.0}〜{:.0}", w.x0, w.x1, w.y0, w.y1)
+    }
+
+    pub fn set_zoom(&mut self, w: Option<Win>, cx: &mut Context<Self>) {
+        self.zoom = w;
+        cx.notify();
     }
 
     pub fn set_side(&mut self, s: &str, cx: &mut Context<Self>) {

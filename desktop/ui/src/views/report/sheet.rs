@@ -8,8 +8,9 @@
 use super::{ReportWindow, Shot};
 use crate::theme::{css_color, fs, pal, u};
 use gpui::prelude::*;
-use gpui::{div, px, rgb, AnyElement, Context, Div, FontWeight, Hsla, ObjectFit};
+use gpui::{canvas, div, point, px, rgb, AnyElement, Bounds, Context, Div, FontWeight, Hsla, ObjectFit, PathBuilder, Pixels, Window};
 use serde::Deserialize;
+use std::sync::Arc;
 
 /// 見本の欄の内側の余白・ページの間・ページの上の札の高さ（px）
 pub const PAD: f32 = 16.0;
@@ -106,6 +107,12 @@ pub enum Item {
         #[serde(default)]
         fill: Option<String>,
     },
+    /// 同じ色で塗る図形の集まり（1 枚まとめの MAP の点）
+    Polys {
+        polys: Arc<Vec<Vec<[f32; 2]>>>,
+        #[serde(default)]
+        color: String,
+    },
 }
 
 // ---------------------------------------------------------------- mm → px
@@ -188,6 +195,20 @@ fn place(d: Div, b: Bx) -> Div {
 }
 
 // ---------------------------------------------------------------- 描く
+/// 図形の集まりを塗る（1 つの物に頂点を持ちすぎないよう、まとまりに分ける）。
+fn paint_polys(b: Bounds<Pixels>, polys: &[Vec<[f32; 2]>], color: Hsla, s: f32, window: &mut Window) {
+    let at = |v: &[f32; 2]| point(b.origin.x + px(v[0] * s), b.origin.y + px(v[1] * s));
+    for some in polys.chunks(1000) {
+        let mut path = PathBuilder::fill();
+        for p in some {
+            path.add_polygon(&p.iter().map(at).collect::<Vec<_>>(), true);
+        }
+        if let Ok(p) = path.build() {
+            window.paint_path(p, color);
+        }
+    }
+}
+
 impl ReportWindow {
     /// 1 ページを scale s（px/mm）で描く。
     pub(super) fn render_page(&mut self, doc: &Doc, i: usize, s: f32, cx: &mut Context<Self>) -> AnyElement {
@@ -222,6 +243,13 @@ impl ReportWindow {
                     };
                     let d = if *width > 0.0 { d.border(px(stroke(*width, s))).border_color(color_of(color, pal::LINE)) } else { d };
                     d.into_any_element()
+                }
+                Item::Polys { polys, color } => {
+                    let (polys, c) = (polys.clone(), color_of(color, pal::TXT));
+                    canvas(|_, _, _| {}, move |b, _, window, _| paint_polys(b, &polys, c, s, window))
+                        .absolute()
+                        .size_full()
+                        .into_any_element()
                 }
                 Item::Image { x, y, w, h, src } => {
                     let b = bx(*x, *y, *w, *h, s);
@@ -290,6 +318,7 @@ mod tests {
             cells: images.iter().map(|_| Cell { title: "欠陥No:1".into(), ..Default::default() }).collect(),
             images,
             made: "2026-10-25 22:03".into(),
+            summary: None,
         }
     }
 

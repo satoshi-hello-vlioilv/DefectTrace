@@ -12,14 +12,17 @@
 mod band;
 mod card;
 pub mod fit;
+mod sort;
 
 pub use band::LoadBand;
+pub use sort::Sort;
 
+use crate::clip;
 use crate::model::{key_of, model, Item, ModelEvent, View};
 use crate::prefs::{pref, set_pref};
 use crate::theme::{fs, mono_font, pal, u, ui_font};
 use crate::views::{classify, pairs, report, views, DragImages, DragPreview, Scene};
-use crate::widgets::{btn, btn_primary, empty, seg, seg_btn, tip};
+use crate::widgets::{btn, btn_primary, empty, seg, seg_btn, select_field, select_opt, tip};
 use gpui::prelude::*;
 use gpui::{
     canvas, div, point, px, rgb, size, AnyElement, App, ClickEvent, Context, Entity, FontWeight, Hsla, Image, Pixels, SharedString, Size,
@@ -112,6 +115,10 @@ pub struct GridView {
     /// 並べた順の画像の番号（Shift の範囲選び）
     order: Vec<usize>,
     /// 行を作り直す
+    /// 並べ直した後に、選んでいる画像を見せる
+    show_cur: bool,
+    /// 並びを替えたと自分で知らせた（送りはそのまま。替えたら先頭〈いちばん大きい物など〉から見せる）
+    own_order: bool,
     dirty: bool,
     /// 一覧の幅（描いた後に測る）
     width: f32,
@@ -134,11 +141,19 @@ pub struct GridView {
     /// この一覧のクリックで選んだ画像（その知らせでは選びを崩さない）
     expect: Option<String>,
     watching: Vec<Subscription>,
+    /// 選びの帯の「コピー ▾」を開いている
+    copy_menu: bool,
+    /// 並び（この PC の覚え gridSort）と、値の順に並べるときの値（ロットを開いた回・まとまり・cab/name → 値）
+    sort: Sort,
+    vals: Option<(u64, String, HashMap<String, sort::Vals>)>,
+    vals_task: Option<Task<()>>,
 }
 
 impl GridView {
     pub fn new(_window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.subscribe(&model(cx), |me, _, e: &ModelEvent, cx| me.on_model(e, cx)).detach();
+        // 並びの覚えが無ければ、版 5.8 までの仕分けの欄の選び（clsSort）を引き継ぐ
+        let sort = pref::<String>(cx, "gridSort").or_else(|| pref(cx, "clsSort")).and_then(|k| Sort::of(&k)).unwrap_or_default();
         let cols = pref::<usize>(cx, "thumbCols").unwrap_or(fit::DEFAULT_COLS).clamp(1, fit::MAX_COLS);
         GridView {
             scroll: VirtualListScrollHandle::new(),
@@ -151,6 +166,8 @@ impl GridView {
             guess: None,
             row_of: HashMap::new(),
             order: vec![],
+            show_cur: false,
+            own_order: false,
             dirty: true,
             width: 0.0,
             cols,
@@ -165,7 +182,55 @@ impl GridView {
             anchor: None,
             expect: None,
             watching: vec![],
+            copy_menu: false,
+            sort,
+            vals: None,
+            vals_task: None,
         }
+    }
+
+    pub fn sort(&self) -> Sort {
+        self.sort
+    }
+
+    /// 並びを選ぶ（いちばん上から見せる）。
+    pub fn set_sort(&mut self, s: Sort, cx: &mut Context<Self>) {
+        self.sort = s;
+        set_pref(cx, "gridSort", s.key());
+        self.scroll_y(0.0);
+        self.dirty = true;
+        cx.notify();
+    }
+
+    /// 並べ替えの値を読む（値の順のときだけ。同じロット・まとまりなら 1 度だけ）。
+    fn load_vals(&mut self, cx: &mut Context<Self>) {
+        let m = model(cx).read(cx);
+        let (Sort::By(..), Some(lot), Some(g), gen, true) =
+            (self.sort, m.lot.clone(), m.group.clone(), m.gen, m.phase.link == crate::model::Ph::Done)
+        else {
+            return;
+        };
+        if self.vals.as_ref().is_some_and(|v| v.0 == gen && v.1 == g) {
+            return;
+        }
+        self.vals = Some((gen, g.clone(), HashMap::new()));
+        let t = crate::api::api(cx).get(cx, "/api/imgsort", crate::api::q(&[("lot", &lot.path), ("g", &g)]));
+        self.vals_task = Some(cx.spawn(async move |this, cx| {
+            let Ok(v) = t.await else { return };
+            let _ = this.update(cx, |me, cx| {
+                let map = v.as_object().into_iter().flatten().map(|(k, v)| (k.clone(), [v[0].as_f64(), v[1].as_f64(), v[2].as_f64()]));
+                me.vals = Some((gen, g, map.collect()));
+                me.dirty = true;
+                cx.notify();
+            });
+        }));
+    }
+
+    /// 値の順の並び（値がまだ・無いロットは None＝CAB 順のまま）。
+    fn by_value(&self, items: &[Item], k: usize, desc: bool) -> Option<Vec<usize>> {
+        let (_, _, map) = self.vals.as_ref().filter(|v| !v.2.is_empty())?;
+        let vals: Vec<Option<sort::Vals>> = items.iter().map(|it| map.get(&it.mkey()).copied()).collect();
+        Some(sort::order(&vals, k, desc))
     }
 
     /// 札・並び（仕分け）・転写候補の数が変わった: 行を作り直して描き直す。仕分け・転写の係はその部を notify すればよい（一覧が見ている）。
@@ -205,6 +270,7 @@ impl GridView {
                     self.need = None;
                 }
                 self.dirty = true;
+                self.show_cur |= matches!(e, ModelEvent::ShownChanged) && !std::mem::take(&mut self.own_order);
                 cx.notify();
             }
             ModelEvent::Selected => {
@@ -235,6 +301,9 @@ impl GridView {
             let (Some(&top), Some(sz)) = (self.tops.get(*r), self.sizes.get(*r)) else { return };
             let view = f32::from(self.scroll.bounds().size.height) - SELECT_BAR_ROOM;
             let (y, bottom) = (self.y(), top + f32::from(sz.height));
+            // 先頭の段なら、その上の見出しまで見せる
+            let head = !matches!(self.rows.first(), Some(Row::Cards(_)));
+            let top = if *r <= head as usize { 0.0 } else { top };
             if top < y {
                 self.scroll_y(top);
             } else if view > 0.0 && bottom > y + view {
@@ -347,6 +416,27 @@ impl GridView {
     // ------------------------------------------------------------ 行を作る
     fn rebuild(&mut self, cx: &mut Context<Self>) {
         self.dirty = false;
+        self.load_vals(cx);
+        // 並び（全部の画像の番号）: ← → の送り・拡大の窓・印刷も同じ順に従うよう、model にも渡す
+        let groups = if self.sort == Sort::Group { classify::group_order(cx) } else { None };
+        let seq = {
+            let m = model(cx).read(cx);
+            match (self.sort, &groups) {
+                (_, Some(ord)) => {
+                    let mut its: Vec<usize> = (0..m.items.len()).collect();
+                    its.sort_by_cached_key(|&i| ord.get(&m.items[i].mkey()).copied().unwrap_or(usize::MAX));
+                    Some(its)
+                }
+                (Sort::By(k, desc), _) => self.by_value(&m.items, k, desc),
+                _ => None,
+            }
+        };
+        if model(cx).read(cx).seq.as_deref() != seq.as_ref() {
+            model(cx).update(cx, |m, _| m.seq = seq.map(Arc::new));
+            // 何枚目か（画像情報・拡大の窓の見出し）を、新しい並びで数え直させる
+            self.own_order = true;
+            cx.defer(|cx| model(cx).update(cx, |_, cx| cx.emit(ModelEvent::ShownChanged)));
+        }
         let m = model(cx).read(cx);
         let mut rows = vec![];
         let mut spots: Vec<Spot> = vec![];
@@ -361,14 +451,10 @@ impl GridView {
             }
             order.extend_from_slice(its);
         };
-        if let Some(ord) = classify::group_order(cx) {
+        if let Some(ord) = groups {
             // グループ順（仕分け）: CAB の見出しの代わりに群の見出し（記号・名前・枚数・CAB ごとの内訳）を置き、グループの順に並べる
             // （グループに入らない画像は「未分類」として後ろ）。中身の無い群は見出しも出さない
-            let mut its: Vec<(usize, usize)> = (0..m.items.len())
-                .filter(|&i| m.shown(&m.items[i]))
-                .map(|i| (ord.get(&m.items[i].mkey()).copied().unwrap_or(usize::MAX), i))
-                .collect();
-            its.sort_unstable();
+            let its: Vec<(usize, usize)> = m.listed().map(|i| (ord.get(&m.items[i].mkey()).copied().unwrap_or(usize::MAX), i)).collect();
             for (band, chunk) in its.chunk_by(|a, b| a.0 / classify::GROUP_STRIDE == b.0 / classify::GROUP_STRIDE).enumerate() {
                 let members: Vec<usize> = chunk.iter().map(|x| x.1).collect();
                 if let Some((mark, color, name)) = classify::group_head(chunk[0].0 / classify::GROUP_STRIDE, cx) {
@@ -385,6 +471,10 @@ impl GridView {
                 }
                 push_cards(&mut rows, &mut spots, &mut order, band, &members);
             }
+        } else if m.seq.is_some() {
+            // 値の順: CAB をまたいで 1 続きに並べる（値はカードの見出しの右。順の名前は一覧の頭の段）
+            let its: Vec<usize> = m.listed().collect();
+            push_cards(&mut rows, &mut spots, &mut order, 0, &its);
         } else {
             let g = m.group.clone().unwrap_or_default();
             let mut by_rank: HashMap<usize, Vec<usize>> = HashMap::new();
@@ -662,8 +752,7 @@ impl GridView {
     pub fn report_targets(&self, cx: &App) -> (Vec<usize>, bool) {
         let m = model(cx).read(cx);
         let cur = m.current().map(Item::mkey);
-        let shown: Vec<usize> =
-            if self.order.is_empty() { (0..m.items.len()).filter(|&i| m.shown(&m.items[i])).collect() } else { self.order.clone() };
+        let shown: Vec<usize> = if self.order.is_empty() { m.listed().collect() } else { self.order.clone() };
         if !self.picked.is_empty() || cur.is_some() {
             let sel: Vec<usize> = shown.iter().copied().filter(|&i| self.picks(&m.items[i], cur.as_deref())).collect();
             if !sel.is_empty() {
@@ -676,7 +765,7 @@ impl GridView {
     /// 選びの帯（画像を選ぶと一覧の下に浮く）: 何枚を選んでいるか・印刷・PDF（主）・大きく見る・選びを解く。
     /// 選んでいないときは出さない。表示中の全部を渡す入口は、絞りの帯の右端の「⎙ 印刷」の 1 か所だけ（この帯には置かない。
     /// 同じ「表示中すべて」の入口を 2 か所に出さない）。
-    fn select_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn select_bar(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let m = model(cx).read(cx);
         if m.lot.is_none() || m.view != View::Grid {
             return None;
@@ -699,13 +788,61 @@ impl GridView {
                 let picks: Vec<report::Pick> = its.iter().filter_map(|&i| items.get(i)).map(report::Pick::from).collect();
                 report::open_from(&lot, picks, "選んだ画像", w, cx);
             });
-        let big = btn("selBig", "⤢ 大きく見る")
+        // 狭いときは、従のボタンの字を短くして帯をはみ出させない（説明は指を乗せると出る）
+        let slim = self.width > 0.0 && self.width < 720.0;
+        let big = btn("selBig", if slim { "⤢ 拡大" } else { "⤢ 大きく見る" })
             .bg(rgb(pal::HEAD))
             .border_color(rgb(pal::HEAD_LINE))
             .text_color(rgb(pal::PANE))
             .tooltip(tip("選んでいる画像を拡大の窓で開く（ダブルクリック・Enter と同じ。窓の中で ← → で送る）"))
             .on_click(|_, _, cx| views(cx).viewer.update(cx, |v, cx| v.show(cx)));
-        let clear = btn("selClear", "✕ 選びを解く")
+        let dark = |b: gpui::Stateful<gpui::Div>| b.bg(rgb(pal::HEAD)).border_color(rgb(pal::HEAD_LINE)).text_color(rgb(pal::PANE));
+        let menu = [
+            ("画像と情報を 1 枚の絵で（Ctrl+C）", clip::Do::Copy),
+            ("いまの 1 枚だけ（検査の画像そのまま・原寸）", clip::Do::CopyPlain),
+            ("値の表（Excel に貼ると表になる）", clip::Do::CopyValues),
+        ];
+        let opts = menu.into_iter().enumerate().map(|(i, (t, what))| {
+            select_opt(("selCopyO", i), t, false).on_click(cx.listener(move |me, _, w, cx| {
+                me.copy_menu = false;
+                cx.notify();
+                clip::run(what, w, cx);
+            }))
+        });
+        let me2 = cx.entity();
+        let copy = div()
+            .flex()
+            .child(
+                dark(btn("selCopy", "⧉ コピー"))
+                    .rounded_r_none()
+                    .tooltip(tip(
+                        "選んだ画像を、ロット・欠陥の情報・所見と一緒の 1 枚の絵にしてコピー（Ctrl+C。メール・Excel に Ctrl+V で貼れます）",
+                    ))
+                    .on_click(|_, w, cx| clip::run(clip::Do::Copy, w, cx)),
+            )
+            .child(select_field(
+                window,
+                dark(btn("selCopyMenu", "▾")).px(u(6.)).rounded_l_none().border_l_0().tooltip(tip("コピーの種類を選ぶ")).on_click(
+                    cx.listener(|me, _, _, cx| {
+                        me.copy_menu = !me.copy_menu;
+                        cx.notify();
+                    }),
+                ),
+                self.copy_menu,
+                "selCopyList",
+                300.,
+                opts.collect(),
+                move |_, cx| {
+                    me2.update(cx, |me, cx| {
+                        me.copy_menu = false;
+                        cx.notify();
+                    })
+                },
+            ));
+        let save = dark(btn("selSave", "⤓ 保存"))
+            .tooltip(tip("選んだ画像を、情報と一緒の絵（PNG）で保存（2 枚以上は、選んだフォルダに 1 枚ずつ）"))
+            .on_click(|_, w, cx| clip::run(clip::Do::Save, w, cx));
+        let clear = btn("selClear", if slim { "✕ 解く" } else { "✕ 選びを解く" })
             .bg(rgb(pal::HEAD))
             .border_color(rgb(pal::HEAD_LINE))
             .text_color(rgb(pal::PANE))
@@ -752,6 +889,8 @@ impl GridView {
                                 .child("枚を選択中"),
                         )
                         .child(sep())
+                        .child(copy)
+                        .child(save)
                         .child(print)
                         .child(sep())
                         .child(big)
@@ -880,7 +1019,8 @@ impl GridView {
                 })
                 .into_any_element()
         });
-        let tag = classify::card_tag(&key, cx);
+        let value = self.sort.value(self.vals.as_ref().and_then(|v| v.2.get(&key))).filter(|_| mh.read(cx).seq.is_some());
+        let tag = classify::card_tag(&key, value.is_some(), cx);
         let title = det.as_ref().map(|m| format!("{} / {}", m["sname"].as_str().unwrap_or(""), m["kname"].as_str().unwrap_or("")));
         let drag = self.drag_of(&it, cur.as_deref(), &mh.read(cx).items);
         let data = card::CardData {
@@ -893,6 +1033,8 @@ impl GridView {
             lines: self.lines,
             selected,
             tag,
+            value,
+            note: crate::marks::note_tag(&it.g, &key, cx).map(|t| t.into_any_element()),
         };
         let el = card::card(data, SharedString::from(format!("card-{i}")), badge, cx)
             .id(("card", i))
@@ -1061,11 +1203,34 @@ impl Render for GridView {
         }
         if self.dirty {
             self.rebuild(cx);
+            // 絞りが変わった: 並べ直した後の位置で、選んでいる画像を見せる（前の送りのまま途中から見せない）
+            if std::mem::take(&mut self.show_cur) {
+                self.reveal(cx);
+            }
         }
         self.drop_passed(cx);
         let narrowed_empty = self.rows.is_empty() && model(cx).read(cx).narrowed();
-        let bar = self.select_bar(cx);
+        let bar = self.select_bar(window, cx);
         let rows = self.rows.clone();
+        // 一覧の頭（送っても残る）: 並べる・いまの順・印刷
+        let slim = views(cx).card_zone.read(cx).slim();
+        let top = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(u(6.))
+            .px(u(12.))
+            .py(u(2.))
+            .border_b_1()
+            .border_color(rgb(pal::LINE))
+            .whitespace_nowrap()
+            .text_size(u(fs::SM))
+            .text_color(rgb(pal::SUB))
+            .child("並び")
+            .child(sort_seg(self.sort, cx))
+            .when(!slim && matches!(self.sort, Sort::By(..)), |d| d.child(format!("{}・もう一度押すと逆順", self.sort.label())))
+            .child(div().flex_1())
+            .children(print_shown_button(cx));
         div()
             .id("grid")
             .relative()
@@ -1074,6 +1239,7 @@ impl Render for GridView {
             .size_full()
             .min_h_0()
             .child(probe)
+            .child(top)
             .when(narrowed_empty, |d| d.child(empty("当てはまる画像がありません")))
             .child(
                 v_virtual_list(cx.entity(), "gridList", self.sizes.clone(), move |g, range, _, cx| {
@@ -1108,8 +1274,34 @@ impl GridToolbar {
     }
 }
 
+/// 並びを横に並べたボタンで。面積などは、もう一度押すと向きが逆になる（表の見出しと同じ）。
+fn sort_seg(now: Sort, cx: &App) -> gpui::Div {
+    let mut b = vec![("cab", "CAB", Sort::Cab, Sort::Cab, "CAB の順（取り込んだ順）")];
+    if classify::has_groups(cx) {
+        b.push(("group", "グループ", Sort::Group, Sort::Group, "仕分けのグループごと"));
+    }
+    b.push(("area", "面積", Sort::By(0, true), Sort::By(0, false), "面積の大きい順。もう一度押すと小さい順"));
+    b.push(("y", "長さ位置", Sort::By(1, false), Sort::By(1, true), "長さ位置の順。もう一度押すと末尾から"));
+    b.push(("x", "幅位置", Sort::By(2, false), Sort::By(2, true), "幅位置の順（OS から）。もう一度押すと DS から"));
+    seg().children(b.into_iter().enumerate().map(|(i, (k, name, first, second, help))| {
+        let on = now == first || now == second;
+        // 向きの印（▼ 大きい・後ろから、▲ 小さい・手前から）。選んでいない物には、押したときの向きを薄く出す
+        let shown = if on { now } else { first };
+        let dir = match shown {
+            Sort::By(_, desc) => Some(div().text_size(u(fs::XS)).when(!on, |d| d.opacity(0.6)).child(if desc { "▼" } else { "▲" })),
+            _ => None,
+        };
+        let label = div().flex().items_center().gap(u(3.)).child(name).children(dir);
+        seg_btn(SharedString::from(format!("sortb-{k}")), label, on)
+            .px(u(8.))
+            .when(i == 0, |d| d.border_l_0())
+            .tooltip(tip(format!("{help}。← → の送り・拡大の窓・印刷も、この順に従います")))
+            .on_click(move |_, _, cx| views(cx).grid.update(cx, |g, cx| g.set_sort(if now == first { second } else { first }, cx)))
+    }))
+}
+
 impl Render for GridToolbar {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let grid: Entity<GridView> = views(cx).grid.clone();
         if self.watching.is_none() {
             self.watching = Some(cx.observe(&grid, |_, _, cx| cx.notify()));
@@ -1160,6 +1352,16 @@ impl Render for GridToolbar {
 /// 選んでいないときも届く印刷の入口（絞りの帯の右端、表示中の枚数の隣。filters の FilterBar が置く）。選びに依らず、
 /// 一覧に見えている画像を全部渡す（選んだ画像だけを渡すのは、選ぶと出る下の選びの帯）。1280 幅でも帯が折れない短い字にし、
 /// 何枚を渡すかは隣の枚数と字の説明で示す。画像一覧のときだけ。
+/// 1 枚まとめの入口。
+pub fn summary_button(slim: bool, cx: &App) -> Option<gpui::Stateful<gpui::Div>> {
+    model(cx).read(cx).lot.as_ref()?;
+    Some(
+        crate::views::filters::fbtn("fSummary", if slim { "▤ まとめ" } else { "▤ 1 枚まとめ" })
+            .tooltip(tip("このロットの MAP・分類別の件数・転写とピッチの候補・代表画像・所見を、A4 1 枚にまとめて PDF に保存・印刷する"))
+            .on_click(|_, w, cx| report::open_summary(w, cx)),
+    )
+}
+
 pub fn print_shown_button(cx: &App) -> Option<gpui::Stateful<gpui::Div>> {
     let m = model(cx).read(cx);
     if m.view != View::Grid || m.lot.is_none() {
@@ -1180,7 +1382,7 @@ pub fn print_shown_button(cx: &App) -> Option<gpui::Stateful<gpui::Div>> {
             .on_click(move |_, w, cx| {
                 // 押したときに見えている物を渡す
                 let m = model(cx).read(cx);
-                let picks: Vec<report::Pick> = m.items.iter().filter(|it| m.shown(it)).map(report::Pick::from).collect();
+                let picks: Vec<report::Pick> = m.listed().map(|i| report::Pick::from(&m.items[i])).collect();
                 report::open_from(&lot, picks, "表示中の画像", w, cx);
             }),
     )
@@ -1220,6 +1422,8 @@ pub fn scenes() -> Vec<Scene> {
             },
             settle_ms: 1500,
         },
+        // 幅位置の順に並べた所
+        Scene { name: "grid-sort", run: |_, cx| views(cx).grid.update(cx, |g, cx| g.set_sort(Sort::By(2, false), cx)), settle_ms: 1500 },
         Scene { name: "grid-cols3", run: three_cols, settle_ms: 800 },
         // 選びを解いた（選びの帯が消える）
         Scene {

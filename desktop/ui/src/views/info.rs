@@ -100,18 +100,14 @@ impl Render for SummaryBar {
             .flex_wrap()
             .items_center()
             .gap(u(4.))
-            .mx(u(10.))
-            .mt(u(6.))
-            .min_h(u(32.))
             .px(u(6.))
-            .py(u(4.))
+            .py(u(2.))
             .bg(rgb(pal::PANE))
             .relative()
             .border_1()
             .border_color(gpui::transparent_black())
             .rounded(u(4.))
             .tooltip(tip("ロットサマリ（ロット情報をここへドラッグ）"))
-            .child(crate::widgets::zone_frame(pal::LINE, false))
             .child(div().mr(u(2.)).text_size(u(fs::XS)).text_color(rgb(pal::SUB)).font_weight(FontWeight::BOLD).child("サマリ"))
             .children(chips);
         drop_target(z, "summary")
@@ -127,8 +123,8 @@ pub struct CardZone {
 }
 
 /// ツールバーの段がこれより狭いときは、画像表示の枠を 2 段目の全幅に置く（横に置くと札の枠が細くなり、何段にも折れる）。
-/// 1 段目の切り替え・列（約 600）の横に、札が 3 段ほどで入る幅（400）が残るか。
-const ZONE_BESIDE: f32 = 1000.0;
+/// 1 段目の切り替え・列（約 720）の横に、札が 3 段ほどで入る幅（400）が残るか。
+const ZONE_BESIDE: f32 = 1120.0;
 
 impl CardZone {
     pub fn new(_window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -140,6 +136,10 @@ impl CardZone {
         })
         .detach();
         CardZone { row_w: Default::default() }
+    }
+    /// 中央の欄が狭いか（帯のボタンの字を短くする）。
+    pub fn slim(&self) -> bool {
+        (0.1..780.0).contains(&self.row_w.get())
     }
 }
 
@@ -169,10 +169,12 @@ impl Render for CardZone {
 // ---------------------------------------------------------------- 画像情報
 
 /// 画像情報（右のブロック。選んだ画像の欠陥の値・画像の項目。画像の項目をここへドラッグ）。
-pub struct ImageInfo {}
+pub struct ImageInfo {
+    note: gpui::Entity<crate::marks::NoteBox>,
+}
 
 impl ImageInfo {
-    pub fn new(_window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let m = model(cx);
         cx.subscribe(&m, |_, _, e, cx| {
             if redraw_on(e) {
@@ -180,7 +182,7 @@ impl ImageInfo {
             }
         })
         .detach();
-        ImageInfo {}
+        ImageInfo { note: cx.new(|cx| crate::marks::NoteBox::new(window, cx)) }
     }
 }
 
@@ -270,6 +272,7 @@ impl Render for ImageInfo {
                 if d["head"].is_object() {
                     body = body.child(defect_head(&d["head"]));
                 }
+                body = body.child(self.note.clone());
                 body = body.child(div().flex().flex_col().flex_none().children(image_rows(true, cx)));
                 if d["detect_index"].is_null() {
                     body = body.child(
