@@ -2,6 +2,7 @@
 //!
 //! Python と同じ書き方は `pyfmt`、JavaScript の数の字は `formula::js_num`、書式コードは `numfmt`。
 
+use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 
 /// 値の字（字はそのまま・null は空・ほかは JSON の字）。
@@ -11,6 +12,11 @@ pub fn text_of(v: &Value) -> String {
         Value::Null => String::new(),
         v => v.to_string(),
     }
+}
+
+/// 字か数（読み込んだ設定に数が入っていても字として読む。serde の deserialize_with に使う）。
+pub fn de_text<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    Value::deserialize(d).map(|v| text_of(&v))
 }
 
 /// 値の字（`text_of` と同じ。数だけは `num_text` の書き方: 2.0 は「2」）。

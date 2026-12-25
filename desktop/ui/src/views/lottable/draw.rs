@@ -391,8 +391,12 @@ impl LotTable {
         let filtered = self.qs.as_ref().is_some_and(|q| q.filters_column(c, &self.cols));
         let locked = locks.iter().any(|k| k == c);
         let lotc = c == self.lot_col;
-        let label = self.head_text(c, t.label(c));
+        let label = self.th_text(t, c);
         let facts = [
+            t.conv_of(c).map(|d| {
+                let how = if d.add.is_some() { "作った列" } else { "読み替えた値" };
+                format!("⇄ 変換表「{}」で{how}です（右クリックで開けます）", d.table)
+            }),
             mark.filter(|_| self.qs.is_some()).map(|(i, d, n)| {
                 format!(
                     "― 並べ替え{}: {}",
@@ -801,6 +805,10 @@ impl LotTable {
                 } else {
                     item("cm-group".into(), format!("この列でまとめる（{}段目に足す）", n + 1), "group".into(), n < arrange::MAX_LEVELS, cx)
                 }
+            })
+            .when_some(self.conv_word(&t, &c), |d, w| {
+                // 値の読み替え（変換表。作る・いま当たっている表を開く）
+                d.child(item("cm-conv".into(), w, "conv".into(), true, cx))
             })
             .child(cap(format!("幅: {mode}")))
             .child(item("cm-auto".into(), "幅を内容に合わせる（自動）".into(), "auto".into(), true, cx))

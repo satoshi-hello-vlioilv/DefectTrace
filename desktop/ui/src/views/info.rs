@@ -51,19 +51,27 @@ fn redraw_on(e: &ModelEvent) -> bool {
 /// サマリの項目（id・名前・値）。
 pub fn summary_items(cx: &App) -> Vec<(String, String, String)> {
     let m = model(cx).read(cx);
-    if m.lot_info.is_none() {
-        return vec![];
-    }
-    let (a, b): (Vec<Value>, Vec<Value>) =
-        m.lot_pins("summary").into_iter().partition(|p| pins::is_ini(p["id"].as_str().unwrap_or(""), cx));
-    a.iter()
-        .chain(&b)
+    in_order(m.lot_pins("summary"), cx)
+        .iter()
         .map(|p| {
             let (id, label, value, num) = item(p);
             let v = pin_text(&id, &value, num, cx);
             (id, label, if v.is_empty() { "—".into() } else { v })
         })
         .collect()
+}
+
+/// ロットの値が届くまでの、サマリに並ぶ予定の項目（id・名前）。
+pub fn summary_plan(cx: &App) -> Vec<(String, String)> {
+    let pins = model(cx).read(cx).pins.iter().filter(|p| p["place"] == "summary").cloned().collect();
+    in_order(pins, cx).iter().map(item).map(|(id, label, ..)| (id, label)).collect()
+}
+
+/// サマリの並び: 初期値の項目が先・足した項目が後
+fn in_order(pins: Vec<Value>, cx: &App) -> Vec<Value> {
+    let (mut a, b): (Vec<Value>, Vec<Value>) = pins.into_iter().partition(|p| pins::is_ini(p["id"].as_str().unwrap_or(""), cx));
+    a.extend(b);
+    a
 }
 
 // ---------------------------------------------------------------- 画像情報

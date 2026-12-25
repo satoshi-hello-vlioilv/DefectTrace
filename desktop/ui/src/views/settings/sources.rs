@@ -615,7 +615,7 @@ impl SettingsWindow {
             .gap(u(8.))
             .px(u(22.))
             .py(u(8.))
-            .rounded_b(u(12.))
+            .rounded_br(u(12.))
             .border_t_1()
             .border_color(rgb(pal::LINE))
             .bg(rgb(pal::SURFACE_2))

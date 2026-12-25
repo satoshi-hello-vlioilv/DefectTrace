@@ -17,6 +17,7 @@ use crate::views::{classify, info, lotnav, pins, views, Scene};
 use crate::widgets::{dismiss, float_below, hint, measure, seg, seg_btn, tip, Face, Ruler};
 use gpui::prelude::*;
 use gpui::{div, px, rgb, AnyElement, App, Context, Div, SharedString, Stateful, Subscription, Window};
+use std::collections::HashMap;
 use std::{cell::Cell, rc::Rc};
 
 /// 見方（id・見方・名前・説明）
@@ -272,6 +273,10 @@ pub struct LotCard {
     fits: bool,
     /// サマリの札の幅
     ws: Vec<f32>,
+    /// 前のロットのサマリの値（id → 字）。次のロットの値が届くまで、同じ段の数だけ場所を取っておく
+    last: HashMap<String, String>,
+    /// 木の欄の幅（札をまだ描いていない初めのコマは、これで組む）
+    room: f32,
     w: Rc<Cell<f32>>,
     h: Rc<Cell<f32>>,
     ruler: Ruler,
@@ -282,12 +287,21 @@ impl LotCard {
         cx.subscribe(&model(cx), |_, _, _, cx| cx.notify()).detach();
         let marks = crate::marks::marks(cx);
         cx.observe(&marks, |_, _, cx| cx.notify()).detach();
-        LotCard { fits: true, ws: vec![], w: Default::default(), h: Default::default(), ruler: Ruler::default() }
+        LotCard {
+            fits: true,
+            ws: vec![],
+            last: HashMap::new(),
+            room: 0.,
+            w: Default::default(),
+            h: Default::default(),
+            ruler: Ruler::default(),
+        }
     }
 
     /// 木の欄の余り（木・ほかのブロックに要る高さを除いた分）と幅を受け取る。札に要る高さ: 名前と印の段 54 ＋ サマリの段 22 ずつ。
     /// 置き場が変わるときは、木と中央も描き直す。
     pub fn set_room(&mut self, spare: f32, width: f32, cx: &mut Context<Self>) {
+        self.room = width;
         let fits = spare >= 54. + 22. * rows(&self.ws, width - 16.) as f32;
         if std::mem::replace(&mut self.fits, fits) != fits {
             cx.defer(|cx| cx.refresh_windows());
@@ -309,8 +323,17 @@ impl LotCard {
     }
 
     /// サマリの札（外す・並べ替えるのは札の上で）。幅は覚えておく（1 段に入るか・木の上に何段要るか）。
+    /// 値が届くまでは、前のロットの値の長さで場所だけ取る（届いたとき、下の木と一覧が押し下げられない）。
     fn summary(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let items = info::summary_items(cx);
+        let ready = model(cx).read(cx).lot_info.is_some();
+        let items = if ready {
+            let got = info::summary_items(cx);
+            self.last = got.iter().map(|(id, _, v)| (id.clone(), v.clone())).collect();
+            got
+        } else {
+            let kept = |id: &str| self.last.get(id).cloned().unwrap_or_else(|| "0000.00".into());
+            info::summary_plan(cx).into_iter().map(|(id, l)| (id.clone(), l, kept(&id))).collect()
+        };
         self.ws = items
             .iter()
             .map(|(id, l, v)| {
@@ -322,7 +345,17 @@ impl LotCard {
         if items.is_empty() {
             return vec![hint("ロット情報の項目をここへドラッグ").into_any_element()];
         }
-        items.into_iter().map(|(id, l, v)| pins::chip(&id, &l, Some(v), "summary", true, cx)).collect()
+        items
+            .into_iter()
+            .map(|(id, l, v)| {
+                let c = pins::chip(&id, &l, Some(v), "summary", true, cx);
+                if ready {
+                    c
+                } else {
+                    div().opacity(0.).child(c).into_any_element()
+                }
+            })
+            .collect()
     }
 }
 
@@ -356,7 +389,7 @@ impl Render for LotCard {
             return div().into_any_element();
         }
         let on_tree = self.on_tree(cx);
-        let w = self.w.get().max(1.);
+        let w = if self.w.get() > 0. { self.w.get() } else { self.room.max(1.) };
         let row = || div().flex().items_center().whitespace_nowrap();
         // 送りのボタンの字（新しい方・古い方）は、右が空いている札でだけ
         let words = on_tree && w >= 300.;

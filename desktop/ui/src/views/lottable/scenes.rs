@@ -382,6 +382,18 @@ pub fn scenes() -> Vec<Scene> {
             settle_ms: 2000,
         },
         Scene {
+            name: "quality-conv",
+            // 変換表が当たった表と、見出しの右クリック（変換表を開く）
+            run: |_, cx| {
+                crate::views::settings::demo_convs(cx);
+                on_quality(cx, |t, cx| {
+                    t.menu = Some(HeadMenu { col: "処置".into(), at: point(px(640.), px(230.)) });
+                    cx.notify();
+                });
+            },
+            settle_ms: 2600,
+        },
+        Scene {
             name: "lot-group",
             // ロット表を 2 列目の値でまとめた（見出し行）
             run: |_, cx| {

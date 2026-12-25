@@ -1,7 +1,7 @@
 //! 使用状況（数の札 → 絞り込み → PC の表）・版の行き渡り・更新を促す相手・使用の履歴（日ごとの使った PC の数 → PC で絞る → 表 → 記録を残す日数）。
 
 use super::*;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 /// 表の幅（状態・PC 名・ログイン名・〈版は残り〉・最後・回数・時間・操作）。
 const W_STATE: f32 = 140.;
@@ -10,7 +10,6 @@ const W_LOGIN: f32 = 130.;
 const W_LAST: f32 = 120.;
 const W_COUNT: f32 = 150.;
 /// 更新を促す相手の版の欄
-const W_VER: f32 = 130.;
 /// 操作の 3 つ（更新を促す・履歴・記録を消す）は、出さない物も場所を取って同じ位置に並べる
 const W_NUDGE: f32 = 96.;
 const W_HIST: f32 = 72.;
@@ -48,20 +47,38 @@ impl SettingsWindow {
     fn nudge_btn(&self, r: &Value, w: f32, cx: &mut Context<Self>) -> Stateful<Div> {
         let key = s(&r["key"]);
         let (pc, login) = (s(&r["pc"]), s(&r["login"]));
-        op_btn(SharedString::from(format!("nudge-{key}")), if r["nudged"].is_object() { "再度促す" } else { "更新を促す" }, true, w)
+        op_btn(SharedString::from(format!("nudge-{key}")), if r["nudged"].is_object() { "再度促す" } else { "更新を促す" }, false, w)
+            .text_color(rgb(pal::ACC))
+            .border_color(rgb(0xb7cbe6))
             .on_click(cx.listener(move |me, _, _, cx| {
                 let msg = format!("{pc}（{login}）に更新のお願いを出しました（その PC の画面に帯が出ます）");
                 me.post("/api/presence/nudge", json!({"key": key}), cx, move |_| msg);
             }))
     }
 
-    pub(super) fn fleet_page(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    /// 要更新の PC にまとめて促す（まだ頼んでいない PC だけ。全部に頼んであれば、もう一度）
+    pub(super) fn nudge_all(&mut self, cx: &mut Context<Self>) {
+        let rows = self.fleet.iter().flat_map(|f| f["rows"].as_array().into_iter().flatten()).filter(|r| r["behind"] == true);
+        let (old, new): (Vec<_>, Vec<_>) = rows.map(|r| (s(&r["key"]), r["nudged"].is_object())).partition(|x| x.1);
+        let keys = if new.is_empty() { old } else { new };
+        let n = keys.len();
+        for (key, _) in keys {
+            self.post("/api/presence/nudge", json!({"key": key}), cx, move |_| {
+                format!("{n} 台に更新のお願いを出しました（その PC の画面に帯が出ます）")
+            });
+        }
+    }
+
+    pub(super) fn fleet_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(f) = self.fleet.clone() else { return sub("読んでいます…").into_any_element() };
         if let Some(e) = f["error"].as_str() {
             return err_text(format!("使用状況を読めません: {e}")).into_any_element();
         }
         let c = &f["counts"];
         let n = |k: &str| c[k].as_u64().unwrap_or(0);
+        // 狭い窓では、ログイン名を PC 名の下に置き、版の札が切れずに入る幅を空ける
+        let tight = narrow(window);
+        let (w_state, w_last, w_count) = if tight { (112., 96., 130.) } else { (W_STATE, W_LAST, W_COUNT) };
         let latest = s(&f["latest"]);
         let my_key = s(&self.me["key"]);
         let kpi = |label: String, val: String, warn: bool| {
@@ -113,12 +130,12 @@ impl SettingsWindow {
             .collect();
         let head = trow(
             vec![
-                (Some(W_STATE), false, th("状態")),
-                (Some(W_PC), false, th("PC 名")),
-                (Some(W_LOGIN), false, th("ログイン名")),
+                (Some(w_state), false, th("状態")),
+                (Some(W_PC), false, th(if tight { "PC 名・ログイン名" } else { "PC 名" })),
+                (Some(if tight { 0. } else { W_LOGIN }), false, th(if tight { "" } else { "ログイン名" })),
                 (None, false, th("版")),
-                (Some(W_LAST), false, th("最後")),
-                (Some(W_COUNT), true, th("回数・時間")),
+                (Some(w_last), false, th("最後")),
+                (Some(w_count), true, th("回数・時間")),
                 (Some(W_OPS), false, th("")),
             ],
             true,
@@ -178,13 +195,13 @@ impl SettingsWindow {
                 });
             let row = trow(
                 vec![
-                    (Some(W_STATE), false, state(active).into_any_element()),
-                    (Some(W_PC), false, pc.into_any_element()),
-                    (Some(W_LOGIN), false, div().child(s(&r["login"])).into_any_element()),
+                    (Some(w_state), false, state(active).into_any_element()),
+                    (Some(W_PC), false, div().child(pc).when(tight, |d| d.child(sub(s(&r["login"])))).into_any_element()),
+                    (Some(if tight { 0. } else { W_LOGIN }), false, div().when(!tight, |d| d.child(s(&r["login"]))).into_any_element()),
                     (None, false, version.into_any_element()),
-                    (Some(W_LAST), false, div().child(if active { "いま".into() } else { ago(r["agoSec"].as_i64()) }).into_any_element()),
+                    (Some(w_last), false, div().child(if active { "いま".into() } else { ago(r["agoSec"].as_i64()) }).into_any_element()),
                     (
-                        Some(W_COUNT),
+                        Some(w_count),
                         true,
                         div()
                             .child(format!("{} 回・{}", r["sessions"].as_i64().unwrap_or(0), hours(r["totalSec"].as_i64().unwrap_or(0))))
@@ -211,103 +228,27 @@ impl SettingsWindow {
             .into_any_element()
     }
 
-    /// 版の行き渡り（版ごとの台数の帯と凡例）。
-    pub(super) fn spread(f: &Value) -> AnyElement {
-        let rows = f["rows"].as_array().cloned().unwrap_or_default();
-        let latest = s(&f["latest"]);
-        let mut by: BTreeMap<String, usize> = BTreeMap::new();
-        for r in &rows {
-            *by.entry(s(&r["version"])).or_default() += 1;
-        }
-        let mut vs: Vec<(String, usize)> = by.into_iter().collect();
-        // 新しい版を先に（字の順で比べる。版 4.14 と同じ）
-        vs.sort_by(|a, b| b.0.cmp(&a.0));
-        let kind = |v: &str| -> (u32, &'static str) {
-            if v == latest {
-                (0x2e7d5b, "配っている版")
-            } else if rows.iter().any(|r| s(&r["version"]) == v && r["behind"] == true) {
-                (0xc0563f, "要更新")
-            } else {
-                (dev::BAR, "開発者が試している版")
-            }
-        };
-        let bar = div().flex().h(u(14.)).gap(px(2.)).rounded(u(4.)).overflow_hidden().children(vs.iter().map(|(v, n)| {
-            let mut d = div().id(SharedString::from(format!("bar-{v}"))).h_full().bg(rgb(kind(v).0)).tooltip(tip(format!("{v}・{n} 台")));
-            d.style().flex_grow = Some(*n as f32);
-            d.style().flex_basis = Some(px(0.).into());
-            d
-        }));
-        let legend = div().flex().flex_wrap().gap_x(u(16.)).gap_y(u(6.)).mt(u(8.)).children(vs.iter().map(|(v, n)| {
-            let (c, t) = kind(v);
-            div()
-                .flex()
-                .items_center()
-                .gap(u(6.))
-                .whitespace_nowrap()
-                .child(div().size(u(10.)).rounded(px(2.)).bg(rgb(c)))
-                .child(ver(v.clone()))
-                .child(format!("{n} 台"))
-                .child(sub(t))
-        }));
-        card()
-            .flex_1()
-            .child(sec("版の行き渡り").child(sub(format!("記録のある {} 台", rows.len()))))
-            .child(bar)
-            .child(legend)
-            .into_any_element()
-    }
-
     /// 更新を促す相手（要更新の PC だけの表）。
     pub(super) fn behind_card(&self, f: &Value, cx: &mut Context<Self>) -> AnyElement {
-        let b: Vec<Value> = f["rows"].as_array().map(|a| a.iter().filter(|r| r["behind"] == true).cloned().collect()).unwrap_or_default();
-        let mut c = card().flex_1().child(sec("更新を促す相手").child(tag(Tag::Behind, format!("{} 台", b.len()))));
+        let b: Vec<&Value> = f["rows"].as_array().into_iter().flatten().filter(|r| r["behind"] == true).collect();
+        let c = card().child(sec("要更新の PC").child(tag(Tag::Behind, format!("{} 台", b.len()))));
         if b.is_empty() {
             return c.child(sub("要更新の PC はありません")).into_any_element();
         }
-        for r in &b {
+        c.children(b.into_iter().map(|r| {
             let active = r["active"] == true;
-            c = c.child(
-                trow(
-                    vec![
-                        (Some(120.), false, div().child(s(&r["pc"])).into_any_element()),
-                        (Some(90.), false, div().child(s(&r["login"])).into_any_element()),
-                        (
-                            // 版と「お願い済み 00:00」の札が切れずに入る幅
-                            Some(W_VER),
-                            false,
-                            div()
-                                .flex()
-                                .flex_col()
-                                .items_start()
-                                .gap(u(2.))
-                                .child(ver(s(&r["version"])))
-                                .children(Self::nudged(r))
-                                .into_any_element(),
-                        ),
-                        (
-                            None,
-                            false,
-                            // 状態と最後に使った時刻を 2 段に（窓の幅によらず同じ形。隣の「更新を促す」に重ねない）
-                            div()
-                                .flex()
-                                .flex_col()
-                                .min_w_0()
-                                .child(state(active))
-                                .child(div().text_color(rgb(pal::SUB)).child(if active {
-                                    "いま".into()
-                                } else {
-                                    ago(r["agoSec"].as_i64())
-                                }))
-                                .into_any_element(),
-                        ),
-                        (Some(W_NUDGE + 20.), true, self.nudge_btn(r, W_NUDGE, cx).into_any_element()),
-                    ],
-                    false,
-                )
-                .bg(rgb(0xfff7f5)),
-            );
-        }
-        c.into_any_element()
+            let at = if active { "いま".into() } else { ago(r["agoSec"].as_i64()) };
+            let how = div().flex().items_center().gap(u(10.)).child(state(active)).child(sub(at)).children(Self::nudged(r));
+            let cells = vec![
+                (Some(120.), false, div().child(s(&r["pc"])).into_any_element()),
+                (Some(90.), false, div().child(s(&r["login"])).into_any_element()),
+                (Some(84.), false, ver(s(&r["version"])).into_any_element()),
+                (None, false, how.into_any_element()),
+                (Some(W_NUDGE + 20.), true, self.nudge_btn(r, W_NUDGE, cx).into_any_element()),
+            ];
+            trow(cells, false).h(u(38.)).bg(rgb(0xfff7f5))
+        }))
+        .into_any_element()
     }
 
     // ------------------------------------------------------------ 使用の履歴

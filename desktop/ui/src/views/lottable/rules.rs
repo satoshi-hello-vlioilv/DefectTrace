@@ -12,23 +12,14 @@
 //! 形（JSON）は版 4.14 と同じ（書き出した表示列の設定・保存した組み立てをそのまま読める）。
 
 use super::formula::{self, cmp, truthy, V};
-use serde::{Deserialize, Deserializer, Serialize};
+pub use dt_core::text::de_text;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 /// 式で「この列」の値を指す名前（中身の式と同じ字）。
 pub use super::formula::SELF_KEY;
 /// かっこの入れ子は 3 段まで（読み取れる深さ）。
 pub const PAREN_MAX: usize = 3;
-
-/// 字か数（読み込んだ設定に数が入っていても読む）。
-pub fn de_text<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
-    Ok(match serde_json::Value::deserialize(d)? {
-        serde_json::Value::String(s) => s,
-        serde_json::Value::Null => String::new(),
-        serde_json::Value::Bool(b) => b.to_string(),
-        v => v.to_string(),
-    })
-}
 
 /// 条件の片側（この列・他の列・固定値・式）。
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

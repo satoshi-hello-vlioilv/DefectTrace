@@ -5,9 +5,9 @@
 use super::*;
 
 /// 表の幅（ログイン名・出どころ・最後に使った・PC・操作）。
-const W_NAME: f32 = 180.;
-const W_LAST: f32 = 120.;
-const W_OP: f32 = 120.;
+const W_NAME: f32 = 124.;
+const W_LAST: f32 = 104.;
+const W_OP: f32 = 118.;
 
 impl SettingsWindow {
     /// 名簿を読む。
@@ -90,49 +90,50 @@ impl SettingsWindow {
         };
 
         // ---- いまの決まり（帯）: だれでも開発者か・名簿の人だけか
-        let band =
-            if everyone {
-                div()
-                    .id("rolesEveryone")
-                    .flex()
-                    .flex_col()
-                    .gap(u(2.))
-                    .px(u(12.))
-                    .py(u(8.))
-                    .rounded(u(6.))
-                    .border_1()
-                    .border_color(rgb(pal::AMBER))
-                    .bg(rgb(pal::AMBER_SOFT))
-                    .text_color(rgb(pal::AMBER_INK))
-                    .child(
-                        div()
-                            .font_weight(FontWeight::BOLD)
-                            .child(format!("⚠ いまは名簿が空なので、使っている人はだれでも開発者です（{} 人）", seen.len().max(1))),
-                    )
-                    .child(div().text_size(u(fs::SM)).child(
-                        "下の「使っている人」から開発者にする人を選ぶと、名簿の人だけが開発者になります（あなたも名簿に入ります）。",
-                    ))
-                    .into_any_element()
-            } else {
-                div()
-                    .px(u(12.))
-                    .py(u(8.))
-                    .rounded(u(6.))
-                    .border_1()
-                    .border_color(rgb(pal::LINE))
-                    .bg(rgb(pal::SURFACE_2))
-                    .child(format!(
-                        "名簿の {} 人だけが開発者です。ほかの人は利用者（設定の窓は「この PC」だけ）です。",
-                        devs.len() + conf.iter().filter(|c| !is(&devs, c)).count()
-                    ))
-                    .into_any_element()
-            };
+        let band = if everyone {
+            div()
+                .id("rolesEveryone")
+                .flex()
+                .flex_col()
+                .gap(u(2.))
+                .px(u(12.))
+                .py(u(8.))
+                .rounded(u(6.))
+                .border_1()
+                .border_color(rgb(pal::AMBER))
+                .bg(rgb(pal::AMBER_SOFT))
+                .text_color(rgb(pal::AMBER_INK))
+                .child(
+                    div()
+                        .font_weight(FontWeight::BOLD)
+                        .child(format!("⚠ いまは名簿が空なので、使っている人はだれでも開発者です（{} 人）", seen.len().max(1))),
+                )
+                .child(
+                    div()
+                        .text_size(u(fs::SM))
+                        .child("「使っている人」から開発者にする人を選ぶと、名簿の人だけが開発者になります（あなたも名簿に入ります）。"),
+                )
+                .into_any_element()
+        } else {
+            div()
+                .px(u(12.))
+                .py(u(8.))
+                .rounded(u(6.))
+                .border_1()
+                .border_color(rgb(pal::LINE))
+                .bg(rgb(pal::SURFACE_2))
+                .child(format!(
+                    "名簿の {} 人だけが開発者です。ほかの人は利用者（設定の窓は「この PC」だけ）です。",
+                    devs.len() + conf.iter().filter(|c| !is(&devs, c)).count()
+                ))
+                .into_any_element()
+        };
 
         // ---- 開発者の名簿
         let head = trow(
             vec![
                 (Some(W_NAME), false, th("ログイン名")),
-                (None, false, th("どこで決めたか")),
+                (None, false, th("決めた所")),
                 (Some(W_LAST), false, th("最後に使った")),
                 (Some(W_OP), false, th("")),
             ],

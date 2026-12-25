@@ -12,12 +12,12 @@ use crate::theme::{fs, mono_font, pal, u};
 use crate::views::{views, Scene};
 use crate::widgets::{btn, btn_link, tip};
 use gpui::prelude::*;
-use gpui::{div, rgb, App, Context, FontWeight, SharedString, Task, Window};
+use gpui::{div, rgb, App, Context, Entity, FontWeight, Global, SharedString, Task, Window};
 use serde_json::{json, Value};
 use std::time::Duration;
 
-/// 見出しの版を確かめ直す間隔（裏の取り込み〈30 分ごと〉が済んだら見出しに出す）。
-const VERSION_EVERY: Duration = Duration::from_secs(60);
+/// 窓の答えを尋ね直す間隔（裏の取り込み〈30 分ごと〉が済んだら見出しに出す）。
+const DESK_EVERY: Duration = Duration::from_secs(60);
 /// 使用状況の心拍の間隔。
 const BEAT_EVERY: Duration = Duration::from_secs(20);
 /// 「あとで」でお願いの帯を畳む時間。
@@ -114,51 +114,28 @@ pub fn apply_update(msg: String, window: &mut Window, cx: &mut App) {
         .detach();
 }
 
-// ================================================================ 見出しの版
-/// 版・更新（見出し帯の右）: 「版 4.0.0 → ↻ 4.0.1 に更新・推奨: …」。
-pub struct VersionBox {
-    info: Value,
-    upd: Value,
-    busy: bool,
-    _poll: Task<()>,
+// ================================================================ 窓の答え（1 つを、見出しの版・帯・設定が見る）
+/// 窓だけが答えること: 版（info）・更新の様子（upd）・この PC へ写したかとショートカット（inst）と、読めなかった設定などの知らせ。
+#[derive(Clone, Default)]
+pub struct Answers {
+    pub info: Value,
+    pub upd: Value,
+    pub inst: Value,
+    problems: Vec<Value>,
 }
 
-impl VersionBox {
-    pub fn new(_window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let poll = cx.spawn(async move |this, cx| loop {
-            let a = cx.update(|cx| api(cx));
-            let (info, upd) =
-                cx.background_spawn(async move { (get_or_empty(&a, "/__desktop/info"), get_or_empty(&a, "/__desktop/update")) }).await;
-            if this
-                .update(cx, |me, cx| {
-                    me.info = info;
-                    me.upd = upd;
-                    cx.notify();
-                })
-                .is_err()
-            {
-                return;
-            }
-            cx.background_executor().timer(VERSION_EVERY).await;
-        });
-        VersionBox { info: json!({}), upd: json!({}), busy: false, _poll: poll }
+impl Answers {
+    /// 窓に尋ねる（裏の糸で）。窓は画面を出す前に 1 度尋ねて渡す（後から届くと、帯が割り込んで画面がずれる）。
+    pub fn ask(a: &Api) -> Self {
+        Answers {
+            info: get_or_empty(a, "/__desktop/info"),
+            upd: get_or_empty(a, "/__desktop/update"),
+            inst: get_or_empty(a, "/__desktop/install"),
+            problems: get_or_empty(a, "/api/problems")["problems"].as_array().cloned().unwrap_or_default(),
+        }
     }
 
-    /// 読み直す（配布の頁で配る版を変えたあと）。
-    pub fn refresh(&mut self, cx: &mut Context<Self>) {
-        let a = api(cx);
-        let t = cx.background_spawn(async move { get_or_empty(&a, "/__desktop/update") });
-        cx.spawn(async move |this, cx| {
-            let upd = t.await;
-            let _ = this.update(cx, |me, cx| {
-                me.upd = upd;
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    /// 取り込み済みの更新があるか（版・向き）。
+    /// 取り込み済みの更新があるか（版・前へ戻す向きか）。
     pub fn ready(&self) -> Option<(String, bool)> {
         (self.upd["state"] == "ready")
             .then(|| self.upd["ready"].as_str().map(|r| (r.to_string(), self.upd["direction"] == "down")))
@@ -166,14 +143,71 @@ impl VersionBox {
     }
 }
 
+/// 窓の答えの置き場（1 分ごとに尋ね直す）。
+pub struct Desk {
+    pub now: Answers,
+    _poll: Task<()>,
+}
+
+struct DeskHandle(Entity<Desk>);
+impl Global for DeskHandle {}
+
+/// 窓の答え（どの画面からも）。
+pub fn desk(cx: &App) -> Entity<Desk> {
+    cx.global::<DeskHandle>().0.clone()
+}
+
+impl Desk {
+    pub fn install(first: Answers, cx: &mut App) {
+        let e = cx.new(|cx| {
+            let poll = cx.spawn(async move |this, cx| loop {
+                cx.background_executor().timer(DESK_EVERY).await;
+                if this.update(cx, |me: &mut Desk, cx| me.refresh(cx)).is_err() {
+                    return;
+                }
+            });
+            Desk { now: first, _poll: poll }
+        });
+        cx.set_global(DeskHandle(e));
+    }
+
+    /// 尋ね直す（届くまでは前の答えのまま）。
+    pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        let a = api(cx);
+        let t = cx.background_spawn(async move { Answers::ask(&a) });
+        cx.spawn(async move |this, cx| {
+            let now = t.await;
+            let _ = this.update(cx, |me, cx| {
+                me.now = now;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+}
+
+// ================================================================ 見出しの版
+/// 版・更新（見出し帯の右）: 「版 4.0.0 → ↻ 4.0.1 に更新・推奨: …」。
+pub struct VersionBox {
+    busy: bool,
+}
+
+impl VersionBox {
+    pub fn new(_window: &mut Window, cx: &mut Context<Self>) -> Self {
+        cx.observe(&desk(cx), |_, _, cx| cx.notify()).detach();
+        VersionBox { busy: false }
+    }
+}
+
 impl Render for VersionBox {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let slim = f32::from(window.viewport_size().width) < crate::shell::WIDE;
-        let cur = self.upd["current"].as_str().or(self.info["version"].as_str()).unwrap_or("").to_string();
+        let a = desk(cx).read(cx).now.clone();
+        let cur = a.upd["current"].as_str().or(a.info["version"].as_str()).unwrap_or("").to_string();
         if cur.is_empty() {
             return div();
         }
-        let dist = &self.upd["distributed"];
+        let dist = &a.upd["distributed"];
         let rec = (dist["recommended"].is_object() && dist["version"].as_str() != Some(&cur))
             .then(|| dist["recommended"]["note"].as_str().filter(|s| !s.is_empty()).unwrap_or("早めに更新してください").to_string());
         let vnow = || div().font_family(mono_font()).text_size(u(fs::SM)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(pal::HEAD_TXT));
@@ -184,7 +218,7 @@ impl Render for VersionBox {
             .gap(u(8.))
             .whitespace_nowrap()
             .child(vnow().id("vnow").tooltip(tip("この PC の版")).child(format!("版 {cur}")));
-        if let Some((ready, down)) = self.ready() {
+        if let Some((ready, down)) = a.ready() {
             let busy = self.busy;
             let r2 = ready.clone();
             let why = rec.clone().map(|w| format!("\n推奨: {w}")).unwrap_or_default();
@@ -224,8 +258,8 @@ impl Render for VersionBox {
             if let Some(why) = rec.filter(|_| !slim) {
                 row = row.child(div().text_size(u(fs::SM)).text_color(rgb(pal::AMBER)).child(format!("推奨: {why}")));
             }
-        } else if self.upd["state"] == "error" {
-            if let Some(p) = self.upd["problem"].as_str() {
+        } else if a.upd["state"] == "error" {
+            if let Some(p) = a.upd["problem"].as_str() {
                 row = row.child(
                     div()
                         .id("vwarn")
@@ -247,8 +281,8 @@ pub struct DesktopBars {
     pub me: Value,
     nudge: Option<Value>,
     nudge_busy: bool,
-    /// ショートカットの帯を出す
-    sc_ask: bool,
+    /// ショートカットの帯を畳んだ（作った・たずねない）
+    sc_done: bool,
     sc_busy: bool,
     /// 作った結果（作れたか・言葉）
     sc_result: Option<(bool, String)>,
@@ -260,16 +294,7 @@ pub struct DesktopBars {
 
 impl DesktopBars {
     pub fn new(_window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let a = api(cx);
-        let t = cx.background_spawn(async move { get_or_empty(&a, "/__desktop/install") });
-        cx.spawn(async move |this, cx| {
-            let inst = t.await;
-            let _ = this.update(cx, |me, cx| {
-                me.sc_ask = inst["shortcut"]["ask"] == true;
-                cx.notify();
-            });
-        })
-        .detach();
+        cx.observe(&desk(cx), |_, _, cx| cx.notify()).detach();
         // 心拍（20 秒ごと）。閉じるときは left（心拍が途切れても、使っていない扱いになる）
         let beat = cx.spawn(async move |this, cx| loop {
             let t = cx.update(|cx| api(cx).get(cx, "/api/problems", String::new()));
@@ -294,10 +319,10 @@ impl DesktopBars {
             me: Value::Null,
             nudge: None,
             nudge_busy: false,
-            sc_ask: false,
+            sc_done: false,
             sc_busy: false,
             sc_result: None,
-            problems: vec![],
+            problems: desk(cx).read(cx).now.problems.clone(),
             hidden: vec![],
             _beat: beat,
         }
@@ -339,7 +364,7 @@ impl DesktopBars {
 
     /// ショートカットを作れた（設定の窓で作ったときも帯を畳む）。
     pub fn shortcut_made(&mut self, cx: &mut Context<Self>) {
-        self.sc_ask = false;
+        self.sc_done = true;
         cx.notify();
     }
 
@@ -495,7 +520,7 @@ impl Render for DesktopBars {
                     }))),
             );
         }
-        if self.sc_ask {
+        if !self.sc_done && desk(cx).read(cx).now.inst["shortcut"]["ask"] == true {
             let done = self.sc_result.as_ref().is_some_and(|r| r.0);
             let mut b = bar("scBar", false).child(div().font_weight(FontWeight::BOLD).child("⌂"));
             match &self.sc_result {
@@ -545,7 +570,7 @@ impl Render for DesktopBars {
 /// 撮影の場面（examples/shoot.rs が撮る）。
 pub fn scenes() -> Vec<Scene> {
     vec![
-        // 更新ありの札（見出しの右）とショートカットの帯。作り物の答え（fake.json）は 4.0.0 → 4.0.1 を取り込み済み
+        // 更新ありの札（見出しの右）とショートカットの帯。作り物の答え（fake.json）は 4.5.0 → 4.6.0 を取り込み済み
         Scene { name: "update-badge", run: |_, _| {}, settle_ms: 600 },
         // 設定の書き間違いで読めなかった知らせの帯
         Scene {
@@ -613,7 +638,7 @@ pub fn scenes() -> Vec<Scene> {
             run: |_, cx| {
                 let b = views(cx).desktop_bars;
                 b.update(cx, |b, cx| {
-                    b.nudge = Some(json!({"version": "4.0.1", "by": "maint", "at": "2026-10-26T08:45:00"}));
+                    b.nudge = Some(json!({"version": "4.6.0", "by": "maint", "at": "2026-10-26T08:45:00"}));
                     cx.notify();
                 });
             },

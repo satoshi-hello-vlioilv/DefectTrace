@@ -83,7 +83,7 @@ pub fn stamp(t: i64) -> String {
     chrono::DateTime::from_timestamp(t, 0).map(|d| d.format("%Y/%m/%d %H:%M").to_string()).unwrap_or_default()
 }
 
-fn text_of(v: &Sql) -> String {
+pub(super) fn text_of(v: &Sql) -> String {
     sql::cell_text(v.into()).unwrap_or_default()
 }
 
@@ -190,7 +190,12 @@ pub fn shape(copy: &Path, s: &Source) -> Result<Shape, String> {
 }
 
 /// 列の値を 1 行ずつ（行の番号・want の順の値）。Parquet は要る列だけを読む。無い列は Err
-fn read(copy: &Path, table: &str, want: &[String], mut each: impl FnMut(i64, &[Sql]) -> Result<(), String>) -> Result<(), String> {
+pub(super) fn read(
+    copy: &Path,
+    table: &str,
+    want: &[String],
+    mut each: impl FnMut(i64, &[Sql]) -> Result<(), String>,
+) -> Result<(), String> {
     if parquet::is_parquet(copy) {
         return parquet::scan(copy, want, each);
     }

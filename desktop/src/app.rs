@@ -239,6 +239,11 @@ fn shared_dir_of(cfg: &Config) -> Option<PathBuf> {
 impl App {
     pub fn new(cfg: Config, program: Option<PathBuf>) -> Arc<App> {
         let cfg = Arc::new(cfg);
+        // 変換表は、まずこの PC の写しで（共有を待たずに、初めの 1 枚から効かせる。新しい中身は画面が聞きに来たとき）
+        let copy = crate::conversions::Store { home: &cfg.home, shared: None }.copy();
+        if !copy.is_empty() {
+            crate::conversions::publish(copy);
+        }
         let lot_re = Regex::new(&cfg.str("lot_regex")).unwrap_or_else(|_| Regex::new(r"^\d{4}_\d{2}_\d{2}_\d{2}_\d{2}_\d{2}$").unwrap());
         // 新しい PC（pins.json が無い）だけ、表示の初期値を共有の置き場まで見に行く
         let pins = Pins::load(&cfg.home, || crate::pins::Initial { home: &cfg.home, shared: shared_dir_of(&cfg).as_deref() }.pins());
@@ -716,6 +721,57 @@ impl App {
         }
     }
 
+    pub(crate) fn conv_store(&self) -> crate::conversions::Store<'_> {
+        crate::conversions::Store { home: &self.cfg.home, shared: self.shared_dir() }
+    }
+
+    /// 変換表: 一覧（GET。読むたびに、いま効く表も替える）・保存（POST {table, base}）・消す（DELETE ?id）・並べ替え（POST order {ids}）・
+    /// 履歴（GET history?id）・戻す（POST back {no}）・取り込む（POST import {tables}）。実データの値は `/api/quality/samples`
+    fn conv_api(&self, method: &str, path: &str, a: &Args, b: &Value) -> R {
+        use crate::conversions::{current, publish, Table};
+        let st = self.conv_store();
+        let bad = |e: String| Reply::error(400, &e);
+        // 直した人（ログイン名が取れない PC は PC の名前で）
+        let by = || {
+            let w = self.who();
+            if w.login.is_empty() {
+                w.pc
+            } else {
+                w.login
+            }
+        };
+        let list = |tables: Vec<Table>, extra: Value| {
+            let mut v = json!({"tables": tables, "shared": st.shared});
+            if let (Some(v), Value::Object(x)) = (v.as_object_mut(), extra) {
+                v.extend(x);
+            }
+            publish(tables);
+            v["ver"] = json!(current().ver);
+            Ok(Reply::json(&v))
+        };
+        let table = |v: &Value| serde_json::from_value::<Table>(v.clone()).map_err(|e| bad(format!("変換表の形が違います（{e}）")));
+        match (method, path) {
+            // 共有に届かない・壊れているときは、いま効いている表のまま、理由を添える
+            ("GET", "/api/conversions") => match st.read() {
+                Ok(t) => list(t, json!({})),
+                Err(e) => list(current().tables.clone(), json!({"problem": e})),
+            },
+            ("POST", "/api/conversions") => {
+                let (t, id) = st.save(&table(&b["table"])?, b["base"].as_str().unwrap_or(""), &by()).map_err(bad)?;
+                list(t, json!({"id": id}))
+            }
+            ("DELETE", "/api/conversions") => list(st.delete(a.req("id")?, &by()).map_err(bad)?, json!({})),
+            ("POST", "/api/conversions/order") => list(st.order(&strs(&b["ids"]), &by()).map_err(bad)?, json!({})),
+            ("GET", "/api/conversions/history") => Ok(Reply::json(&json!({"points": st.history(a.req("id").unwrap_or("")).map_err(bad)?}))),
+            ("POST", "/api/conversions/back") => list(st.back(b["no"].as_str().unwrap_or(""), &by()).map_err(bad)?, json!({})),
+            ("POST", "/api/conversions/import") => {
+                let t: Vec<Table> = b["tables"].as_array().into_iter().flatten().map(table).collect::<Result<_, _>>()?;
+                list(st.import(&t, &by()).map_err(bad)?, json!({}))
+            }
+            _ => Err(Reply::error(404, "知らない問い合わせです")),
+        }
+    }
+
     fn lotres(&self, path: &str) -> Result<Arc<LotRes>, Reply> {
         self.lots.get(path, &self.cfg, self.program.as_ref()).map_err(|e| Reply::error(404, &e))
     }
@@ -767,6 +823,7 @@ impl App {
             ("GET", "/api/imginfo") => self.imginfo(&a),
             ("GET", "/api/map") => self.map(&a),
             (m, p) if p == "/api/filters" || p.starts_with("/api/filters/") => self.filters_api(m, p, &a, &b),
+            (m, p) if p == "/api/conversions" || p.starts_with("/api/conversions/") => self.conv_api(m, p, &a, &b),
             (m, p) if p.starts_with("/api/class") || p.starts_with("/api/scale") => self.classify_api(m, p, &a, &b),
             // 転写・ピッチ計算（src/calc.rs）
             (m, p) if p == "/api/calc" || p.starts_with("/api/calc/") => {

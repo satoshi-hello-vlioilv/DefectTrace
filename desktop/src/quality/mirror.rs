@@ -178,6 +178,11 @@ impl Mirror {
         st.file = Some(file);
     }
 
+    /// いま手元にある写し（共有は見に行かない）
+    pub fn local(&self) -> Option<PathBuf> {
+        self.st.hold().file.clone().filter(|f| f.is_file())
+    }
+
     fn save_ledger(&self, st: &St) {
         let (size, ns) = st.stat.unwrap_or((0, 0));
         let v = json!({

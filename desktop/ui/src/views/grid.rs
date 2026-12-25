@@ -619,7 +619,7 @@ impl GridView {
     // ------------------------------------------------------------ カードの中身の幅
     /// カードの中身（項目名と値・面と転写候補の札・ファイル名）が切れずに入る幅。ロットのデータから測る。
     /// 対応付けと転写候補が済むまでは、同じ表示項目で前に測った幅を使う（途中で列の数が変わると、段の数も棒の長さも変わるため）。
-    /// 初めてで覚えが無ければ、出す予定の項目名と、ふつうの桁の値・ファイル名・転写候補の札で見込む。
+    /// 初めてで覚えが無ければ、出す予定の項目名と、ふつうの桁の値・ファイル名（届いた分）・転写候補の札で見込む。
     fn need(&mut self, window: &mut Window, cx: &mut Context<Self>) -> f32 {
         let p = model(cx).read(cx).phase;
         if !(p.link.fin() && p.pairs.fin()) {
@@ -639,7 +639,7 @@ impl GridView {
         let m = model(cx).read(cx);
         let pc = views(cx).pairs.read(cx).count().unwrap_or(0);
         let key = if early {
-            format!("{}|見込み|{}", m.gen, m.pins.len())
+            format!("{}|見込み|{}|{}", m.gen, m.pins.len(), m.items.len())
         } else {
             format!("{}|{}|{}|{}|{}", m.gen, m.card.len(), m.items.len(), m.imap.len(), pc)
         };
@@ -661,6 +661,8 @@ impl GridView {
         let frame = |rows: f32| rows + 12.0 + 4.0 + 4.0;
         let badge_w = |n: usize| tw(" ", mono_font(), false) + tw(&format!("転写候補 {n}"), ui_font(), true) + 8.0;
         let min = fit::MIN_IMG + fit::CARD_EXTRA;
+        let files: Vec<String> = m.items.iter().map(|it| format!("{}/{}", it.cab, it.name)).collect();
+        let file = fit::longest(files.iter().map(String::as_str));
         if early {
             let rows = m
                 .pins
@@ -668,7 +670,11 @@ impl GridView {
                 .filter(|p| p["place"] == "card")
                 .map(|p| tw(p["label"].as_str().unwrap_or(""), ui_font(), false) + tw("0000.0", mono_font(), false) + 6.0)
                 .fold(0.0f32, f32::max);
-            let foot = foot(tw("■ 表面", mono_font(), false), badge_w(1), tw("0000/00000.bmp", mono_font(), false));
+            let foot = foot(
+                tw("■ 表面", mono_font(), false),
+                badge_w(1),
+                tw(if file.is_empty() { "0000/00000.bmp" } else { file }, mono_font(), false),
+            );
             let w = min.max(frame(rows)).max(foot).ceil();
             self.need = Some((key, w));
             return w;
@@ -695,8 +701,7 @@ impl GridView {
         let side = tw(&format!("■ {}", fit::longest(sides.iter().map(String::as_str))), mono_font(), false);
         let most = ms.iter().filter_map(|d| d["d"].as_i64()).map(|d| pairs::pair_count(d, cx)).max().unwrap_or(0);
         let badge = if most > 0 { badge_w(most) } else { 0.0 };
-        let files: Vec<String> = m.items.iter().map(|it| format!("{}/{}", it.cab, it.name)).collect();
-        let file = tw(fit::longest(files.iter().map(String::as_str)), mono_font(), false);
+        let file = tw(file, mono_font(), false);
         // 項目の行は枠の中（枠の内側の余白 6px×2・枠線 2px×2）、どちらもカードの余白（2px×2）の内側（選んだ印の縁はカードの外。幅を取らない）
         let w = min.max(frame(rows)).max(foot(side, badge, file)).ceil();
         self.need = Some((key, w));

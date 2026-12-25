@@ -1171,7 +1171,10 @@ impl LotTable {
         // 式 この列の作り方
         let (fxs, fx_set) = t.step_fx(c);
         let chk = if fsrc.trim().is_empty() { None } else { Some(super::formula::check(&fsrc)) };
-        let how = if t.is_built(c) {
+        let conv = self.conv_word(t, c);
+        let how = if let Some(d) = t.conv_of(c) {
+            format!("変換表「{}」が当たっています。値はこの表の決まりで出ます（ほかの表・画面でも同じ）", d.table)
+        } else if t.is_built(c) {
             format!("組み立て {}行から作った式", l.builds.get(c).map(Vec::len).unwrap_or(0))
         } else if !fsrc.trim().is_empty() {
             "書いた式".into()
@@ -1220,10 +1223,11 @@ impl LotTable {
             Some(Err(e)) => fx_body = fx_body.child(div().text_size(u(fs::SM)).text_color(rgb(pal::DANGER)).child(e.clone())),
             None => {}
         }
-        let (c1, c2) = (c.to_string(), c.to_string());
+        let (c1, c2, c3) = (c.to_string(), c.to_string(), c.to_string());
         fx_body = fx_body.child(
             div()
                 .flex()
+                .flex_wrap()
                 .gap(u(8.))
                 .child(
                     btn_primary("lcFxOpen", if fsrc.trim().is_empty() { "作り方を作る…" } else { "作り方を開く…" })
@@ -1235,6 +1239,13 @@ impl LotTable {
                         btn("lcFxClear", "式を外す")
                             .tooltip(tip("式を外し、元のデータの値をそのまま出します"))
                             .on_click(cx.listener(move |this, _, _, cx| this.set_formula(&c2, "", None, cx))),
+                    )
+                })
+                .when_some(conv, |d, w| {
+                    d.child(
+                        btn("lcConv", w)
+                            .tooltip(tip("値と出す字の対応を表にします。同じ項目があるすべての表・画面・印刷に当たります"))
+                            .on_click(cx.listener(move |this, _, _, cx| this.open_conv(&c3, cx))),
                     )
                 }),
         );

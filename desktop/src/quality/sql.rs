@@ -790,13 +790,17 @@ fn open(path: &Path, a: &Ask, preferred: &str) -> Result<Opened, String> {
         return Err("データにテーブルが1つもありません。".into());
     }
     let cs = columns(&c, &t)?;
-    let exprs = match calc_of(&a.calc) {
-        Some(calc) => {
-            let mut names: Vec<String> = a.calc["formulas"].as_object().map(|m| m.keys().cloned().collect()).unwrap_or_default();
-            names.sort();
-            register(&c, &calc, &names, &cs)?
-        }
-        None => Exprs::new(),
+    // 変換表が自動で当たる列も、画面と同じ値で並べ替え・絞り込みができるように
+    let mine = calc_of(&a.calc);
+    let auto = crate::conversions::current().dress(&cs, &|x| mine.as_ref().is_some_and(|m| m.has(x)));
+    let exprs = if mine.is_none() && auto.is_empty() {
+        Exprs::new()
+    } else {
+        let mut names: Vec<String> = a.calc["formulas"].as_object().map(|m| m.keys().cloned().collect()).unwrap_or_default();
+        names.extend(auto.iter().map(|d| d.column.clone()));
+        names.sort();
+        names.dedup();
+        register(&c, &mine.unwrap_or_default().dress(&auto), &names, &cs)?
     };
     Ok(Opened { c, names, t, cs, exprs })
 }

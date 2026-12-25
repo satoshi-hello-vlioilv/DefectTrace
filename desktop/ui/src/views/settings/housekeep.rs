@@ -22,6 +22,9 @@ pub(super) fn size_text(b: u64) -> String {
     }
 }
 
+/// 片付けの札の高さ（量・片付け方・上限の段まで）
+const HK_H: f32 = 224.;
+
 impl SettingsWindow {
     /// 片付けの様子を読む
     pub(super) fn load_hk(&mut self, cx: &mut Context<Self>) {
@@ -80,7 +83,8 @@ impl SettingsWindow {
     }
 
     pub(super) fn hk_card(&self, cx: &mut Context<Self>) -> AnyElement {
-        let c = card().child(sec("作業場所の片付け").child(sub("縮小画像の写し。元の画像は消えません")));
+        // 量が届いて中身が出ても、下の札を押し下げない高さ
+        let c = card().min_h(u(HK_H)).child(sec("作業場所の片付け").child(sub("縮小画像の写し。元の画像は消えません")));
         let Some(h) = &self.hk else {
             return c.child(sub("量を数えています…")).into_any_element();
         };
@@ -154,14 +158,14 @@ impl SettingsWindow {
             .children(custom);
         let max_lots = h["maxLots"].as_u64().unwrap_or(0);
         let rule = format!(
-            "{days} 日使っていない物と、上限{}を超えた分を、古く使った順に自動で消します ⓘ",
+            "{days} 日使わない物と、上限{}を超えた分を自動で消します ⓘ",
             if max_lots > 0 { format!("・{max_lots} ロット") } else { String::new() }
         );
         let busy = self.hk_busy;
         c.child(meter)
             .child(
                 div().id("hk-rule").child(sub(rule)).tooltip(tip(
-                    "1 時間ごとと、ロットを開いたときに片付けます。上限を超えたら、上限の 8 割まで下げます。\n\
+                    "1 時間ごとと、ロットを開いたときに、使ったのが古い順に片付けます。上限を超えたら、上限の 8 割まで下げます。\n\
                      2 度以上開いたロットは後に回し、いま開いているロットは消しません。上限を上げると、開き直したときに作り直す回数が減ります。",
                 )),
             )
