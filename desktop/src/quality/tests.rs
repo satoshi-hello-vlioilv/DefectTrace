@@ -273,3 +273,16 @@ fn sources_found_later_on_the_share_start_the_index_again() {
     assert!(r(Some(d.clone()))["building"].is_object(), "新しい登録で作り直すまで待ってもらう");
     assert_eq!(t.q.0.build.hold().gen, gen + 1);
 }
+
+#[test]
+fn lots_that_differ_only_in_the_branch_number_meet_when_fewer_letters_are_compared() {
+    let t = T::new("branch");
+    let ask = json!({"lots": [{"id": "a", "no": "L26-0010-01", "at": "2026_08_06_11_00_00"}]});
+    let n = |t: &T| t.history(ask.clone())["lots"]["a"].as_array().map_or(0, Vec::len);
+    assert_eq!(n(&t), 0, "全部の字で合わせると、枝番の付いた番号は合わない");
+    let mut l = t.ask("GET", "/api/sources", Value::Null)["sources"].clone();
+    assert!(t.ask("POST", "/api/sources/check", json!({"source": l[1]}))["sample"]["lotNo"].as_str().unwrap().starts_with("L26-"));
+    l[1]["lot_chars"] = json!(8);
+    assert_eq!(t.ask("POST", "/api/sources", json!({"sources": l}))["ok"], true);
+    assert!(n(&t) > 0, "先頭の 8 文字で合わせる");
+}

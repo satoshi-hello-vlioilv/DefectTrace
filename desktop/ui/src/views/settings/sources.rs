@@ -12,9 +12,12 @@ use std::collections::HashMap;
 
 /// 打ち終えてから確かめるまで
 const CHECK_MS: u64 = 500;
-/// 列の役（鍵・名前・見分けた列の無いときの言葉・控え）
+/// 「列」の説明（扱いが品質のとき・実績のとき）
+const AUTO: &str = "「自動」のままで、名前と中身から見分けます";
+const AUTO_WORK: &str = "「自動」のままで見分けます。画像検査のロットNo と枝番だけが違うときは、枝番の落ちる字数を選びます";
+/// 列の役（鍵・名前・説明）
 const COLS: [(&str, &str, &str); 4] = [
-    ("lot", "ロット番号", "検査のロットNo と突き合わせる列"),
+    ("lot", "ロット番号", "画像検査のロットNo と突き合わせる列"),
     ("start", "作業開始", "履歴の順と並びに使う日時"),
     ("end", "作業終了", "無くてもよい"),
     ("equip", "設備", "1 つのファイルに全設備が入っているとき"),
@@ -31,7 +34,7 @@ pub(super) struct Srcs {
     checking: bool,
     gen: u64,
     inputs: HashMap<String, (Entity<InputState>, Subscription)>,
-    menu: Option<String>,
+    pub(super) menu: Option<String>,
     /// 全 PC の初期値にもする
     shared: bool,
     err: Option<String>,
@@ -381,7 +384,7 @@ impl SettingsWindow {
                 self.src_groups(window, cx),
             ));
         }
-        d.child(Self::src_row("列", "「自動」のままで、名前と中身から見分けます", self.src_cols(window, cx)))
+        d.child(Self::src_row("列", if self.cur()["role"] == "work" { AUTO_WORK } else { AUTO }, self.src_cols(window, cx)))
     }
 
     fn src_groups(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -467,53 +470,80 @@ impl SettingsWindow {
 
     fn src_cols(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let x = self.cur();
+        let work = x["role"] == "work";
         let sample = self.src.check.as_ref().map(|c| c["sample"].clone()).unwrap_or_default();
         let columns: Vec<String> = sample["columns"].as_array().into_iter().flatten().map(s).collect();
         let boxes: Vec<_> = COLS
             .iter()
-            .filter(|c| x["role"] == "work" || c.0 == "lot")
+            .filter(|c| work || c.0 == "lot")
             .map(|&(k, name, help)| {
-                let cur = s(&x[k]);
                 let auto = s(&sample[k]);
-                let auto = if auto.is_empty() || !cur.is_empty() { "自動".to_string() } else { format!("自動（{auto}）") };
-                let open = self.src.menu.as_deref() == Some(k);
-                let pick = |i: usize, label: String, v: String, cx: &mut Context<Self>| {
-                    select_opt(SharedString::from(format!("srcC:{k}:{i}")), label, v == cur).on_click(cx.listener(move |me, _, _, cx| {
-                        me.src.menu = None;
-                        me.src_set(k, json!(v), 0, cx);
-                    }))
+                let auto = if auto.is_empty() || !s(&x[k]).is_empty() { "自動".to_string() } else { format!("自動（{auto}）") };
+                let mut opts = vec![(auto, json!(""))];
+                opts.extend(columns.iter().map(|c| (c.clone(), json!(c))));
+                // 枝番の付き方が検査と違うときのため、実績のロット番号は合わせる字の数も決められる
+                let tail = if work && k == "lot" {
+                    // 実例をその字数で切って見せる（枝番が落ちる所が見て分かる）。実例の長さまで（枝番が画像検査の側だけに付くとき）
+                    let no: Vec<char> = s(&sample["lotNo"]).chars().collect();
+                    let (cur, most) = (x["lot_chars"].as_u64().unwrap_or(0) as usize, if no.is_empty() { 16 } else { no.len() });
+                    let mut chars = vec![("全部の字で合わせる".to_string(), json!(0))];
+                    chars.extend((1..=40).filter(|&n| (4..=most).contains(&n) || n == cur).map(|n| {
+                        let eg: String = no.iter().take(n).collect();
+                        (if eg.is_empty() { format!("先頭の {n} 文字") } else { format!("先頭の {n} 文字（{eg}）") }, json!(n))
+                    }));
+                    self.src_select("lot_chars", chars, 180., window, cx).into_any_element()
+                } else {
+                    sub(help).text_size(u(fs::SM)).truncate().into_any_element()
                 };
-                let mut opts = vec![pick(0, "自動".into(), String::new(), cx)];
-                opts.extend(columns.iter().enumerate().map(|(i, c)| pick(i + 1, c.clone(), c.clone(), cx)));
-                let me = cx.entity();
-                let f = select_field(
-                    window,
-                    select_box(SharedString::from(format!("srcCol:{k}")), if cur.is_empty() { auto } else { cur.clone() }, 250., open)
-                        .on_click(cx.listener(move |me, _, _, cx| {
-                            me.src.menu = (!open).then(|| k.to_string());
-                            cx.notify();
-                        })),
-                    open,
-                    SharedString::from(format!("srcColL:{k}")),
-                    250.,
-                    opts,
-                    move |_, cx| {
-                        me.update(cx, |me, cx| {
-                            me.src.menu = None;
-                            cx.notify();
-                        })
-                    },
-                );
                 div()
                     .flex()
                     .items_center()
                     .gap(u(8.))
                     .child(div().flex_none().w(u(76.)).child(name))
-                    .child(f)
-                    .child(sub(help).text_size(u(fs::SM)).truncate())
+                    .child(self.src_select(k, opts, 250., window, cx))
+                    .child(tail)
             })
             .collect();
         div().flex().flex_col().gap(u(5.)).children(boxes)
+    }
+
+    /// 登録の項目 k を、決まった値から選ぶ欄（opts … 見せる字と値。どれでもなければ値をそのまま見せる）
+    fn src_select(
+        &self,
+        k: &'static str,
+        opts: Vec<(String, Value)>,
+        w: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let cur = self.cur()[k].clone();
+        let open = self.src.menu.as_deref() == Some(k);
+        let shown = opts.iter().find(|o| o.1 == cur).map_or_else(|| s(&cur), |o| o.0.clone());
+        let list = opts.into_iter().enumerate().map(|(i, (label, v))| {
+            select_opt(SharedString::from(format!("srcC:{k}:{i}")), label, v == cur).on_click(cx.listener(move |me, _, _, cx| {
+                me.src.menu = None;
+                me.src_set(k, v.clone(), 0, cx);
+            }))
+        });
+        let list = list.collect();
+        let me = cx.entity();
+        select_field(
+            window,
+            select_box(SharedString::from(format!("srcCol:{k}")), shown, w, open).on_click(cx.listener(move |me, _, _, cx| {
+                me.src.menu = (!open).then(|| k.to_string());
+                cx.notify();
+            })),
+            open,
+            SharedString::from(format!("srcColL:{k}")),
+            w,
+            list,
+            move |_, cx| {
+                me.update(cx, |me, cx| {
+                    me.src.menu = None;
+                    cx.notify();
+                })
+            },
+        )
     }
 
     /// いま当たるファイル（工程のまとまりごと）

@@ -501,15 +501,28 @@ impl Quality {
                 json!({"name": g, "equips": es})
             })
             .collect::<Vec<_>>());
-        // 見本はいちばん小さいファイル（写すのが速い）
-        if let Some(p) = scan.parts.iter().min_by_key(|p| p.size).filter(|_| look) {
-            let got = self.0.mirror(&p.path).ensure(&p.path, s.interval(), false).and_then(|copy| history::shape(&copy, s));
-            match got {
-                Ok(h) => {
-                    v["sample"] = json!({"file": p.path.rsplit(['/', '\\']).next(), "table": h.table, "tables": h.tables, "columns": h.columns,
-                        "lot": h.cols.lot, "equip": h.cols.equip, "start": h.cols.start, "end": h.cols.end})
+        if look {
+            let mut by_size: Vec<&source::Part> = scan.parts.iter().collect();
+            by_size.sort_by_key(|p| p.size);
+            // 見本は小さいファイルから（写すのが速い）。まだ 1 行も無い設備なら、中身のありそうな大きい物も見る
+            let mut tried: Vec<&source::Part> =
+                [0, by_size.len() / 2, by_size.len().saturating_sub(1)].iter().filter_map(|&i| by_size.get(i).copied()).collect();
+            tried.dedup();
+            for p in tried {
+                let got = self.0.mirror(&p.path).ensure(&p.path, s.interval(), false).and_then(|copy| history::shape(&copy, s));
+                match got {
+                    Ok(h) => {
+                        v["sample"] = json!({"file": p.path.rsplit(['/', '\\']).next(), "table": h.table, "tables": h.tables, "columns": h.columns,
+                            "lot": h.cols.lot, "lotNo": h.lot, "equip": h.cols.equip, "start": h.cols.start, "end": h.cols.end});
+                        if !h.lot.is_empty() {
+                            break;
+                        }
+                    }
+                    Err(e) => {
+                        v["error"] = json!(format!("{}: {e}", p.name));
+                        break;
+                    }
                 }
-                Err(e) => v["error"] = json!(format!("{}: {e}", p.name)),
             }
         }
         v

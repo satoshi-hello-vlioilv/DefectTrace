@@ -895,6 +895,25 @@ pub fn scenes() -> Vec<Scene> {
             s.show(page, cx);
         });
     }
+    fn sources(lot: bool, cx: &mut App) {
+        open_at(Page::Sources, cx);
+        views(cx).settings.update(cx, |_, cx| {
+            cx.spawn(async move |this, cx| {
+                let bg = cx.background_executor().clone();
+                bg.timer(Duration::from_millis(800)).await;
+                let _ = this.update(cx, |me: &mut SettingsWindow, cx| me.demo_sources(cx));
+                if lot {
+                    bg.timer(Duration::from_millis(700)).await;
+                    let _ = this.update(cx, |me: &mut SettingsWindow, cx| {
+                        me.scroll.scroll_to_bottom();
+                        me.src.menu = Some("lot_chars".into());
+                        cx.notify();
+                    });
+                }
+            })
+            .detach()
+        });
+    }
     vec![
         Scene { name: "settings", run: |_, cx| open_at(Page::Pc, cx), settle_ms: 900 },
         Scene {
@@ -905,20 +924,9 @@ pub fn scenes() -> Vec<Scene> {
             },
             settle_ms: 900,
         },
-        Scene {
-            name: "settings-sources",
-            run: |_, cx| {
-                open_at(Page::Sources, cx);
-                views(cx).settings.update(cx, |_, cx| {
-                    cx.spawn(async move |this, cx| {
-                        cx.background_executor().timer(Duration::from_millis(800)).await;
-                        let _ = this.update(cx, |me: &mut SettingsWindow, cx| me.demo_sources(cx));
-                    })
-                    .detach()
-                });
-            },
-            settle_ms: 2200,
-        },
+        Scene { name: "settings-sources", run: |_, cx| sources(false, cx), settle_ms: 2200 },
+        // 下まで送り、ロット番号の合わせ方を開いた所
+        Scene { name: "settings-sources-lot", run: |_, cx| sources(true, cx), settle_ms: 2200 },
         Scene { name: "fleet", run: |_, cx| open_at(Page::Fleet, cx), settle_ms: 900 },
         Scene { name: "release", run: |_, cx| open_at(Page::Release, cx), settle_ms: 1200 },
         Scene { name: "settings-history", run: |_, cx| open_at(Page::History, cx), settle_ms: 900 },

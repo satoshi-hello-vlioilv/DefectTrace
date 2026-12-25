@@ -129,6 +129,8 @@ pub struct Shape {
     pub tables: Vec<String>,
     pub columns: Vec<String>,
     pub cols: Cols,
+    /// ロット番号の実例（突き合わせの形。合わせる字数を選ぶ手がかりに見せる）
+    pub lot: String,
 }
 
 pub fn shape(copy: &Path, s: &Source) -> Result<Shape, String> {
@@ -153,7 +155,14 @@ pub fn shape(copy: &Path, s: &Source) -> Result<Shape, String> {
         }
     }
     let cols = detect(&columns, &dates, s);
-    Ok(Shape { table, tables, columns, cols })
+    let lot = if columns.contains(&cols.lot) {
+        let q = qi(&cols.lot);
+        let one = format!("SELECT {q} FROM {} WHERE {q} IS NOT NULL AND {q}<>'' LIMIT 1", qi(&table));
+        c.query_row(&one, [], |r| r.get::<_, Sql>(0)).optional().map_err(sql_err)?.map_or_else(String::new, |v| lot_key(&text_of(&v), 0))
+    } else {
+        String::new()
+    };
+    Ok(Shape { table, tables, columns, cols, lot })
 }
 
 /// 列の値を 1 行ずつ（行の番号・want の順の値）。Parquet は要る列だけを読む。無い列は Err
