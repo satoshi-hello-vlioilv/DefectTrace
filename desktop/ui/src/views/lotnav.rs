@@ -1,7 +1,7 @@
 //! ロットを順に見ていくための部品: 新着の知らせ・前後のロットへの送り・印と「確認済にして次へ」。
 //! どこに置いても同じ形・同じ言葉（置き場は shell.rs が決める）。
 
-use crate::marks::{id_of, marks, state_seg};
+use crate::marks::{id_of, marks};
 use crate::model::{model, Lot, Mode};
 use crate::theme::{fs, pal, u};
 use crate::views::{views, Scene};
@@ -70,24 +70,19 @@ pub fn fresh_pill(f: &[Lot]) -> Option<AnyElement> {
     )
 }
 
-/// 前後のロットのボタン（木の上＝新しい・下＝古い）。
-fn arrows(slim: bool, cx: &App) -> Option<AnyElement> {
+/// 前後のロットのボタン（木の上＝新しい・下＝古い）。words: 向きの意味も字で出す（場所があるとき）。
+pub fn arrows(words: bool, cx: &App) -> Option<AnyElement> {
     model(cx).read(cx).lot.as_ref()?;
     let b = |id: &'static str, t: &'static str, down: bool, why: &'static str| {
-        btn(id, t)
-            .px(u(if slim { 5. } else { 8. }))
-            .py(u(2.))
-            .text_size(u(fs::SM))
-            .tooltip(tip(why))
-            .on_click(move |_, _, cx| step(down, false, cx))
+        btn(id, t).px(u(4.)).py(u(2.)).text_size(u(fs::SM)).tooltip(tip(why)).on_click(move |_, _, cx| step(down, false, cx))
     };
     Some(
         div()
             .flex()
             .flex_none()
-            .gap(u(4.))
-            .child(b("lotUp", if slim { "▲ 上" } else { "▲ 新しい方" }, false, "木の 1 つ上（新しい）のロットを開く（Ctrl+↑）"))
-            .child(b("lotDown", if slim { "▼ 下" } else { "▼ 古い方" }, true, "木の 1 つ下（古い）のロットを開く（Ctrl+↓）"))
+            .gap(u(2.))
+            .child(b("lotUp", if words { "▲ 新しい方" } else { "▲" }, false, "新しい方のロットへ（木の 1 つ上。Ctrl+↑）"))
+            .child(b("lotDown", if words { "▼ 古い方" } else { "▼" }, true, "古い方のロットへ（木の 1 つ下。Ctrl+↓）"))
             .into_any_element(),
     )
 }
@@ -106,13 +101,18 @@ pub fn done_label(cx: &App) -> &'static str {
     }
 }
 
-/// 「確認済にして次へ」（印を付け、次の未確認のロットを開く）。
-fn done_button(cx: &App) -> Option<AnyElement> {
+/// 「確認済にして次へ」（印を付け、次の未確認のロットを開く）。short: 狭い所（印を省く）。
+pub fn done_button(short: bool, cx: &App) -> Option<AnyElement> {
     model(cx).read(cx).lot.as_ref()?;
     let marked = marked(cx);
-    let t: SharedString = format!("{}{} ▼", if marked { "" } else { "✓ " }, done_label(cx)).into();
+    let t: SharedString = if short {
+        if marked { "次の未確認へ" } else { "済にして次へ" }.into()
+    } else {
+        format!("{}{}", if marked { "" } else { "✓ " }, done_label(cx)).into()
+    };
     Some(
         btn_primary("lotDone", t)
+            .px(u(8.))
             .py(u(2.))
             .text_size(u(fs::SM))
             .font_weight(FontWeight::BOLD)
@@ -126,28 +126,23 @@ fn done_button(cx: &App) -> Option<AnyElement> {
     )
 }
 
-/// 開いているロットの名前・送り・印・次へ の 1 まとまり。slim: 狭い所（送りは「新・古」だけ・名前は日時だけ。指を乗せると全部出る）。
-pub fn lot_bar(slim: bool, cx: &App) -> Option<AnyElement> {
-    let l = model(cx).read(cx).lot.clone()?;
-    let at = format!("{} {}", l.date().get(5..).unwrap_or(""), l.time().get(..5).unwrap_or(""));
+/// 開いているロットの名前（設備・日・時刻）。
+pub fn name_text(cx: &App) -> String {
+    let Some(l) = model(cx).read(cx).lot.as_ref() else { return String::new() };
+    format!("{} {} {}", l.eq, l.date().get(5..).unwrap_or(""), l.time().get(..5).unwrap_or(""))
+}
+
+pub fn name(cx: &App) -> Option<AnyElement> {
+    let l = model(cx).read(cx).lot.as_ref()?;
     Some(
         div()
-            .id("lotBar")
-            .flex()
+            .id("lotName")
             .flex_none()
-            .items_center()
-            .gap(u(8.))
-            .child(
-                div()
-                    .id("lotName")
-                    .font_weight(FontWeight::BOLD)
-                    .whitespace_nowrap()
-                    .tooltip(tip(format!("開いているロット {} {} {}", l.eq, l.date(), l.time())))
-                    .child(if slim { at } else { format!("{} {at}", l.eq) }),
-            )
-            .child(arrows(slim, cx)?)
-            .children(state_seg("lotState", cx))
-            .children(done_button(cx))
+            .font_weight(FontWeight::BOLD)
+            .text_size(u(fs::MD))
+            .whitespace_nowrap()
+            .tooltip(tip(format!("開いているロット {} {} {}", l.eq, l.date(), l.time())))
+            .child(name_text(cx))
             .into_any_element(),
     )
 }

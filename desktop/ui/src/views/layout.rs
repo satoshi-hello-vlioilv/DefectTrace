@@ -4,7 +4,7 @@
 //! 欄（左・左の 2 列目・右）の中に、ブロック（ロット tree・仕分け cls・画像情報 img・MAP map・ロット情報 lot）が上から並ぶ。
 //! - 見出し: ⠿（つかんでほかの欄・上下へ移す）・▾ 名前（押すとたたむ）・数・⋯（移せる先・たたむ・高さを戻す）
 //! - ブロックの間の境目をドラッグで高さ（隣の 2 つの比率を変える。ダブルクリックで元の高さ）
-//! - 上の「画面の配置」: 欄の数（左・中・右／左2列・中・右／左・中／中・右）・よく使う形（標準・仕分けを広く・画像を大きく）・元に戻す
+//! - 見出しの帯の「▥ 配置 ▾」: 欄の数（左・中・右／左2列・中・右／左・中／中・右）・よく使う形（標準・仕分けを広く・画像を大きく）・元に戻す
 //!
 //! 配置はこの PC に残す（prefs の dtLayout。版 4.14 の localStorage と同じ形）。欄の幅は w_<欄>。
 
@@ -242,7 +242,7 @@ struct Prev {
     widths: HashMap<String, f32>,
 }
 
-/// 高さの境目を動かしているところ（上・下のブロック・つかんだ y・そのときの高さ・比率の和）。
+/// 高さの境目を動かしているところ（上・下のブロック・つかんだ y・そのときの高さ・比率の和・重みに依らない高さ〈ロットの札〉）。
 struct Split {
     a: String,
     b: String,
@@ -250,6 +250,7 @@ struct Split {
     ha: Option<f32>,
     hb: Option<f32>,
     sum: f32,
+    fixed: (f32, f32),
 }
 
 /// 配置の状態（画面全体で 1 つ。`layout_state(cx)`）。
@@ -426,6 +427,12 @@ impl LayoutState {
         cx.notify();
     }
 
+    /// ブロックの中身が画面に出ているか（出している欄に置いてあり、たたんでいない）。
+    pub fn shows(&self, id: &str) -> bool {
+        !self.shows_folded(id)
+            && self.layout.shown_cols().iter().any(|c| self.layout.place.get(*c).is_some_and(|v| v.iter().any(|b| b == id)))
+    }
+
     pub fn shows_folded(&self, id: &str) -> bool {
         self.layout.folded(id) || self.away.iter().any(|a| a == id)
     }
@@ -461,10 +468,11 @@ impl LayoutState {
     }
 
     // ------------------------------------------------------------ 高さの境目
-    fn split_start(&mut self, a: &str, b: &str, y: f32) {
+    fn split_start(&mut self, a: &str, b: &str, y: f32, card: f32) {
         let sum = self.layout.w.get(a).copied().unwrap_or(1.0) + self.layout.w.get(b).copied().unwrap_or(1.0);
         self.remember();
-        self.split = Some(Split { a: a.into(), b: b.into(), y0: y, ha: None, hb: None, sum });
+        let of = |id: &str| if id == "tree" { card } else { 0.0 };
+        self.split = Some(Split { a: a.into(), b: b.into(), y0: y, ha: None, hb: None, sum, fixed: (of(a), of(b)) });
     }
 
     /// 境目を動かしている間、上下のブロックが自分の高さを知らせる（つかんだときの高さ）。
@@ -484,7 +492,7 @@ impl LayoutState {
         let Some(s) = &self.split else { return };
         let (Some(ha), Some(hb)) = (s.ha, s.hb) else { return };
         let na = (ha + y - s.y0).clamp(MIN, (ha + hb - MIN).max(MIN));
-        let wa = s.sum * na / (ha + hb);
+        let wa = s.sum * upper_share(na, ha + hb, s.fixed);
         let (a, b, sum) = (s.a.clone(), s.b.clone(), s.sum);
         self.layout.w.insert(a, wa);
         self.layout.w.insert(b, sum - wa);
@@ -689,6 +697,18 @@ fn drop_line(upper: bool) -> AnyElement {
     .into_any_element()
 }
 
+/// 上のブロックを na の高さにする、上の重みの割合（total: 上下の高さの和・fixed: 重みに依らない高さ。shell の欄の高さの決め方の逆）。
+fn upper_share(na: f32, total: f32, fixed: (f32, f32)) -> f32 {
+    // 欄の高さ = 割合 × 和 ＋ 自分の fixed − 相手の fixed（相手の分は、こちらから取られる）
+    ((na - fixed.0 + fixed.1) / total.max(1.0)).clamp(0.05, 0.95)
+}
+
+/// 木の上のロットの札のために、ロットの欄へ足す高さ（ほかのブロックから取る）。木を縮めると行が隠れるので、おもにほかから取る。
+/// 全部は取らない（低い窓〈1536×864〉で、仕分けの説明に送りが出る）。
+pub fn card_room(cx: &App) -> f32 {
+    crate::views::views(cx).lot_card.read(cx).height(cx) * 0.78
+}
+
 /// ブロックの間の境目（ドラッグで上下の高さの比率・ダブルクリックで元の高さ）。shell の欄が、隣り合うブロックの間に置く。
 pub fn hsplit(a: &'static str, b: &'static str, cx: &App) -> AnyElement {
     let ls = layout_state(cx);
@@ -715,7 +735,10 @@ pub fn hsplit(a: &'static str, b: &'static str, cx: &App) -> AnyElement {
         .child(
             div().absolute().top(u(2.)).left_1_2().ml(u(-18.)).w(u(36.)).h(u(3.)).border_t_1().border_b_1().border_color(rgb(pal::FAINT)),
         )
-        .on_mouse_down(MouseButton::Left, move |e, _, cx| l1.update(cx, |s, _| s.split_start(a, b, f32::from(e.position.y))))
+        .on_mouse_down(MouseButton::Left, move |e, _, cx| {
+            let card = card_room(cx);
+            l1.update(cx, |s, _| s.split_start(a, b, f32::from(e.position.y), card))
+        })
         .on_drag(DragSplit, |_, _, _, cx| cx.new(|_| gpui::EmptyView))
         .on_drag_move::<DragSplit>(move |e, _, cx| {
             let y = f32::from(e.event.position.y);
@@ -739,7 +762,7 @@ pub fn static_id(id: &str) -> Option<&'static str> {
 /// ⋯ のメニューの 1 行がすること。
 type MenuAct = Box<dyn Fn(&mut LayoutState, &mut Context<LayoutState>)>;
 
-/// 画面の配置の選び（▥ 画面の配置 ▾）と、ブロックの ⋯ のメニュー。
+/// 画面の配置の選び（▥ 配置 ▾）と、ブロックの ⋯ のメニュー。
 pub struct LayoutMenu {
     pub open: bool,
     /// ⋯ を押したブロックと、押した所
@@ -773,7 +796,6 @@ impl LayoutMenu {
         let can_undo = st.can_undo();
         let narrow = f32::from(window.viewport_size().width) < 1400.0;
         let h = f32::from(window.viewport_size().height);
-        let top = 44.0 + views(cx).desktop_bars.read(cx).height() + 40.0;
         let mode_opts = MODES.iter().zip(MODE_ICON).map(|((k, name, _), ic)| {
             let on = mode == *k;
             let ls = ls.clone();
@@ -806,7 +828,8 @@ impl LayoutMenu {
             .child("元に戻す");
         menu_box(480.)
             .id("layMenu")
-            .top(u(top))
+            // 見出しの帯の「▥ 配置 ▾」のすぐ下
+            .top(u(46.))
             .right(u(12.))
             .p(u(14.))
             .gap(u(10.))
@@ -974,7 +997,7 @@ impl Render for LayoutMenu {
 
 /// 撮影の場面。
 /// 撮影の場面の配置の形（PRESETS の鍵か MODES の鍵）を当てる。
-fn apply(key: &str, w: &mut Window, cx: &mut App) {
+pub fn apply(key: &str, w: &mut Window, cx: &mut App) {
     let h = f32::from(w.viewport_size().height);
     layout_state(cx).update(cx, |s, cx| if PRESETS.iter().any(|p| p.0 == key) { s.preset(key, h, cx) } else { s.set_mode(key, cx) })
 }
@@ -1023,6 +1046,21 @@ pub fn scenes() -> Vec<Scene> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 境目を動かすと、上のブロックは指の位置の高さになる（ロットの札の分があってもずれない）。
+    #[test]
+    fn the_split_follows_the_pointer_with_the_lot_card() {
+        let (total, room) = (700.0, 100.0);
+        // shell の欄の決め方: 元の高さ room / (1 − 割合) と、残りの割合分
+        let tree = |share: f32| {
+            let basis = room / (1.0 - share);
+            basis + share * (total - basis)
+        };
+        for want in [250.0, 400.0, 550.0] {
+            assert!((tree(upper_share(want, total, (room, 0.0))) - want).abs() < 0.5, "ロットが上: {want}");
+            assert!((total - tree(1.0 - upper_share(want, total, (0.0, room))) - want).abs() < 0.5, "ロットが下: {want}");
+        }
+    }
 
     #[test]
     fn a_remembered_layout_keeps_every_block_once() {

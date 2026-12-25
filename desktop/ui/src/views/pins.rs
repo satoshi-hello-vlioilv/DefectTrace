@@ -28,7 +28,7 @@ pub use pop::{Confirm, Edit, Named};
 /// 置き場（版 4.14 の PLACE と同じ順）: (名前, 長い名前, 短い名前, 説明, 置ける項目 lot・image・any, 置き場の札の頭の字)
 pub const PLACES: [(&str, &str, &str, &str, &str, &str); 7] = [
     ("list", "ロット一覧", "一覧", "左の一覧の各行", "lot", "一覧"),
-    ("summary", "サマリ", "サマリ", "中央上の帯", "lot", "サマリ"),
+    ("summary", "サマリ", "サマリ", "ロットの札", "lot", "サマリ"),
     ("lot", "ロット情報", "ロット情報", "右列", "lot", "ロット情報"),
     ("card", "画像表示（各画像の下）", "画像表示", "各画像の下", "image", "画像表示"),
     ("image", "画像情報", "画像情報", "右列の上", "any", "画像情報"),
@@ -95,6 +95,11 @@ fn lot_no_value(full: Option<&Value>, place: &str, value: String, text: Div) -> 
         })
         .child(div().flex_none().text_size(u(fs::XS)).child("⇔"))
         .into_any_element()
+}
+
+/// 値を押すと計算へ移る項目か（ロット番号）。
+pub fn links(pid: &str, cx: &App) -> bool {
+    pin_of(pid, cx).as_ref().is_some_and(is_lot_no_pin)
 }
 
 /// 表示の初期値に入っている項目か（初期の項目と足した物の見分け）。
@@ -492,7 +497,16 @@ pub fn chip(pid: &str, label: &str, value: Option<String>, place: &'static str, 
         .line_height(u(if big { 18. } else { 16. }))
         .whitespace_nowrap()
         .cursor_grab();
-    c = if ini {
+    c = if big {
+        // サマリは枠なし（字の濃さで名前と値を分ける。指を乗せると枠が出て、つかめると分かる）
+        c.px(u(7.))
+            .py(px(0.))
+            .line_height(u(20.))
+            .rounded(u(4.))
+            .border_1()
+            .border_color(gpui::transparent_black())
+            .hover(|s| s.border_color(rgb(ink::INI_LINE)).bg(rgb(pal::ACCBG)))
+    } else if ini {
         c.rounded(u(5.)).border(px(1.5)).border_color(rgb(ink::INI_LINE)).bg(rgb(pal::PANE)).text_color(rgb(ink::INI_TXT))
     } else {
         c.rounded(u(12.)).border_1().border_color(rgb(pal::PIN_LINE)).bg(rgb(pal::PINBG))
@@ -511,8 +525,15 @@ pub fn chip(pid: &str, label: &str, value: Option<String>, place: &'static str, 
                 .min_w_0()
                 .overflow_hidden()
                 .text_ellipsis()
-                .font_weight(FontWeight::BOLD)
-                .text_color(rgb(if ini { ink::INI_TXT } else { pal::PIN }))
+                .when(!big, |d| d.font_weight(FontWeight::BOLD))
+                .when(big, |d| d.text_size(u(fs::SM)))
+                .text_color(rgb(if big && ini {
+                    pal::PLAIN_INK
+                } else if ini {
+                    ink::INI_TXT
+                } else {
+                    pal::PIN
+                }))
                 .child(label.to_string()),
         );
     }
@@ -568,7 +589,9 @@ pub fn chip(pid: &str, label: &str, value: Option<String>, place: &'static str, 
         pin_id: Some(id.clone()),
         label: if label.is_empty() { id.clone() } else { label.to_string() },
     };
-    // 角の丸いボタンは札の兄弟に置く（札の子にすると、札の枠の線が丸の上に描かれる）
+    // 角の丸いボタンは札の兄弟に置く（札の子にすると、札の枠の線が丸の上に描かれる）。サマリはロットの札の上端に
+    // 接するので、切れない所まで下げる
+    let (lift, left) = if big { (-4., -8.) } else { (-8., -6.) };
     div()
         .group(group.clone())
         .relative()
@@ -576,8 +599,8 @@ pub fn chip(pid: &str, label: &str, value: Option<String>, place: &'static str, 
         .flex_none()
         .max_w_full()
         .child(drop_hint(drag_source(c, d), place, id.clone(), false))
-        .child(edit_btn(&id, place, group.clone()).top(px(-8.)).left(px(-6.)))
-        .child(x_btn(pid, place, group).top(px(-8.)).right(px(-4.)))
+        .child(edit_btn(&id, place, group.clone()).top(px(lift)).left(px(left)))
+        .child(x_btn(pid, place, group).top(px(lift)).right(px(-6.)))
         .into_any_element()
 }
 
@@ -838,16 +861,27 @@ impl Render for DataItems {
     }
 }
 
-/// 場面: 指を (x, y) に乗せる。
-fn hover_at(x: f32, y: f32, w: &mut Window, cx: &mut App) {
-    let e = gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
-        position: gpui::point(px(x), px(y)),
-        pressed_button: None,
-        modifiers: Default::default(),
-    });
-    w.defer(cx, move |w, cx| {
-        w.dispatch_event(e, cx);
-    });
+/// 場面: 指を at の順に動かす（1 つずつ描いてから次へ。press: 初めの所で押したまま運ぶ）。
+pub fn move_over(at: &[(f32, f32)], press: bool, w: &mut Window, cx: &mut App) {
+    use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, PlatformInput};
+    let mut steps = vec![];
+    for (i, &(x, y)) in at.iter().enumerate() {
+        let (position, modifiers) = (gpui::point(px(x), px(y)), Modifiers::default());
+        let pressed_button = (press && i > 0).then_some(MouseButton::Left);
+        steps.push(PlatformInput::MouseMove(MouseMoveEvent { position, pressed_button, modifiers }));
+        if press && i == 0 {
+            let button = MouseButton::Left;
+            steps.push(PlatformInput::MouseDown(MouseDownEvent { button, position, modifiers, click_count: 1, first_mouse: false }));
+        }
+    }
+    w.spawn(cx, async move |cx| {
+        for e in steps {
+            // 描き終わってから次の出来事を渡す（描く前は、指の下の部品がまだ無い）
+            cx.background_executor().timer(std::time::Duration::from_millis(150)).await;
+            let _ = cx.update(|w, cx| w.dispatch_event(e, cx));
+        }
+    })
+    .detach();
 }
 
 /// 撮影の場面（examples/shoot.rs が撮る）。
@@ -885,17 +919,21 @@ pub fn scenes() -> Vec<Scene> {
             },
             settle_ms: 600,
         },
-        // 札・行に指を乗せた（× と ✎ が出る）
-        Scene { name: "pins-hover", run: |w, cx| hover_at(632., 136., w, cx), settle_ms: 400 },
-        // 2 段目の札（1280 の幅でだけ 2 段になる）
-        Scene { name: "pins-hover-2nd", run: |w, cx| hover_at(632., 164., w, cx), settle_ms: 400 },
+        // 札・行に指を乗せた（× と ✎ が出る）。札はロットの札（低い窓では名前の右、高い窓では 2 段目）
+        Scene { name: "pins-hover", run: |w, cx| move_over(&[(90., 145.)], false, w, cx), settle_ms: 700 },
         Scene {
             name: "pins-hover-row",
+            run: |w, cx| move_over(&[(f32::from(w.viewport_size().width) - 150., 206.)], false, w, cx),
+            settle_ms: 700,
+        },
+        // 画像情報の項目を一覧へ運んでいる所（画像の下の項目の置き場が一覧の上に出る）
+        Scene {
+            name: "pins-drag",
             run: |w, cx| {
-                let x = f32::from(w.viewport_size().width) - 150.;
-                hover_at(x, 206., w, cx)
+                let x = f32::from(w.viewport_size().width) - 320.;
+                move_over(&[(x, 206.), (x - 12., 206.), (x - 300., 300.)], true, w, cx)
             },
-            settle_ms: 400,
+            settle_ms: 1200,
         },
         Scene { name: "pin-reset", run: |w, cx| reset_pins(w, cx), settle_ms: 800 },
     ]

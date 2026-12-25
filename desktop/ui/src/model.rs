@@ -915,7 +915,7 @@ impl LotModel {
         .collect();
         let shown = if self.narrowed() {
             let why: Vec<String> = [
-                self.fk.as_ref().map(|_| format!("フィルタ {} つ", self.fn_count)),
+                self.fk.as_ref().map(|_| format!("絞り込み {} つ", self.fn_count)),
                 self.ck.as_ref().map(|_| format!("仕分け {}", self.cn)),
                 self.rk.as_ref().map(|_| format!("MAP の範囲 {}", self.rn)),
             ]

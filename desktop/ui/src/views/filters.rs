@@ -1,12 +1,12 @@
 //! 欠陥のフィルタ（ロットの画像一覧を DETECT_INFO の項目で絞る。条件の置き場・当て方は desktop/src/filters.rs）。版 4.14 の filters-view.js。
 //!
 //! 形は 3 回の案出しと別のエージェントの採点で決めた（F4c: program/tools/proposals/2026-10-27-defect-filter*）:
-//!   画像一覧の上の帯 = 使っている条件の札（中身つき・× で外す。1 段に入りきらなければ札を折り返す）・
-//!   「条件 ▾」（登録した条件をチェックで重ねる小窓）・「⚲ 作る・管理…」（窓: 左に既定／共有／自分の条件と枚数、右に作る所・分布・当てはまる見本）・
+//!   画像の上の段（topbar.rs）= 使っている条件の札（絞っている間だけ。中身つき・× で外す）・
+//!   「⚲ 絞り込み n 枚 ▾」（登録した条件をチェックで重ねる小窓）・「＋」（窓: 左に既定／共有／自分の条件と枚数、右に作る所・分布・当てはまる見本）・
 //!   表示している枚数・外す。重ねた条件は、どれも満たす欠陥の画像だけを出す。使っている条件はこの PC に覚える。
 //! 仕分けで絞っているときは、その札も同じ帯に出す（同じ「絞る」は同じ置き場・同じ形。classify.rs）。
 //!
-//! 作り: `Filters`（登録した条件・使っている条件・項目・枚数。帯と窓が同じ物を読む）・`FilterBar`（帯と小窓）・`FilterWindow`（窓。window.rs）。
+//! 作り: `Filters`（登録した条件・使っている条件・項目・枚数。帯と窓が同じ物を読む）・`chips`・`picker`（上の段の札とボタン）・`FilterWindow`（窓。window.rs）。
 
 pub mod text;
 mod window;
@@ -20,9 +20,7 @@ use crate::theme::{fs, pal, u};
 use crate::views::{views, Scene};
 use crate::widgets::{dismiss, float_below, tip, Squeeze};
 use gpui::prelude::*;
-use gpui::{
-    div, px, rgb, AnyElement, App, AppContext, Context, Div, Entity, FontWeight, Global, SharedString, Stateful, Subscription, Window,
-};
+use gpui::{div, px, rgb, AnyElement, App, AppContext, Context, Div, Entity, FontWeight, Global, SharedString, Stateful, Window};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use text::{key_of, Names};
@@ -352,191 +350,135 @@ pub(crate) fn scope_badge(sc: &str) -> Div {
         .child(text::scope_short(sc))
 }
 
-// ================================================================ 帯
+// ================================================================ 画像の上の段に出す物（置くのは topbar.rs）
 
-/// 欠陥のフィルタの帯（画像一覧・MAP の上）。
-pub struct FilterBar {
-    f: Entity<Filters>,
-    _subs: Vec<Subscription>,
+/// 絞れる見方か（転写・ピッチは自分の絞り方を持つ）。
+fn narrows(cx: &App) -> bool {
+    matches!(model(cx).read(cx).view, View::Grid | View::Map)
 }
 
-impl FilterBar {
-    pub fn new(_window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let f = filters(cx);
-        let m = model(cx);
-        let subs = vec![
-            cx.observe(&f, |_, _, cx| cx.notify()),
-            cx.subscribe(&m, |_, _, e: &ModelEvent, cx| {
-                if matches!(
-                    e,
-                    ModelEvent::ShownChanged
-                        | ModelEvent::ViewChanged
-                        | ModelEvent::LotOpened
-                        | ModelEvent::LinkReady
-                        | ModelEvent::ItemsChanged
-                ) {
-                    cx.notify();
-                }
-            }),
-        ];
-        FilterBar { f, _subs: subs }
-    }
-
-    fn chip(&self, f: &Value, cx: &App) -> AnyElement {
-        let temp = f["scope"] == "temp";
-        let txt = self.f.read(cx).text(f, cx);
-        let k = if temp { "temp".to_string() } else { key_of(f) };
-        let fe = self.f.clone();
-        div()
-            .id(SharedString::from(format!("f-chip-{k}")))
-            .flex()
-            .squeeze_box()
-            .items_center()
-            .gap(u(4.))
-            .pl(u(4.))
-            .pr(px(2.))
-            .py(px(1.))
-            .rounded(u(14.))
-            .border_1()
-            .border_color(rgb(pal::ACC))
-            .bg(rgb(pal::ACCBG))
-            .text_color(rgb(pal::ACC))
-            .text_size(u(12.5))
-            .whitespace_nowrap()
-            .tooltip(tip(txt.clone()))
-            .child(scope_badge(if temp { "temp" } else { f["scope"].as_str().unwrap_or("") }))
-            // 狭いときは中身の字（（…））から先に縮め、名前はその後で「…」に。× は縮めず必ず残す（外す手を消さない）
-            .child(div().squeeze_text().font_weight(FontWeight::SEMIBOLD).child(f["name"].as_str().unwrap_or("").to_string()))
-            .child(div().squeeze_text().squeeze_first().text_color(rgb(col::CHIP_SUB)).child(format!("（{txt}）")))
-            .child(
-                div()
-                    .id(SharedString::from(format!("f-off-{k}")))
-                    .keep()
-                    .px(u(5.))
-                    .text_size(u(fs::MD))
-                    .cursor_pointer()
-                    .hover(|s| s.text_color(rgb(pal::NG)))
-                    .tooltip(tip("この条件を外す"))
-                    .on_click(move |_, _, cx| {
-                        fe.update(cx, |me, cx| {
-                            if temp {
-                                me.temp = None;
-                                me.apply(cx);
-                            } else {
-                                me.toggle(&k, false, cx);
-                            }
-                        })
-                    })
-                    .child("×"),
-            )
-            .into_any_element()
-    }
+/// 今の条件（まだ読んでいなければ None）。
+fn now(cx: &App) -> Option<&Filters> {
+    cx.try_global::<FiltersHandle>().map(|h| h.0.read(cx))
 }
 
-impl Render for FilterBar {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let m = model(cx).read(cx);
-        // 帯は画像一覧と MAP の見方だけ（転写・ピッチは自分の絞り方を持つ）
-        if !matches!(m.view, View::Grid | View::Map) {
-            return div().into_any_element();
-        }
-        let (shown, total) = (m.shown_count(), m.items.len());
-        let slim = views(cx).card_zone.read(cx).slim();
-        let has_lot = m.lot.is_some();
-        let f = self.f.read(cx);
-        let fs_on = f.active_filters();
-        let cls = crate::views::classify::bar_chip(cx);
-        let region = crate::views::map::region_chip(slim, cx);
-        let on = !fs_on.is_empty() || cls.is_some() || region.is_some();
-        let err = f.err.clone();
-        let mut chips: Vec<AnyElement> = region.into_iter().chain(cls).collect();
-        chips.extend(fs_on.iter().map(|x| self.chip(x, cx)));
-        let many = chips.len() > 1;
-        let chips_box = if on {
-            div().squeeze_row().gap(u(6.)).children(chips)
-        } else {
-            div().flex_1().squeeze_text().text_size(u(12.5)).text_color(rgb(pal::SUB)).child(if slim {
-                "なし"
-            } else {
-                "なし（全部の画像を出しています）"
-            })
-        };
-        let count: AnyElement = match (err, has_lot && fctx(cx).is_some()) {
-            (Some(e), _) => div().text_size(u(fs::MD)).text_color(rgb(pal::NG)).child(e).into_any_element(),
-            (None, true) if on => div()
-                .flex()
-                .items_baseline()
-                .gap(u(3.))
-                .whitespace_nowrap()
-                .text_size(u(fs::MD))
-                .child(div().text_size(u(fs::LG)).font_weight(FontWeight::BOLD).text_color(rgb(pal::ACC)).child(shown.to_string()))
-                .child(format!("/ {total} 枚"))
+/// 条件を読めないときの訳。
+pub fn problem(cx: &App) -> Option<String> {
+    now(cx).filter(|_| narrows(cx))?.err.clone()
+}
+
+/// 今の絞りの札（囲んだ範囲・仕分け・条件）。2 つ以上なら「全部外す」も。
+pub fn chips(cx: &App) -> Vec<AnyElement> {
+    if !narrows(cx) {
+        return vec![];
+    }
+    let mut chips: Vec<AnyElement> = crate::views::map::region_chip(cx).into_iter().chain(crate::views::classify::bar_chip(cx)).collect();
+    if let Some(f) = now(cx) {
+        chips.extend(f.active_filters().iter().map(|x| chip(f, x, cx)));
+    }
+    if chips.len() > 1 {
+        chips.push(
+            fbtn("fClear", "全部外す")
+                .py(px(1.))
+                .tooltip(tip("絞り込みをすべて外す"))
+                .on_click(|_, _, cx| filters(cx).update(cx, |me, cx| me.clear(cx)))
                 .into_any_element(),
-            (None, true) => div().whitespace_nowrap().text_size(u(fs::MD)).child(format!("{total} 枚")).into_any_element(),
-            _ => div().into_any_element(),
-        };
-        let fw = views(cx).filter_window;
-        let pick_open = fw.read(cx).pick;
-        let (fw1, fw2, fw3) = (fw.clone(), fw.clone(), fw.clone());
-        let fe = self.f.clone();
-        let pick = div().relative().flex_none().child(fbtn("fPick", "条件 ▾").tooltip(tip("登録した条件を選んで重ねる")).on_click(
-            move |_, _, cx| {
-                fw1.update(cx, |w, cx| w.toggle_pick(cx));
-            },
-        ));
-        let tight = slim && on;
-        let rule = div().flex_none().w(px(1.)).h(u(18.)).bg(rgb(pal::LINE));
-        // 小窓は帯の右端の下（版 4.14 の .f-pop: right 12px）
-        let pop = pick_open.then(|| {
-            let vh = f32::from(window.viewport_size().height);
-            (
-                dismiss(window, move |_, cx| fw3.update(cx, |w, cx| w.set_pick(false, cx))),
-                float_below(true, div().mr(u(12.)).child(fw.update(cx, |w, cx| w.pick_box(vh, cx)))),
-            )
-        });
-        div()
-            .id("fBar")
-            .relative()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(u(6.))
-            .px(u(12.))
-            .py(u(5.))
-            .border_b_1()
-            .border_color(rgb(pal::LINE))
-            .bg(rgb(col::BAND))
-            .min_w_0()
-            // 狭くて絞っているときは、札（外す × つき）が見出しの代わり。範囲の数まで読めるように場所を譲る
-            .when(!tight, |d| {
-                d.child(div().flex_none().text_size(u(12.5)).text_color(rgb(pal::SUB)).font_weight(FontWeight::SEMIBOLD).child("フィルタ"))
-            })
-            .child(chips_box)
-            .child(pick)
-            .child(fbtn("fOpen", if tight { "⚲ 作る…" } else { "⚲ 作る・管理…" }).tooltip(tip("条件を作る・直す・消す")).on_click(
-                move |_, w, cx| {
-                    fw2.update(cx, |me, cx| me.open_win(None, w, cx));
-                },
-            ))
-            .child(div().flex_none().id("fCount").tooltip(tip("表示している画像 / ロットの画像")).child(count))
-            // 札が 1 つなら、外すのは札の ×
-            .when(many, |d| {
-                d.child(
-                    fbtn("fClear", "外す")
-                        .tooltip(tip("フィルタをすべて外す"))
-                        .on_click(move |_, _, cx| fe.update(cx, |me, cx| me.clear(cx))),
-                )
-            })
-            // ロットの 1 枚まとめ（画像一覧でも MAP でも同じ場所）。並べる・印刷は、一覧の頭の段（grid.rs）
-            .when(has_lot, |d| d.child(rule).children(crate::views::grid::summary_button(tight, cx)))
-            .when_some(pop, |d, (a, b)| d.child(a).child(b))
-            .into_any_element()
+        );
     }
+    chips
+}
+
+/// 絞り込みのボタン（枚数つき。押すと登録した条件の小窓）と、新しい条件を作る「＋」。room: 段の幅。
+pub fn picker(room: f32, window: &mut Window, cx: &mut App) -> Option<Div> {
+    if !narrows(cx) {
+        return None;
+    }
+    let m = model(cx).read(cx);
+    let (shown, total) = (m.shown_count(), m.items.len());
+    let ready = m.lot.is_some() && fctx(cx).is_some();
+    let on = !chips(cx).is_empty();
+    // とても狭い段では「枚」を省く
+    let (word, tiny) = (room >= 560., room < 500.);
+    let unit = if tiny { "" } else { " 枚" };
+    let count = match (ready, on) {
+        (false, _) => String::new(),
+        (_, true) => format!("{shown}/{total}{unit} "),
+        _ => format!("{total}{unit} "),
+    };
+    let fw = views(cx).filter_window;
+    let (fw1, fw2, fw3) = (fw.clone(), fw.clone(), fw.clone());
+    let btn = fbtn("fPick", format!("⚲ {}{count}▾", if word { "絞り込み " } else { "" }))
+        .px(u(if room >= crate::views::topbar::ROOMY { 8. } else { 5. }))
+        .when(on, |d| d.border_color(rgb(pal::ACC)).font_weight(FontWeight::BOLD))
+        .tooltip(tip("絞り込み: 登録した条件を選んで重ねる（枚数は 表示中 / ロットの全部）"))
+        .on_click(move |_, _, cx| fw1.update(cx, |w, cx| w.toggle_pick(cx)));
+    let make = ready.then(|| {
+        fbtn("fOpen", if room >= 900. { "＋ 条件" } else { "＋" })
+            .px(u(5.))
+            .tooltip(tip("新しい条件を作って絞る・登録した条件を直す"))
+            .on_click(move |_, w, cx| fw2.update(cx, |f, cx| f.open_win(None, w, cx)))
+    });
+    let d = div().relative().flex().flex_none().gap(u(3.)).child(btn).children(make);
+    if !fw.read(cx).pick {
+        return Some(d);
+    }
+    let vh = f32::from(window.viewport_size().height);
+    let body = fw.update(cx, |w, cx| w.pick_box((room * 0.68).min(440.), vh, cx));
+    Some(d.child(dismiss(window, move |_, cx| fw3.update(cx, |w, cx| w.set_pick(false, cx)))).child(float_below(true, body)))
+}
+
+fn chip(all: &Filters, f: &Value, cx: &App) -> AnyElement {
+    let temp = f["scope"] == "temp";
+    let txt = all.text(f, cx);
+    let k = if temp { "temp".to_string() } else { key_of(f) };
+    div()
+        .id(SharedString::from(format!("f-chip-{k}")))
+        .flex()
+        .squeeze_box()
+        .items_center()
+        .gap(u(4.))
+        .pl(u(4.))
+        .pr(px(2.))
+        .py(px(1.))
+        .rounded(u(14.))
+        .border_1()
+        .border_color(rgb(pal::ACC))
+        .bg(rgb(pal::ACCBG))
+        .text_color(rgb(pal::ACC))
+        .text_size(u(12.5))
+        .whitespace_nowrap()
+        .tooltip(tip(txt.clone()))
+        .child(scope_badge(if temp { "temp" } else { f["scope"].as_str().unwrap_or("") }))
+        // 狭いときは中身の字（（…））から先に縮め、名前はその後で「…」に。× は縮めず必ず残す（外す手を消さない）
+        .child(div().squeeze_text().font_weight(FontWeight::SEMIBOLD).child(f["name"].as_str().unwrap_or("").to_string()))
+        .child(div().squeeze_text().squeeze_first().text_color(rgb(col::CHIP_SUB)).child(format!("（{txt}）")))
+        .child(
+            div()
+                .id(SharedString::from(format!("f-off-{k}")))
+                .keep()
+                .px(u(5.))
+                .text_size(u(fs::MD))
+                .cursor_pointer()
+                .hover(|s| s.text_color(rgb(pal::NG)))
+                .tooltip(tip("この条件を外す"))
+                .on_click(move |_, _, cx| {
+                    filters(cx).update(cx, |me, cx| {
+                        if temp {
+                            me.temp = None;
+                            me.apply(cx);
+                        } else {
+                            me.toggle(&k, false, cx);
+                        }
+                    })
+                })
+                .child("×"),
+        )
+        .into_any_element()
 }
 
 /// 撮影の場面（examples/shoot.rs が撮る）。
-/// - filter-pick: 「条件 ▾」の小窓（登録した条件と枚数）
-/// - filter-win: 「⚲ 作る・管理…」の窓（新しい条件・分布・このロットの画像）
+/// - filter-pick: 「⚲ 絞り込み ▾」の小窓（登録した条件と枚数）
+/// - filter-win: 「＋」の窓（新しい条件・分布・このロットの画像）
 /// - filter-hit: 窓で「長さ ≥ 2」を入れ、当てはまる画像に絞られた所
 /// - filter-on: 「絞るだけ」で一覧を絞り、帯に札が出た所
 pub fn scenes() -> Vec<Scene> {

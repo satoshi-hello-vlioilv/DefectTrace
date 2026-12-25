@@ -1,4 +1,4 @@
-//! フィルタの窓（「⚲ 作る・管理…」）と、帯の「条件 ▾」の小窓。
+//! フィルタの窓（絞り込みの「＋」）と、「⚲ 絞り込み ▾」の小窓。
 //!
 //! 窓の形は 2 回の案出しと別のエージェントの採点で T2 に決めた（program/tools/proposals/2026-11-02-filter-win*）:
 //! 画面の 94%×90% の大きな窓・3 列（登録した条件と例｜作る所と大きな分布｜当てはまる画像）・
@@ -557,7 +557,7 @@ impl FilterWindow {
             (f.list.clone(), f.problems.clone())
         };
         if list.is_empty() && problems.is_empty() {
-            return vec![hint("登録した条件はまだありません。「⚲ 作る・管理…」で作ります").into_any_element()];
+            return vec![hint("登録した条件はまだありません。「条件を作る・直す…」で作ります").into_any_element()];
         }
         let mut out = vec![];
         for (sc, _, long) in SCOPES {
@@ -652,13 +652,13 @@ impl FilterWindow {
     }
 
     /// 帯の「条件 ▾」の小窓の中身。
-    pub fn pick_box(&mut self, vh: f32, cx: &mut Context<Self>) -> AnyElement {
+    pub fn pick_box(&mut self, w: f32, vh: f32, cx: &mut Context<Self>) -> AnyElement {
         let lib = self.lib(false, cx);
         div()
             .id("fPop")
             .occlude()
             .mt(u(4.))
-            .w(u(520.))
+            .w(px(w))
             .max_h(px(vh * 0.6))
             .overflow_y_scroll()
             .flex()
@@ -675,6 +675,10 @@ impl FilterWindow {
             .child(div().font_weight(FontWeight::BOLD).child("登録した条件（チェックで重ねる）"))
             .children(lib)
             .child(hint("チェックした条件を、どれも満たす欠陥の画像だけを出します"))
+            .child(div().flex().child(super::fbtn("fEdit", "＋ 条件を作る・直す…").on_click(cx.listener(|me, _, w, cx| {
+                me.set_pick(false, cx);
+                me.open_win(None, w, cx);
+            }))))
             .into_any_element()
     }
 
@@ -1202,7 +1206,7 @@ impl Render for FilterWindow {
             .flex_none()
             .items_center()
             .gap(u(8.))
-            .child(div().text_size(u(16.)).font_weight(FontWeight::BOLD).child("欠陥のフィルタ"))
+            .child(div().text_size(u(16.)).font_weight(FontWeight::BOLD).child("欠陥の絞り込み条件"))
             .child(
                 div().ml(u(12.)).text_size(u(fs::MD)).text_color(rgb(pal::SUB)).child("画像一覧を欠陥の項目で絞る・名前を付けて登録する"),
             )

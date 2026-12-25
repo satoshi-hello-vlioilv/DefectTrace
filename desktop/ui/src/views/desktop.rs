@@ -22,8 +22,8 @@ const VERSION_EVERY: Duration = Duration::from_secs(60);
 const BEAT_EVERY: Duration = Duration::from_secs(20);
 /// 「あとで」でお願いの帯を畳む時間。
 const LATER_MS: i64 = 4 * 3600 * 1000;
-/// 帯 1 本の高さ（画面の配置のメニューの位置を決めるのに使う）。
-pub const BAR_H: f32 = 30.0;
+/// 帯 1 本の高さ。
+const BAR_H: f32 = 30.0;
 
 /// 窓の答えを 1 つ読む（読めなければ空の物。版の箱・帯は、読めなければ出さないだけ）。
 fn get_or_empty(a: &Api, path: &str) -> Value {
@@ -167,7 +167,8 @@ impl VersionBox {
 }
 
 impl Render for VersionBox {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let slim = f32::from(window.viewport_size().width) < crate::shell::WIDE;
         let cur = self.upd["current"].as_str().or(self.info["version"].as_str()).unwrap_or("").to_string();
         if cur.is_empty() {
             return div();
@@ -186,7 +187,12 @@ impl Render for VersionBox {
         if let Some((ready, down)) = self.ready() {
             let busy = self.busy;
             let r2 = ready.clone();
-            row = row.child(vnow().child("→")).child(
+            let why = rec.clone().map(|w| format!("\n推奨: {w}")).unwrap_or_default();
+            // 狭い窓では、更新の札だけにする（今の版・勧める訳は、指を乗せると出る）
+            if slim {
+                row = div().flex().flex_none();
+            }
+            row = row.when(!slim, |d| d.child(vnow().child("→"))).child(
                 div()
                     .id("verApply")
                     .flex()
@@ -204,7 +210,7 @@ impl Render for VersionBox {
                     .cursor_pointer()
                     .when(busy, |d| d.opacity(0.6))
                     .hover(|s| s.bg(rgb(0xf0b43f)))
-                    .tooltip(tip(format!("開き直すと {ready} に入れ替わります")))
+                    .tooltip(tip(format!("今は 版 {cur}。開き直すと {ready} に入れ替わります{why}")))
                     .on_click(cx.listener(move |me, _, w, cx| {
                         if me.busy {
                             return;
@@ -215,7 +221,7 @@ impl Render for VersionBox {
                     }))
                     .child(format!("↻ {ready} {}", if down { "に戻す" } else { "に更新" })),
             );
-            if let Some(why) = rec {
+            if let Some(why) = rec.filter(|_| !slim) {
                 row = row.child(div().text_size(u(fs::SM)).text_color(rgb(pal::AMBER)).child(format!("推奨: {why}")));
             }
         } else if self.upd["state"] == "error" {
@@ -329,11 +335,6 @@ impl DesktopBars {
             }
         })
         .detach();
-    }
-
-    /// 出している帯の高さ（px。画面の配置のメニューの位置）。
-    pub fn height(&self) -> f32 {
-        BAR_H * (self.nudge.is_some() as u8 + self.sc_ask as u8 + self.problem().is_some() as u8) as f32
     }
 
     /// ショートカットを作れた（設定の窓で作ったときも帯を畳む）。

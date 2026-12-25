@@ -22,10 +22,10 @@ use crate::model::{key_of, model, Item, ModelEvent, View};
 use crate::prefs::{pref, set_pref};
 use crate::theme::{fs, mono_font, pal, u, ui_font};
 use crate::views::{classify, pairs, report, views, DragImages, DragPreview, Scene};
-use crate::widgets::{btn, btn_primary, empty, seg, seg_btn, select_field, select_opt, tip};
+use crate::widgets::{btn, btn_primary, empty, measure, seg, seg_btn, select_field, select_opt, tip, Face, Ruler};
 use gpui::prelude::*;
 use gpui::{
-    canvas, div, point, px, rgb, size, AnyElement, App, ClickEvent, Context, Entity, FontWeight, Hsla, Image, Pixels, SharedString, Size,
+    canvas, div, point, px, rgb, size, AnyElement, App, ClickEvent, Context, FontWeight, Hsla, Image, Pixels, SharedString, Size,
     Subscription, Task, TextRun, Window,
 };
 use gpui_component::{v_virtual_list, VirtualListScrollHandle};
@@ -56,6 +56,13 @@ enum Row {
     Wait { text: String, n: usize },
     /// カードの 1 段（画像の番号）
     Cards(Vec<usize>),
+}
+
+impl Row {
+    /// CAB・グループの見出しか
+    fn is_head(&self) -> bool {
+        matches!(self, Row::Head { .. } | Row::Group { .. })
+    }
 }
 
 /// 名前がこれより長く読み終わらなければ、枚数を見込んで送りの棒を出す（ふつうはこれより早く読み終わり、棒は初めから本当の長さで出る）。
@@ -122,6 +129,9 @@ pub struct GridView {
     dirty: bool,
     /// 一覧の幅（描いた後に測る）
     width: f32,
+    /// 見出しの行で、名前と内訳に使える幅（内訳が入らなければ短くする）と、字の幅の物差し
+    head_w: Rc<std::cell::Cell<f32>>,
+    ruler: Ruler,
     /// 選んだ列の数（この PC の覚え thumbCols）
     pub cols: usize,
     /// 並べている列の数・入る列の数の最大（列のボタン）
@@ -149,6 +159,45 @@ pub struct GridView {
     vals_task: Option<Task<()>>,
 }
 
+/// 見出しの中身（一覧の中の見出しと、上に留めた見出しの行で同じ物）。brief: CAB ごとの内訳の代わりに出す字（入りきらない幅。空なら出さない。
+/// 内訳は指を乗せると出る）。
+fn head_line(r: &Row, brief: Option<&str>) -> gpui::Div {
+    let d = div().flex().items_center().gap(u(8.)).text_size(u(fs::XS)).text_color(rgb(pal::PLAIN_INK)).whitespace_nowrap();
+    match r {
+        Row::Head { label, text, state, why } => {
+            let color = match state {
+                CabState::Run => pal::ACC,
+                CabState::Done => pal::OK,
+                CabState::Error => pal::NG,
+            };
+            let st = div().id(SharedString::from(format!("cabst-{label}"))).text_color(rgb(color)).child(text.clone());
+            d.font_family(mono_font())
+                .font_weight(FontWeight::BOLD)
+                .child(label.clone())
+                .child(st.when_some(why.clone(), |st, w| st.tooltip(tip(w))))
+        }
+        Row::Group { mark, color, name, n, cabs } => d
+            .child(
+                div()
+                    .flex()
+                    .gap(u(4.))
+                    .font_weight(FontWeight::BOLD)
+                    .child(div().text_color(*color).child(mark.clone()))
+                    .child(div().text_color(rgb(pal::TXT)).child(name.clone())),
+            )
+            .child(
+                div()
+                    .id(SharedString::from(format!("cabs-{name}")))
+                    .flex()
+                    .gap(u(8.))
+                    .child(div().text_color(rgb(pal::OK)).child(format!("{n}枚")))
+                    .child(div().font_family(mono_font()).child(brief.unwrap_or(cabs).to_string()))
+                    .when(brief.is_some(), |d| d.tooltip(tip(cabs.clone()))),
+            ),
+        Row::Wait { .. } | Row::Cards(_) => d,
+    }
+}
+
 impl GridView {
     pub fn new(_window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.subscribe(&model(cx), |me, _, e: &ModelEvent, cx| me.on_model(e, cx)).detach();
@@ -169,6 +218,8 @@ impl GridView {
             show_cur: false,
             own_order: false,
             dirty: true,
+            head_w: Default::default(),
+            ruler: Ruler::default(),
             width: 0.0,
             cols,
             k: cols,
@@ -187,6 +238,11 @@ impl GridView {
             vals: None,
             vals_task: None,
         }
+    }
+
+    /// 見出しの行の道具が要る物: 一覧の幅・並び・列の数・最大の列の数。
+    pub fn tuning(&self) -> (f32, Sort, usize, usize) {
+        (self.width, self.sort, self.k, self.max_cols.max(1))
     }
 
     /// 並びを選ぶ（いちばん上から見せる）。
@@ -333,7 +389,8 @@ impl GridView {
 
     /// 行の高さと上端を決め直す。
     fn measure(&mut self) {
-        let hs: Vec<f32> = self.rows.iter().map(|r| self.row_h(r)).collect();
+        // 先頭の見出しは、一覧の上に留めた見出しの行（`pinned`）が兼ねる
+        let hs: Vec<f32> = self.rows.iter().enumerate().map(|(i, r)| if i == 0 && r.is_head() { 0. } else { self.row_h(r) }).collect();
         self.tops = hs
             .iter()
             .scan(0.0f32, |y, h| {
@@ -759,7 +816,7 @@ impl GridView {
     }
 
     /// 選びの帯（画像を選ぶと一覧の下に浮く）: 何枚を選んでいるか・印刷・PDF（主）・大きく見る・選びを解く。
-    /// 選んでいないときは出さない。表示中の全部を渡す入口は、絞りの帯の右端の「⎙ 印刷」の 1 か所だけ（この帯には置かない。
+    /// 選んでいないときは出さない。表示中の全部を渡す入口は、画像の上の段の右端の「⎙ 印刷」の 1 か所だけ（この帯には置かない。
     /// 同じ「表示中すべて」の入口を 2 か所に出さない）。
     fn select_bar(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let m = model(cx).read(cx);
@@ -776,7 +833,7 @@ impl GridView {
         let me = cx.entity();
         let print = btn_primary("selReport", "⎙ 印刷・PDF")
             .tooltip(tip(
-                "選んだ画像を、ロットの基本情報と一緒に紙に並べ、PDF に保存する・印刷する（Ctrl+P。表示中の全部なら、上の絞りの帯の「⎙ 印刷」）",
+                "選んだ画像を、ロットの基本情報と一緒に紙に並べ、PDF に保存する・印刷する（Ctrl+P。表示中の全部なら、上の段の「⎙ 印刷」）",
             ))
             .on_click(move |_, w, cx| {
                 let (its, _) = views(cx).grid.read(cx).report_targets(cx);
@@ -908,58 +965,48 @@ impl GridView {
     }
 
     // ------------------------------------------------------------ 描く
+    /// 一覧の見出しの行（送っても残る）: いま見ている CAB・グループと、右に並び・列・画像の下の項目（topbar.rs の Tune）。
+    fn pinned(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
+        let at = self.row_at(self.y() + 1.0);
+        let left = match self.rows.iter().take(at + 1).rev().find(|r| r.is_head()).cloned() {
+            Some(r) => {
+                let brief = match &r {
+                    Row::Group { name, cabs, .. } => {
+                        // 全部 → CAB の数だけ → 無し の順に、切れずに入る物を出す
+                        let room = self.head_w.get() - self.ruler.width(name, Face::Bold, fs::XS, window) - 80.;
+                        let few = format!("CAB {}", cabs.split('・').count());
+                        let mut fits = |t: &str| self.ruler.width(t, Face::Mono, fs::XS, window) <= room;
+                        (!fits(cabs)).then(|| if fits(&few) { few } else { String::new() })
+                    }
+                    _ => None,
+                };
+                head_line(&r, brief.as_deref())
+            }
+            None => div().text_size(u(fs::SM)).text_color(rgb(pal::SUB)).child(format!("{} 枚", model(cx).read(cx).shown_count())),
+        };
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(u(8.))
+            .px(u(8.))
+            .py(u(3.))
+            .border_b_1()
+            .border_color(rgb(pal::LINE2))
+            .child(left.relative().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().child(measure(
+                self.head_w.clone(),
+                true,
+                cx.entity_id(),
+            )))
+            .child(views(cx).tune)
+    }
+
     fn render_row(&mut self, row: &Row, cx: &mut Context<Self>) -> AnyElement {
         let base = div().px(u(8.)).pt(u(ROW_GAP)).h(px(self.row_h(row)));
         match row {
-            Row::Head { label, text, state, why } => {
-                let color = match state {
-                    CabState::Run => pal::ACC,
-                    CabState::Done => pal::OK,
-                    CabState::Error => pal::NG,
-                };
-                let st = div().id(SharedString::from(format!("cabst-{label}"))).text_color(rgb(color)).child(text.clone());
-                let st = match why {
-                    Some(w) => st.tooltip(tip(w.clone())),
-                    None => st,
-                };
-                base.child(
-                    div()
-                        .flex()
-                        .gap(u(8.))
-                        .py(u(2.))
-                        .border_b_1()
-                        .border_color(rgb(pal::LINE2))
-                        .font_family(mono_font())
-                        .font_weight(FontWeight::BOLD)
-                        .text_size(u(fs::XS))
-                        .text_color(rgb(pal::SUB))
-                        .child(label.clone())
-                        .child(st),
-                )
-                .into_any_element()
+            Row::Head { .. } | Row::Group { .. } => {
+                base.child(head_line(row, None).py(u(2.)).border_b_1().border_color(rgb(pal::LINE2))).into_any_element()
             }
-            Row::Group { mark, color, name, n, cabs } => base
-                .child(
-                    div()
-                        .flex()
-                        .gap(u(8.))
-                        .py(u(2.))
-                        .border_b_1()
-                        .border_color(rgb(pal::LINE2))
-                        .text_size(u(fs::XS))
-                        .text_color(rgb(pal::SUB))
-                        .child(
-                            div()
-                                .flex()
-                                .gap(u(4.))
-                                .font_weight(FontWeight::BOLD)
-                                .child(div().text_color(*color).child(mark.clone()))
-                                .child(div().text_color(rgb(pal::TXT)).child(name.clone())),
-                        )
-                        .child(div().text_color(rgb(pal::OK)).child(format!("{n}枚")))
-                        .child(div().font_family(mono_font()).overflow_hidden().text_ellipsis().whitespace_nowrap().child(cabs.clone())),
-                )
-                .into_any_element(),
             Row::Wait { text, n } => base
                 .flex()
                 .gap(u(fit::GAP))
@@ -1178,8 +1225,8 @@ impl Render for GridView {
             }
             if max != self.max_cols {
                 self.max_cols = max;
-                // 列のボタン（ツールバー）を描き直す
-                let tb = views(cx).grid_toolbar.clone();
+                // 列のボタン（見出しの行）を描き直す
+                let tb = views(cx).tune;
                 cx.defer(move |cx| tb.update(cx, |_, cx| cx.notify()));
             }
         }
@@ -1208,25 +1255,18 @@ impl Render for GridView {
         let narrowed_empty = self.rows.is_empty() && model(cx).read(cx).narrowed();
         let bar = self.select_bar(window, cx);
         let rows = self.rows.clone();
-        // 一覧の頭（送っても残る）: 並べる・いまの順・印刷
-        let slim = views(cx).card_zone.read(cx).slim();
-        let top = div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(u(6.))
-            .px(u(12.))
-            .py(u(2.))
-            .border_b_1()
-            .border_color(rgb(pal::LINE))
-            .whitespace_nowrap()
-            .text_size(u(fs::SM))
-            .text_color(rgb(pal::SUB))
-            .child("並び")
-            .child(sort_seg(self.sort, cx))
-            .when(!slim && matches!(self.sort, Sort::By(..)), |d| d.child(format!("{}・もう一度押すと逆順", self.sort.label())))
-            .child(div().flex_1())
-            .children(print_shown_button(cx));
+        let pinned = self.pinned(window, cx);
+        let drop = crate::views::pins::dragging(cx).is_some_and(|d| crate::views::pins::ok(&d.scope, "card")).then(|| {
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .right_0()
+                .p(u(8.))
+                .bg(rgb(pal::PANE))
+                .shadow_lg()
+                .child(crate::views::pins::place_zone("card", cx))
+        });
         div()
             .id("grid")
             .relative()
@@ -1235,11 +1275,15 @@ impl Render for GridView {
             .size_full()
             .min_h_0()
             .child(probe)
-            .child(top)
+            .child(pinned)
             .when(narrowed_empty, |d| d.child(empty("当てはまる画像がありません")))
             .child(
                 v_virtual_list(cx.entity(), "gridList", self.sizes.clone(), move |g, range, _, cx| {
-                    range.filter_map(|ix| rows.get(ix)).map(|r| g.render_row(r, cx)).collect::<Vec<_>>()
+                    // 高さ 0 の先頭の見出しも、並びの数を合わせるため空の行として返す
+                    range
+                        .filter_map(|ix| rows.get(ix).map(|r| (ix, r)))
+                        .map(|(ix, r)| if ix == 0 && r.is_head() { div().into_any_element() } else { g.render_row(r, cx) })
+                        .collect::<Vec<_>>()
                 })
                 .track_scroll(&self.scroll)
                 .pr(px(crate::widgets::BAR_GUTTER)),
@@ -1248,30 +1292,14 @@ impl Render for GridView {
             // 長さが決まるまで（全部の名前が分かるか、`NAMES_WAIT` たって見込みを決めるまで）は出さない
             .when(!self.unknown, |d| d.child(crate::widgets::vbar(&self.scroll)))
             .children(bar)
+            .children(drop)
             .into_any_element()
     }
 }
 
-// ================================================================ 画像のまとまりのタブ・列の数
-/// 画像のまとまりのタブ・列の数
-pub struct GridToolbar {
-    watching: Option<Subscription>,
-}
-
-impl GridToolbar {
-    pub fn new(_window: &mut Window, cx: &mut Context<Self>) -> Self {
-        cx.subscribe(&model(cx), |_, _, e: &ModelEvent, cx| {
-            if matches!(e, ModelEvent::ItemsChanged | ModelEvent::LotOpened | ModelEvent::ViewChanged | ModelEvent::Progress) {
-                cx.notify();
-            }
-        })
-        .detach();
-        GridToolbar { watching: None }
-    }
-}
-
+// ================================================================ 並びのボタン・紙に出す入口
 /// 並びを横に並べたボタンで。面積などは、もう一度押すと向きが逆になる（表の見出しと同じ）。
-fn sort_seg(now: Sort, cx: &App) -> gpui::Div {
+pub fn sort_seg(now: Sort, cx: &App) -> gpui::Div {
     let mut b = vec![("cab", "CAB", Sort::Cab, Sort::Cab, "CAB の順（取り込んだ順）")];
     if classify::has_groups(cx) {
         b.push(("group", "グループ", Sort::Group, Sort::Group, "仕分けのグループごと"));
@@ -1289,91 +1317,45 @@ fn sort_seg(now: Sort, cx: &App) -> gpui::Div {
         };
         let label = div().flex().items_center().gap(u(3.)).child(name).children(dir);
         seg_btn(SharedString::from(format!("sortb-{k}")), label, on)
-            .px(u(8.))
+            .px(u(5.))
+            .text_size(u(fs::SM))
             .when(i == 0, |d| d.border_l_0())
             .tooltip(tip(format!("{help}。← → の送り・拡大の窓・印刷も、この順に従います")))
             .on_click(move |_, _, cx| views(cx).grid.update(cx, |g, cx| g.set_sort(if now == first { second } else { first }, cx)))
     }))
 }
 
-impl Render for GridToolbar {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let grid: Entity<GridView> = views(cx).grid.clone();
-        if self.watching.is_none() {
-            self.watching = Some(cx.observe(&grid, |_, _, cx| cx.notify()));
-        }
-        let m = model(cx).read(cx);
-        let (groups, group, view) = (m.groups.clone(), m.group.clone(), m.view);
-        let g = grid.read(cx);
-        let (k, max) = (g.k, g.max_cols.max(1));
-        let tabs = (groups.len() >= 2).then(|| {
-            seg().children(groups.into_iter().enumerate().map(|(i, name)| {
-                let on = group.as_deref() == Some(name.as_str());
-                let n2 = name.clone();
-                seg_btn(SharedString::from(format!("gtab-{name}")), name, on)
-                    .when(i == 0, |d| d.border_l_0())
-                    .tooltip(tip("画像フォルダ切替"))
-                    .on_click(move |_, _, cx| model(cx).update(cx, |m, cx| m.set_group(&n2, cx)))
-            }))
-        });
-        let sizer = (view == View::Grid).then(|| {
-            let g2 = grid.clone();
-            div()
-                .id("sizerWrap")
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap(u(6.))
-                .text_color(rgb(pal::SUB))
-                .text_size(u(fs::SM))
-                .whitespace_nowrap()
-                .tooltip(tip(format!(
-                    "一覧の幅に合わせて、この列の数で並べる（今の幅とカードの項目では最大 {max} 列。項目を減らすか窓を広げると増える）"
-                )))
-                .child("列")
-                .child(seg().children((1..=max).map(move |n| {
-                    let g3 = g2.clone();
-                    seg_btn(("cols", n), n.to_string(), n == k)
-                        .min_w(u(30.))
-                        .px(u(8.))
-                        .justify_center()
-                        .when(n == 1, |d| d.border_l_0())
-                        .on_click(move |_, _, cx| g3.update(cx, |g, cx| g.set_cols(n, cx)))
-                })))
-        });
-        div().flex().flex_none().items_center().gap(u(10.)).children(tabs).children(sizer)
-    }
-}
-
-/// 選んでいないときも届く印刷の入口（絞りの帯の右端、表示中の枚数の隣。filters の FilterBar が置く）。選びに依らず、
-/// 一覧に見えている画像を全部渡す（選んだ画像だけを渡すのは、選ぶと出る下の選びの帯）。1280 幅でも帯が折れない短い字にし、
-/// 何枚を渡すかは隣の枚数と字の説明で示す。画像一覧のときだけ。
-/// 1 枚まとめの入口。
-pub fn summary_button(slim: bool, cx: &App) -> Option<gpui::Stateful<gpui::Div>> {
+/// 1 枚まとめの入口（画像の上の段の右端。topbar.rs）。
+pub fn summary_button(tight: bool, cx: &App) -> Option<gpui::Stateful<gpui::Div>> {
     model(cx).read(cx).lot.as_ref()?;
     Some(
-        crate::views::filters::fbtn("fSummary", if slim { "▤ まとめ" } else { "▤ 1 枚まとめ" })
-            .tooltip(tip("このロットの MAP・分類別の件数・転写とピッチの候補・代表画像・所見を、A4 1 枚にまとめて PDF に保存・印刷する"))
+        crate::views::filters::fbtn("fSummary", if tight { "まとめ" } else { "▤ 1 枚まとめ" })
+            .tooltip(tip(
+                "1 枚まとめ: このロットの MAP・分類別の件数・転写とピッチの候補・代表画像・所見を、A4 1 枚にまとめて PDF に保存・印刷する",
+            ))
             .on_click(|_, w, cx| report::open_summary(w, cx)),
     )
 }
 
-pub fn print_shown_button(cx: &App) -> Option<gpui::Stateful<gpui::Div>> {
+/// 選んでいないときも届く印刷の入口（画像の上の段の右端。topbar.rs）。選びに依らず、一覧に見えている画像を全部渡す
+/// （選んだ画像だけを渡すのは、選ぶと出る下の選びの帯）。画像一覧のときだけ。
+pub fn print_shown_button(tight: bool, cx: &App) -> Option<gpui::Stateful<gpui::Div>> {
     let m = model(cx).read(cx);
     if m.view != View::Grid || m.lot.is_none() {
         return None;
     }
+    let label = if tight { "印刷" } else { "⎙ 印刷" };
     let n = m.items.iter().filter(|it| m.shown(it)).count();
     if n == 0 {
         return Some(
-            crate::views::filters::fbtn("fPrint", "⎙ 印刷").text_color(rgb(pal::FAINT)).tooltip(tip("印刷・PDF にする画像がありません")),
+            crate::views::filters::fbtn("fPrint", label).text_color(rgb(pal::FAINT)).tooltip(tip("印刷・PDF にする画像がありません")),
         );
     }
     let lot = m.lot.as_ref().map(|l| l.path.clone()).unwrap_or_default();
     Some(
-        crate::views::filters::fbtn("fPrint", "⎙ 印刷")
+        crate::views::filters::fbtn("fPrint", label)
             .tooltip(tip(format!(
-                "表示中の {n} 枚すべてを、ロットの基本情報と一緒に紙に並べ、PDF に保存する・印刷する（選んだ画像だけなら、選ぶと下に出る帯の「印刷・PDF」。Ctrl+P は選んでいれば選んだ画像、無ければ表示中の画像）"
+                "印刷・PDF: 表示中の {n} 枚すべてを、ロットの基本情報と一緒に紙に並べ、PDF に保存する・印刷する（選んだ画像だけなら、選ぶと下に出る帯の「印刷・PDF」。Ctrl+P は選んでいれば選んだ画像、無ければ表示中の画像）"
             )))
             .on_click(move |_, w, cx| {
                 // 押したときに見えている物を渡す

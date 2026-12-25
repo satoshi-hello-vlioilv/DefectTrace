@@ -111,47 +111,42 @@ pub fn stamp(id: impl Into<ElementId>, state: &str, fresh: bool, notes: usize) -
         .when_some(one, |d, (t, tone, why)| d.tooltip(tip(format!("{why}{more}"))).child(flag(format!("{pen}{t}"), tone).px(u(2.))))
 }
 
-/// 開いているロットの印の切り替え（未確認・確認済・要注意）。dark: 紺の帯の上。
-pub fn state_seg(id: &'static str, cx: &App) -> Option<AnyElement> {
+/// 印の切り替えの字。
+#[derive(Clone, Copy, PartialEq)]
+pub enum Names {
+    /// 全部の言葉（選んでも字と幅が変わらない）
+    Full,
+    /// 選んでいる物だけ全部の言葉、ほかは木の凡例と同じ 1 字（未・済・注）
+    Short,
+}
+
+/// 開いているロットの印の切り替え。tight: 狭い所は余白を詰める。
+pub fn state_seg(id: &'static str, names: Names, tight: bool, cx: &App) -> Option<AnyElement> {
     let lot = model(cx).read(cx).lot.clone()?;
     let key = id_of(&lot);
     let now = marks(cx).read(cx).state(&key).to_string();
-    let btns = CHOICES.iter().enumerate().map(|(i, &(st, mk, name, color))| {
-        let on = now == st;
-        let key = key.clone();
-        div()
-            .id(ElementId::Name(format!("{id}-{st}").into()))
-            .flex()
-            .items_center()
-            .gap(u(3.))
-            .px(u(7.))
-            .py(u(2.))
-            .text_size(u(fs::SM))
-            .whitespace_nowrap()
-            .cursor_pointer()
-            .when(i > 0, |d| d.border_l_1().border_color(rgb(pal::LINE)))
-            .map(|d| {
-                if on {
-                    d.bg(rgb(color)).text_color(rgb(pal::PANE)).font_weight(FontWeight::BOLD)
-                } else {
-                    d.text_color(rgb(pal::SUB)).hover(|s| s.bg(rgb(pal::ACCBG)))
-                }
-            })
-            .tooltip(tip(format!("このロットを「{name}」にする（印はこの PC だけに残ります）")))
-            .on_click(move |_, _, cx| marks(cx).update(cx, |m, cx| m.set_state(key.clone(), st, cx)))
-            .child(mk)
-            .child(name)
-    });
     Some(
-        div()
-            .flex()
-            .flex_none()
-            .rounded(u(4.))
-            .border_1()
-            .border_color(rgb(pal::LINE))
-            .bg(rgb(pal::PANE))
-            .overflow_hidden()
-            .children(btns)
+        crate::widgets::seg()
+            .children(CHOICES.iter().zip(["未", "済", "注"]).enumerate().map(|(i, (&(st, mk, name, color), short))| {
+                let on = now == st;
+                let key = key.clone();
+                crate::widgets::seg_btn(
+                    ElementId::Name(format!("{id}-{st}").into()),
+                    format!("{mk} {}", if on || names == Names::Full { name } else { short }),
+                    false,
+                )
+                .px(u(match (tight, names) {
+                    (true, _) => 3.,
+                    (_, Names::Full) => 4.,
+                    _ => 5.,
+                }))
+                .py(u(2.))
+                .text_size(u(fs::SM))
+                .when(i == 0, |d| d.border_l_0())
+                .when(on, |d| d.bg(rgb(color)).text_color(rgb(pal::PANE)).font_weight(FontWeight::BOLD))
+                .tooltip(tip(format!("このロットを「{name}」にする（印はこの PC だけに残ります）")))
+                .on_click(move |_, _, cx| marks(cx).update(cx, |m, cx| m.set_state(key.clone(), st, cx)))
+            }))
             .into_any_element(),
     )
 }
