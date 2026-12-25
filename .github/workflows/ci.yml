@@ -13,6 +13,10 @@ jobs:
   desktop:
     runs-on: ubuntu-latest
     timeout-minutes: 50
+    env:
+      # -noreset: 既定の Xvfb は最後の窓が閉じると自分を初期化し、その瞬間に開き直した窓の接続を切る
+      # （更新の通しは窓を閉じて開き直すので、まれに「X server につながらない」で落ちた）
+      XVFB_ARGS: "-screen 0 1280x1024x24 -noreset"
     steps:
       - uses: actions/checkout@v4
       - name: "窓を作る部品（GPUI: X・キー配列・字〔fontconfig・freetype〕・Vulkan の描き手 lavapipe）・画面の無い X・日本語の字（印刷と貼り付ける絵の試験）"
@@ -46,12 +50,12 @@ jobs:
           cargo xtask fixture "$RUNNER_TEMP/fx"
           cargo xtask selftest-config "$RUNNER_TEMP/fx" "$RUNNER_TEMP/root"
           exe="$(cargo xtask brand exe | sed 's/\.exe$//')"
-          (cd "$RUNNER_TEMP" && DT_LOCAL_ROOT="$RUNNER_TEMP/root" DT_SELFTEST="$RUNNER_TEMP/selftest.json" timeout 240 xvfb-run -a "$GITHUB_WORKSPACE/desktop/target/debug/$exe" || true)
+          (cd "$RUNNER_TEMP" && DT_LOCAL_ROOT="$RUNNER_TEMP/root" DT_SELFTEST="$RUNNER_TEMP/selftest.json" timeout 240 xvfb-run -a -s "$XVFB_ARGS" "$GITHUB_WORKSPACE/desktop/target/debug/$exe" || true)
           cargo xtask selftest-report "$RUNNER_TEMP/selftest.json"
       # 更新の通し（desktop/xtask/src/verify.rs）: 共有から写る → 裏で取り込む → 次の起動で入れ替わる → 閉じている間に置いた版に 1 回の起動で入れ替わる → 開けない版は控えへ戻す → 配る版を戻す → 配る入口から新しい PC
       - name: 更新の通し（本物の窓・GPUI）
         working-directory: desktop
-        run: xvfb-run -a cargo xtask verify-update --exe "target/debug/$(cargo xtask brand exe | sed 's/\.exe$//')" --work "$RUNNER_TEMP/verify"
+        run: xvfb-run -a -s "$XVFB_ARGS" cargo xtask verify-update --exe "target/debug/$(cargo xtask brand exe | sed 's/\.exe$//')" --work "$RUNNER_TEMP/verify"
       - name: 記録
         if: always()
-        run: tail -n 40 "$RUNNER_TEMP"/root/logs/*.log || true
+        run: tail -n 40 "$RUNNER_TEMP"/root/logs/*.log "$RUNNER_TEMP"/verify/local*/logs/*.log || true
