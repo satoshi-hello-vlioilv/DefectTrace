@@ -41,6 +41,8 @@ impl LotTable {
             None => scope = scope.child(div().text_color(rgb(pal::SUB)).child("範囲を選んでください")),
         }
         let count = match &self.view {
+            // 設備の履歴があるときの数は、下の「通った設備」の帯に出す
+            _ if self.work.as_ref().is_some_and(|w| w.read(cx).any == Some(true)) => String::new(),
             Some(_) if self.look_as != LookAs::Table => format!("{} ロット", fmt_n(self.lots.len() as u64)),
             Some(v) if ready => format!(
                 "{}{} ロット・{} 列",
@@ -79,7 +81,10 @@ impl LotTable {
                 LookAs::Pos,
                 "同じ幅位置に続く欠陥が、いつ始まり・いつ消えたかを見る",
                 cx,
-            ));
+            ))
+            .when(self.work.as_ref().is_some_and(|w| w.read(cx).any != Some(false)), |d| {
+                d.child(to("lvAsFlow", "⇉ 履歴", LookAs::Flow, "ロットごとに、どの設備をいつ通ったかを工程の順に並べる", cx))
+            });
         // 狭いときは折り返す（ボタンを切らない）
         div()
             .flex()
@@ -103,16 +108,24 @@ impl LotTable {
                     .justify_end()
                     .items_center()
                     .gap(u(8.))
-                    .min_w(u(520.))
-                    .child(div().flex_1().min_w(u(100.)).max_w(u(300.)).child(Input::new(&self.search)))
+                    .min_w(u(560.))
                     .child(
-                        dis(btn("lvReload", "↻ 読み直す"))
+                        div()
+                            .id("lvSearch")
+                            .flex_1()
+                            .min_w(u(100.))
+                            .max_w(u(300.))
+                            .tooltip(tip("どの列の字でも探せます"))
+                            .child(Input::new(&self.search)),
+                    )
+                    .child(
+                        dis(btn("lvReload", if short { "↻" } else { "↻ 読み直す" }))
                             .tooltip(tip(
-                                "範囲のロットを、元のファイルから読み直す（ふだんは 1 度読んだ値を覚えて使い、同じロットは読み直しません）",
+                                "読み直す: 範囲のロットを、元のファイルから読む（ふだんは 1 度読んだ値を覚えて使い、同じロットは読み直しません）",
                             ))
                             .on_click(cx.listener(|this, _, _, cx| this.reload(cx))),
                     )
-                    .when(ready && self.filter_cols().is_empty(), |d| d.child(self.filter_menu(window, cx)))
+                    .when(ready && self.filter_cols().is_empty(), |d| d.child(self.filter_menu(short, window, cx)))
                     .child(
                         dis(btn("lvCols", "表示列…"))
                             .tooltip(tip("出す列・並び・表示名・幅・値の整え方・計算で作る列・読み替え（LotScope と同じ表示列の設定）"))
@@ -323,6 +336,8 @@ impl LotTable {
             .max_w(px(self.frame_w(total)))
             .mx(u(16.))
             .mb(u(14.))
+            // 「通った設備」の帯の線と表の頭を離す
+            .when(self.work.is_some(), |d| d.mt(u(10.)))
             .border_1()
             .border_color(rgb(pal::LINE))
             .rounded(u(8.))
@@ -363,13 +378,20 @@ impl LotTable {
         let calc = t.is_computed(c);
         let src = self.by_name.get(c);
         // 並べ替えの印（何番目・向き・いくつ）。品質異常は 4 つまで
-        let mark = if self.qs.is_some() { self.q_sort_mark(c) } else { (self.sort.0 == c).then_some((0, self.sort.1, 1)) };
+        let mark = if self.qs.is_some() {
+            self.q_sort_mark(c)
+        } else if self.sort.0.is_empty() && self.by_work {
+            // 設備の作業の順（新しい順）に並んでいる
+            (c == COL_AT).then_some((0, -1, 1))
+        } else {
+            (self.sort.0 == c).then_some((0, self.sort.1, 1))
+        };
         let sorted = mark.map(|m| m.1);
         // 品質異常: この列で絞っている（見出しの地を青緑に）
         let filtered = self.qs.as_ref().is_some_and(|q| q.filters_column(c, &self.cols));
         let locked = locks.iter().any(|k| k == c);
         let lotc = c == self.lot_col;
-        let label = self.head_text(c, t.label(c)).to_string();
+        let label = self.head_text(c, t.label(c));
         let facts = [
             mark.filter(|_| self.qs.is_some()).map(|(i, d, n)| {
                 format!(
@@ -949,10 +971,12 @@ impl Render for LotTable {
             }),
             LookAs::Pos => self.pos.clone().map(|t| {
                 if let Some(s) = &scope {
-                    t.update(cx, |t, cx| t.show(s, &self.lots, cx));
+                    let lots = self.walked();
+                    t.update(cx, |t, cx| t.show(s, &lots, &self.walk_sig, cx));
                 }
                 t.into_any_element()
             }),
+            LookAs::Flow => Some(self.render_flow(window, cx)),
         };
         let menu = self.render_menu(cx);
         let panel = self.render_panel(window, cx);
@@ -960,6 +984,7 @@ impl Render for LotTable {
         let ask = self.render_ask(window, cx);
         let bar =
             if self.qs.is_some() { self.q_bar(window, cx).into_any_element() } else { self.render_bar(window, cx).into_any_element() };
+        let work = self.work_bar(window, cx);
         let qpop = self.q_pops(window, cx);
         let lpop = self.render_look(window, cx);
         div()
@@ -985,6 +1010,7 @@ impl Render for LotTable {
             }))
             .on_drag_end(cx.listener(|this, _, _, cx| this.end_resize(cx)))
             .child(bar)
+            .children(work)
             .children(if chart.is_some() { None } else { self.render_progress() })
             .child(chart.unwrap_or_else(|| grid.into_any_element()))
             .children(menu)

@@ -183,7 +183,7 @@ fn date_and_number_readers() {
 fn mirror_copies_once_and_keeps_the_copy_when_the_share_is_gone() {
     let d = tmp("mirror");
     let src = db(&d);
-    let m = super::super::mirror::Mirror::new(d.join("cache"));
+    let m = super::super::mirror::Mirror::new(d.join("cache"), "q");
     let remote = src.to_string_lossy().to_string();
     let a = m.ensure(&remote, std::time::Duration::from_secs(60), false).unwrap();
     assert!(a.starts_with(d.join("cache")) && a.is_file());
@@ -199,13 +199,22 @@ fn mirror_copies_once_and_keeps_the_copy_when_the_share_is_gone() {
     std::fs::remove_file(d.join("q.sqlite3-journal")).unwrap();
     let b = m.ensure(&remote, std::time::Duration::ZERO, true).unwrap();
     assert_ne!(a, b, "変わった元は新しい世代に写す");
-    assert!(!a.exists(), "前の世代は消す");
+    m.tidy(&a);
+    assert!(a.exists(), "履歴の索引がまだ指している写しは、残す");
+    m.tidy(&b);
+    assert!(!a.exists() && b.exists(), "前の世代は消す");
     // 元に届かなくなっても、前の写しを出す（理由を添えて）・台帳から読み直せる
     std::fs::remove_file(&src).unwrap();
     assert_eq!(m.ensure(&remote, std::time::Duration::ZERO, true).unwrap(), b);
     assert!(m.info()["note"].as_str().unwrap().contains("届きません"));
-    let again = super::super::mirror::Mirror::new(d.join("cache"));
+    let again = super::super::mirror::Mirror::new(d.join("cache"), "q");
     assert_eq!(again.ensure(&remote, std::time::Duration::from_secs(60), false).unwrap(), b);
+    // 前の版の名前の写しは、同じ元なら引き継ぐ
+    super::super::mirror::adopt(&d.join("cache"), "q", "s1", "別の元");
+    assert!(!d.join("cache/s1.json").exists());
+    super::super::mirror::adopt(&d.join("cache"), "q", "s1", &remote);
+    let kept = super::super::mirror::Mirror::new(d.join("cache"), "s1").ensure(&remote, std::time::Duration::ZERO, true).unwrap();
+    assert!(kept.is_file() && kept.file_name().unwrap().to_string_lossy().starts_with("s1.g"));
 }
 
 #[test]

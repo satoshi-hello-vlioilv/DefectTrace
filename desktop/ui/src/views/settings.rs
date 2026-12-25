@@ -12,6 +12,7 @@ mod fleet;
 mod housekeep;
 mod release;
 mod roles;
+mod sources;
 
 use crate::api::{api, Res};
 use crate::model::model;
@@ -43,6 +44,8 @@ mod dev {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Page {
     Pc,
+    /// 読み込むデータの登録（だれでも）
+    Sources,
     Fleet,
     Release,
     History,
@@ -85,6 +88,8 @@ pub struct SettingsWindow {
     /// 権限（/api/roles）と、ログイン名で足す欄
     roles: Option<Res<Value>>,
     role_input: Entity<InputState>,
+    /// データ元の頁
+    src: sources::Srcs,
     scroll: ScrollHandle,
     _fleet_poll: Task<()>,
     /// 作業場所の片付けの様子（/api/housekeep）と、片付けている間
@@ -334,6 +339,7 @@ impl SettingsWindow {
             days_pending: None,
             roles: None,
             role_input,
+            src: Default::default(),
             scroll: ScrollHandle::new(),
             _fleet_poll: poll,
             hk: None,
@@ -407,9 +413,9 @@ impl SettingsWindow {
         .detach();
     }
 
-    /// 頁を出す（開発者でなければ「この PC」だけ）。中身を読み直す。
+    /// 頁を出す（開発者でなければ「この PC」「データ元」だけ）。中身を読み直す。
     pub fn show(&mut self, page: Page, cx: &mut Context<Self>) {
-        let page = if self.developer() { page } else { Page::Pc };
+        let page = if self.developer() || page == Page::Sources { page } else { Page::Pc };
         self.page = page;
         self.rec = None;
         self.scroll.set_offset(gpui::point(px(0.), px(0.)));
@@ -440,6 +446,7 @@ impl SettingsWindow {
                 self.load_release(true, cx);
             }
             Page::Fleet => {}
+            Page::Sources => self.load_sources(cx),
             Page::Roles => self.load_roles(cx),
         }
         cx.notify();
@@ -562,6 +569,7 @@ impl SettingsWindow {
             .border_b_1()
             .border_color(rgb(pal::LINE))
             .child(tab("tab-pc", "この PC", Page::Pc, None))
+            .child(tab("tab-sources", "データ元", Page::Sources, None))
             .when(dev, |d| {
                 d.child(
                     div()
@@ -805,11 +813,14 @@ impl Render for SettingsWindow {
         }
         let body = match self.page {
             Page::Pc => self.pc_page(window, cx),
+            Page::Sources => self.sources_page(window, cx),
             Page::Fleet => self.fleet_page(window, cx),
             Page::Release => self.release_page(window, cx),
             Page::History => self.hist_page(window, cx),
             Page::Roles => self.roles_page(window, cx),
         };
+        // 保存の帯（変えてから保存する頁だけ。頁を送っても隠れない）
+        let foot = (self.page == Page::Sources).then(|| self.src_foot(cx));
         let vw = f32::from(window.viewport_size().width);
         let vh = f32::from(window.viewport_size().height);
         // 大きさは決め打ち（頁を替えても変わらず、中だけが送られる）
@@ -846,15 +857,28 @@ impl Render for SettingsWindow {
                     .child(self.tabs(cx))
                     .child(
                         div()
-                            .id("setBody")
+                            .relative()
+                            .flex()
+                            .flex_col()
                             .flex_1()
                             .min_h_0()
-                            .overflow_y_scroll()
-                            .track_scroll(&self.scroll)
-                            .px(u(22.))
-                            .py(u(18.))
-                            .child(div().flex().flex_col().gap(u(14.)).child(body)),
-                    ),
+                            .child(
+                                div()
+                                    .id("setBody")
+                                    .flex_1()
+                                    .min_h_0()
+                                    .overflow_y_scroll()
+                                    .track_scroll(&self.scroll)
+                                    .px(u(22.))
+                                    .pt(u(18.))
+                                    // 下に保存の帯がある頁は、帯が余白の代わりになる
+                                    .pb(u(if foot.is_some() { 4. } else { 18. }))
+                                    .child(div().flex().flex_col().gap(u(14.)).child(body)),
+                            )
+                            // 下に続きがあると分かるように（ほかの一覧と同じ棒）
+                            .children(crate::widgets::vbar_auto(&self.scroll).1),
+                    )
+                    .children(foot),
             )
             .into_any_element()
     }
@@ -871,6 +895,25 @@ pub fn scenes() -> Vec<Scene> {
             s.show(page, cx);
         });
     }
+    fn sources(lot: bool, cx: &mut App) {
+        open_at(Page::Sources, cx);
+        views(cx).settings.update(cx, |_, cx| {
+            cx.spawn(async move |this, cx| {
+                let bg = cx.background_executor().clone();
+                bg.timer(Duration::from_millis(800)).await;
+                let _ = this.update(cx, |me: &mut SettingsWindow, cx| me.demo_sources(cx));
+                if lot {
+                    bg.timer(Duration::from_millis(700)).await;
+                    let _ = this.update(cx, |me: &mut SettingsWindow, cx| {
+                        me.scroll.scroll_to_bottom();
+                        me.src.menu = Some("lot_chars".into());
+                        cx.notify();
+                    });
+                }
+            })
+            .detach()
+        });
+    }
     vec![
         Scene { name: "settings", run: |_, cx| open_at(Page::Pc, cx), settle_ms: 900 },
         Scene {
@@ -881,6 +924,9 @@ pub fn scenes() -> Vec<Scene> {
             },
             settle_ms: 900,
         },
+        Scene { name: "settings-sources", run: |_, cx| sources(false, cx), settle_ms: 2200 },
+        // 下まで送り、ロット番号の合わせ方を開いた所
+        Scene { name: "settings-sources-lot", run: |_, cx| sources(true, cx), settle_ms: 2200 },
         Scene { name: "fleet", run: |_, cx| open_at(Page::Fleet, cx), settle_ms: 900 },
         Scene { name: "release", run: |_, cx| open_at(Page::Release, cx), settle_ms: 1200 },
         Scene { name: "settings-history", run: |_, cx| open_at(Page::History, cx), settle_ms: 900 },

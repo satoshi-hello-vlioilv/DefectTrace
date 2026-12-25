@@ -761,6 +761,8 @@ impl LotTable {
         let adhoc = self.qs_ref().adhoc_open.then(|| self.q_adhoc_row(window, cx));
         let body = self.q_builder(window, cx);
         let status = self.q_status(window, cx);
+        let many = self.qs_ref().nodes.iter().map(|n| n.items.len()).sum::<usize>() > 1;
+        let picker = if many { self.mach_bar(window, cx) } else { None };
         div()
             .flex()
             .flex_col()
@@ -769,6 +771,7 @@ impl LotTable {
             .px(u(12.))
             .pt(u(10.))
             .pb(u(8.))
+            .children(picker)
             .child(
                 div()
                     .flex()
@@ -802,9 +805,19 @@ impl LotTable {
         let tables = q.tables.clone();
         let table = q.table.clone();
         let sorts = q.sorts.clone();
-        let opts: Vec<(String, String, String)> = tables.iter().map(|t| (t.clone(), t.clone(), String::new())).collect();
+        let opts: Vec<(String, String, String)> = tables.iter().map(|t| (t.clone(), q.raw_table(t).to_string(), String::new())).collect();
+        let many = q.nodes.iter().map(|n| n.items.len()).sum::<usize>() > 1;
         let pick = if tables.len() > 1 {
-            self.q_select("table", table.clone(), 150., opts, &table, |t, v, cx| t.q_pick_table(v, cx), window, cx)
+            self.q_select(
+                "table",
+                self.qs_ref().raw_table(&table).to_string(),
+                150.,
+                opts,
+                &table,
+                |t, v, cx| t.q_pick_table(v, cx),
+                window,
+                cx,
+            )
         } else {
             div()
                 .flex_none()
@@ -815,7 +828,7 @@ impl LotTable {
                 .rounded(u(6.))
                 .border_1()
                 .border_color(rgb(pal::LINE2))
-                .child(if table.is_empty() { "—".to_string() } else { table.clone() })
+                .child(if table.is_empty() { "—".to_string() } else { q.raw_table(&table).to_string() })
         };
         let (src, tone, src_tip) = self.q_source_flag();
         let t = self.table();
@@ -901,15 +914,18 @@ impl LotTable {
             .child(div().flex_none().text_size(u(fs::LG)).font_weight(FontWeight::BOLD).child(count))
             .when(!shown.is_empty(), |d| d.child(div().flex_none().text_size(u(fs::SM)).text_color(rgb(pal::SUB)).child(shown)))
             .when(loading, |d| d.child(div().flex_none().text_size(u(fs::SM)).text_color(rgb(pal::ACC)).child("読んでいます…")))
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap(u(6.))
-                    .child(div().text_size(u(fs::SM)).text_color(rgb(pal::SUB)).child("表"))
-                    .child(pick),
-            )
+            // 設備ごとのファイルは表が 1 つなので、表は選ぶ物があるときだけ
+            .when(!many || tables.len() > 1, |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap(u(6.))
+                        .child(div().text_size(u(fs::SM)).text_color(rgb(pal::SUB)).child("表"))
+                        .child(pick),
+                )
+            })
             .child(src_chip)
             .child(
                 div()
@@ -1205,11 +1221,12 @@ impl LotTable {
     /// 行の無い訳（読めない・読んでいる）。表の代わりに真ん中へ
     pub(in crate::views::lottable) fn q_empty(&mut self) -> AnyElement {
         let q = self.qs_ref();
+        let data = q.data_name();
         let msg: Div = if let Some((e, kind)) = &q.error {
             let head = match kind.as_str() {
-                "no_source" => "品質データの元ファイルが決まっていません",
-                "unreachable" => "品質データの元ファイルに届きません",
-                _ => "品質データを読めませんでした",
+                "no_source" => format!("{data}のデータ元が決まっていません"),
+                "unreachable" => format!("{data}の元ファイルに届きません"),
+                _ => format!("{data}を読めませんでした"),
             };
             div()
                 .flex()
@@ -1219,7 +1236,7 @@ impl LotTable {
                 .child(div().font_weight(FontWeight::BOLD).text_color(rgb(pal::NG)).child(head))
                 .child(div().max_w(u(560.)).text_size(u(fs::SM)).text_color(rgb(pal::SUB)).child(e.clone()))
         } else {
-            div().child("品質データを読んでいます…")
+            div().child(format!("{data}を読んでいます…"))
         };
         div().flex().flex_1().items_center().justify_center().p(u(30.)).text_color(rgb(pal::SUB)).child(msg).into_any_element()
     }

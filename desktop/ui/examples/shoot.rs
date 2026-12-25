@@ -78,8 +78,20 @@ fn prepare(work: &Path) -> (Config, PathBuf, PathBuf) {
         let _ = std::fs::create_dir_all(&shared);
         dt_core::quality::sample::write(&quality, 320, chrono::Local::now().date_naive()).expect("品質データの見本");
     }
+    // 作業実績の見本（設備ごとの Parquet 38 ファイル）と、工程のまとまり（全 PC の初期値として共有に置く）
+    let works = shared.join("実績");
+    if !works.exists() {
+        dt_core::quality::sample::write_work(&works).expect("作業実績の見本");
+        let groups: Vec<Value> =
+            dt_core::quality::sample::PLANT.iter().map(|(n, es)| json!({"name": n, "equips": es.join("、")})).collect();
+        let list = json!({"sources": [
+            {"key": "quality", "name": "品質データ", "role": "quality", "place": quality},
+            {"key": "work", "name": "作業実績", "role": "work", "place": works, "pattern": "実績_*", "groups": groups},
+        ]});
+        std::fs::write(shared.join("sources.json"), list.to_string()).expect("データ元の見本");
+    }
     let cfg = json!({
-        "quality": {"source": quality},
+        "quality": {"source": quality, "work_folder": works},
         "equipments": [{"name": "LS3", "path": fx.join("LS3")}, {"name": "DL2", "path": fx.join("DL2")}],
         "filters_shared_dir": shared,
     });

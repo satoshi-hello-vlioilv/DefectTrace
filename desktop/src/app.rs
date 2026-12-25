@@ -79,7 +79,7 @@ pub struct App {
     calc: crate::calc::MasterCache,
     /// ロット検索（LotDsp。src/lotdsp）
     pub lotdsp: Arc<crate::lotdsp::LotDsp>,
-    /// 品質異常（品質データの写しと SQL。src/quality）
+    /// 品質・実績のデータ（データ元・写しと SQL・横断履歴。src/quality）
     pub quality: crate::quality::Quality,
 }
 
@@ -722,9 +722,12 @@ impl App {
         if path.starts_with("/api/lotdsp/") {
             return self.lotdsp.handle(method, path, query, body, &self.cfg, self.program.as_deref());
         }
-        if path == "/api/quality" || path.starts_with("/api/quality/") {
+        if ["/api/quality", "/api/sources", "/api/history"]
+            .iter()
+            .any(|p| path.strip_prefix(p).is_some_and(|r| r.is_empty() || r.starts_with('/')))
+        {
             let b: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
-            return self.quality.handle(method, path, &b, &self.cfg);
+            return self.quality.handle(method, path, &b, &self.cfg, &|| self.shared_dir(), &|| self.who().developer);
         }
         let a = Args(parse_query(query));
         let b: Value = serde_json::from_slice(body).unwrap_or(Value::Null);

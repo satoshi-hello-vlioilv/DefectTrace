@@ -7,6 +7,7 @@
 //! - 移していない物: まとめ（ロット番号の段）・色付け・計算列のスライサーの組・明細の行の番号・作業でまとめる・検索の索引
 
 use crate::formula::{self, Calc, V};
+use crate::guard::Hold;
 use crate::lotdsp::digit;
 use crate::masters::{is_space, strip};
 use chrono::{Datelike, Duration as Days, NaiveDate};
@@ -16,7 +17,8 @@ use rusqlite::{params_from_iter, Connection, OpenFlags};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::Path;
-use std::time::Instant;
+use std::sync::{LazyLock, Mutex};
+use std::time::{Instant, SystemTime};
 
 pub const MAX_FILTERS: usize = 20;
 pub const MAX_SORTS: usize = 4;
@@ -26,8 +28,8 @@ pub const PAGE_SIZE_DEFAULT: i64 = 500;
 pub const MAX_VALUES: usize = 1000;
 const DATE_SAMPLE: usize = 60;
 const DATE_RATIO: f64 = 0.8;
-/// 表の候補（設定の表が無いとき。LotScope の品質データと同じ並び）
-pub const TABLE_CANDIDATES: &[&str] = &["仕掛", "品質情報", "品質", "保留"];
+/// 表の候補（設定の表が無いとき。LotScope の品質データ・作業実績と同じ並び）
+pub const TABLE_CANDIDATES: &[&str] = &["仕掛", "品質情報", "品質", "保留", "実績", "作業実績"];
 const LOT_COLUMN_CANDIDATES: &[&str] = &["ロット番号", "ﾛｯﾄ番号", "ロット№", "LTNO"];
 /// 比べ方（LotScope の ALLOWED_OPS のうち、一覧の絞り込みで使う物）
 pub const OPS: &[&str] = &[
@@ -245,19 +247,24 @@ pub fn qi(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
 }
 
-/// 読み取り専用で開き、SQL の中で使う関数（CStr・Val・ToDate・SortKey）を入れる。
+/// 読み取り専用で開き、SQL の中で使う関数を入れる。
 pub fn connect_ro(path: &Path) -> Result<Connection, String> {
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    let c = Connection::open_with_flags(path, flags)
-        .map_err(|e| format!("品質データを開けませんでした: {}（{}）", path.display(), sql_err(e)))?;
+    let c =
+        Connection::open_with_flags(path, flags).map_err(|e| format!("データを開けませんでした: {}（{}）", path.display(), sql_err(e)))?;
     let _ = c.busy_timeout(std::time::Duration::from_secs(10));
+    add_functions(&c)?;
+    Ok(c)
+}
+
+/// SQL の中で使う関数（CStr・Val・ToDate・SortKey）を入れる
+pub fn add_functions(c: &Connection) -> Result<(), String> {
     let det = FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC;
     let add = |name: &str, n: i32, f: fn(&Context<'_>) -> rusqlite::Result<Sql>| c.create_scalar_function(name, n, det, f).map_err(sql_err);
     add("CStr", 1, |ctx| Ok(Sql::Text(cell_text(ctx.get_raw(0)).unwrap_or_default())))?;
     add("Val", 1, |ctx| Ok(Sql::Real(val(&cell_text(ctx.get_raw(0)).unwrap_or_default()))))?;
     add("ToDate", 1, |ctx| Ok(cell_text(ctx.get_raw(0)).and_then(|s| to_date(&s)).map(Sql::Text).unwrap_or(Sql::Null)))?;
-    add("SortKey", 1, |ctx| Ok(sort_key(ctx.get_raw(0))))?;
-    Ok(c)
+    add("SortKey", 1, |ctx| Ok(sort_key(ctx.get_raw(0))))
 }
 
 // ------------------------------------------------------------------ 表と列
@@ -314,8 +321,28 @@ pub fn lot_column(cs: &[String]) -> String {
     cs.iter().find(|c| c.contains("ロット") || c.contains("ﾛｯﾄ")).cloned().unwrap_or_default()
 }
 
-/// 日付と読める列（先頭の空でない 60 行のうち 8 割が日付と読める列）
+/// 日付と読める列の覚え（写し・その更新時刻・表 → 列）。値の少ない列は全部の行をなめるので、頁を送るたびに見ない
+type Dated = HashMap<(String, Option<SystemTime>, String), Vec<String>>;
+static DATED: LazyLock<Mutex<Dated>> = LazyLock::new(Mutex::default);
+
+/// 日付と読める列（先頭の空でない 60 行のうち 8 割が日付と読める列）。cs は表の全部の列
 pub fn date_columns(c: &Connection, t: &str, cs: &[String]) -> Result<Vec<String>, String> {
+    let Some(file) = c.path().filter(|p| !p.is_empty()) else { return look_dates(c, t, cs) };
+    let at = std::fs::metadata(file).and_then(|m| m.modified()).ok();
+    let k = (file.to_string(), at, t.to_string());
+    if let Some(v) = DATED.hold().get(&k) {
+        return Ok(v.clone());
+    }
+    let v = look_dates(c, t, cs)?;
+    let mut m = DATED.hold();
+    if m.len() > 200 {
+        m.clear();
+    }
+    m.insert(k, v.clone());
+    Ok(v)
+}
+
+fn look_dates(c: &Connection, t: &str, cs: &[String]) -> Result<Vec<String>, String> {
     let mut out = vec![];
     for col in cs {
         let q = qi(col);
@@ -760,7 +787,7 @@ fn open(path: &Path, a: &Ask, preferred: &str) -> Result<Opened, String> {
     let names = tables(&c)?;
     let t = pick_table(&names, &a.table, preferred);
     if t.is_empty() {
-        return Err("品質データにテーブルが1つもありません。".into());
+        return Err("データにテーブルが1つもありません。".into());
     }
     let cs = columns(&c, &t)?;
     let exprs = match calc_of(&a.calc) {

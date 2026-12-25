@@ -71,7 +71,7 @@ impl LotTable {
         crate::prefs::set_pref(cx, LOOK_KEY, look);
         let v = crate::views::views(cx);
         let me = cx.entity_id();
-        for t in [v.lot_table, v.quality] {
+        for t in [v.lot_table, v.quality, v.work] {
             if t.entity_id() != me {
                 t.update(cx, |_, cx| cx.notify());
             }

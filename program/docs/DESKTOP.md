@@ -46,8 +46,22 @@ WebView も要らない。
 `update_source`（更新の置き場）・`release_users`（配布できる人。空ならだれでも）・`memory_mb`・`workers`（0 = 芯の数）。
 表示項目（`pins.json`）も同じ場所に置く（版 3.8 の pins.json を写せばそのまま使える）。
 
-**壊れたとき**（`desktop/src/keep.rs`）: 利用者の決めた物（`config.json`・`pins.json`・`filters.json`・`ui-prefs.json`・`classes.json`・`scales.json`・`lot-marks.json`・`housekeep.json`）は、
+**壊れたとき**（`desktop/src/keep.rs`）: 利用者の決めた物（`config.json`・`pins.json`・`filters.json`・`ui-prefs.json`・`classes.json`・`scales.json`・`lot-marks.json`・`housekeep.json`・`sources.json`）は、
 読めたとき・書いたときに控えを `backup\<名前>` に置き、壊れていたり消えていたりしたら控えで続ける（初めからにするときは控えも消す）。壊れた物は消さず `backup\<名前>.broken-<日時>` へ移す（新しい 5 つまで）。
 人が直す `config.json` はその場に置いたまま、何行目かを画面の帯で知らせる（直して開き直すと反映される）。
 
 **異常終了（panic）**（`desktop/src/guard.rs`）: 画像 1 枚・問い合わせ 1 回の仕事の中で受け止め、窓は続ける。場所と理由は `logs\desktop.log` の `PANIC` の行に残る。
+
+## 品質と作業実績のデータ元（`desktop/src/quality/`。版 5.10.0）
+
+「⚙ 設定」の「データ元」で、読み込むデータごとに扱いを決める（決めた物は `sources.json`。無ければ `config.json` の `quality` を引き継ぐ）。
+
+- **品質**: 「品質異常」の一覧と、画像を見る所の品質の欄に出す。**実績**: 「作業実績」の一覧と、ロットごとの設備の履歴に使う。
+- 登録のしかたは 2 つ: 1 つのファイル／フォルダと名前の決まり（`実績_*` の `*` が設備の名前。何十ファイルでも 1 件の登録で済む）。
+  読めるのは Parquet と SQLite。同じ名前の両方があれば Parquet を使う。工程のまとまりは「名前: 設備の書き方」の並びで、書いた順が通る順。
+- 共有のファイルは作業場所へ写してから読む（`mirror.rs`。元が変わったときだけ写し直す）。
+- 履歴（`history.rs`）は、実績の行からロット番号・設備・作業開始・作業終了だけを作業場所の `quality/history.sqlite3` に写した索引で引く。
+  ロット番号・作業開始などの列は名前と中身から見分け、外れるときは「データ元」で決める。番号は年で一周することがあるので、
+  検査の時刻に近いひと続き（作業の間が 30 日より離れたら別のロット）だけを採る。
+- 速さは `cargo run --release -p defecttrace-desktop --example histbench` で測る（本物のフォルダは `--folder`・`--pattern`）。
+  38 設備 × 10 万行（89 MB）で、初めての索引 15 秒（裏で作り、できた分から使える）・次の起動の確かめ 0.02 秒・1,000 ロットの履歴 0.07 秒（2026-12-25）。
