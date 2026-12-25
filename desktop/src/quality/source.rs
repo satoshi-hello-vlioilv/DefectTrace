@@ -4,7 +4,7 @@
 //!   設備ごとに分かれた数十のファイルも、決まり 1 つで登録できる。拡張子を書かなければ読める形の全部に当たり、
 //!   同じ設備に両方の形があれば Parquet を採る（主力の形）
 //! - 扱い: 品質 … 「品質異常」の一覧に出す・実績 … 「作業実績」の一覧に出し、ロットごとの設備の横断履歴（history.rs）の元にする
-//! - 列（ロット番号・設備・作業開始・作業終了）は空なら中身から見分ける。設備の並びは「まとまり」（工程など）に束ねる: 決めた書き方（* ?）に
+//! - 列（ロット番号と突き合わせの列・設備・作業開始・作業終了）は空なら中身から見分ける。設備の並びは「まとまり」（工程など）に束ねる: 決めた書き方（* ?）に
 //!   当たる物 → 名前の頭の字が同じ物どうし → その他
 //! - 決めた物は作業場所の `sources.json`。無ければ共有の `sources.json`（開発者が決めた全 PC の初期値）、それも無ければ組み込みの既定
 
@@ -76,6 +76,10 @@ pub struct Source {
     pub equip: String,
     pub start: String,
     pub end: String,
+    /// ロット番号のほかに突き合わせる列（history::MATCH。検査番号・材質・調質）
+    pub insp_no: String,
+    pub material: String,
+    pub temper: String,
     /// ロット番号の先頭の何文字で突き合わせるか（0 は全部。枝番の違いを同じロットと見るとき）
     pub lot_chars: usize,
     pub groups: Vec<Group>,
@@ -96,6 +100,9 @@ impl Default for Source {
             equip: String::new(),
             start: String::new(),
             end: String::new(),
+            insp_no: String::new(),
+            material: String::new(),
+            temper: String::new(),
             lot_chars: 0,
             groups: vec![],
             refresh_seconds: 60.,
@@ -144,6 +151,11 @@ impl Source {
             return split_pattern(&self.pattern).err().map(|e| format!("{who}: {e}"));
         }
         None
+    }
+
+    /// ロット番号のほかに突き合わせる列（history::MATCH の順）
+    pub fn marks(&self) -> [&str; 3] {
+        [&self.insp_no, &self.material, &self.temper]
     }
 
     /// 確かめる間（秒）

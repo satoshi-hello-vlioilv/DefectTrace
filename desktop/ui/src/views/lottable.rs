@@ -37,6 +37,7 @@ use crate::theme::{fs, pal, u};
 use crate::views::tree::{dir_label, Scope};
 use crate::widgets::{btn, btn_primary, check_label, count_badge, seg, seg_btn, tip, DragEnd, Face, Ruler};
 use columns::{Cell, Look, Overflow, Row, Store, Table, GRIP_SETTLE_MS, LINE_H, TINTS, WRAP_MAX, W_MAX, W_MIN};
+use dt_core::quality::history::Key;
 use gpui::prelude::*;
 use gpui::{
     actions, anchored, canvas, deferred, div, point, px, rgb, rgba, uniform_list, AnyElement, App, Bounds, ClickEvent, Context, Div,
@@ -53,7 +54,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use draw::overlay;
-pub use scenes::{grip_probe, open_scope, progressed, scenes, Progressed};
+pub use scenes::{grip_probe, open_scope, open_table, progressed, scenes, Progressed};
 
 actions!(lot_table, [CloseOverlay]);
 
@@ -272,7 +273,7 @@ pub struct LotTable {
     /// 設備を選ぶ部品の様子
     mach: machines::MState,
     /// ロット（道）→ ロットNo（履歴の突き合わせに使う）
-    lot_nos: HashMap<String, String>,
+    lot_nos: HashMap<String, Key>,
     /// 表に無いロットNo を読み始めた範囲（gen）
     nos_gen: u64,
     /// 履歴で絞っているとき: 残すロット（道 → 並べる時刻）
@@ -513,7 +514,7 @@ impl LotTable {
         self.queue.clear();
         self.progress = Some(Progress { phase: "ロットを集めています".into(), n: 0, total: 0, eta: None });
         cx.notify();
-        let t = api(cx).get(cx, "/api/lots", q(&[("path", &scope.path)]));
+        let t = api(cx).get(cx, "/api/lots", q(&[("path", &scope.path), ("turn", &gen.to_string())]));
         cx.spawn(async move |this, cx| {
             let r = t.await;
             let _ = this.update(cx, |me, cx| {
@@ -540,7 +541,7 @@ impl LotTable {
                         me.count = Some(me.lots.len());
                         me.load_columns(gen, cx);
                         if let Some(w) = me.work.clone().filter(|_| !me.lots.is_empty()) {
-                            // 表が先: 設備の並びと手元の履歴だけを聞き、共有の実績は表が値を読み始めてから
+                            // 表が先: 設備の並びと手元の履歴だけを聞き、共有の実績は表の値がそろってから
                             w.update(cx, |w, cx| {
                                 w.hold(true, cx);
                                 w.start(cx);
@@ -640,19 +641,40 @@ impl LotTable {
 
     // ---------------------------------------------------------------- 設備の履歴（work.rs。作業実績と突き合わせる）
 
-    /// 表に読んだロットNo で、履歴を聞く（paths: 値が届いたロット。同じロットを 2 度読まない）
+    /// 突き合わせの鍵の項目の、目録での列の名前（work::key_cols の順。目録に無い物は抜ける）
+    fn key_names(&self, cx: &App) -> Vec<String> {
+        let id = |c: &Value| format!("{}|{}", c["file"].as_str().unwrap_or(""), c["key"].as_str().unwrap_or(""));
+        let name = |id: String| self.cols.iter().find(|c| self.by_name[*c].id == id).cloned();
+        work::key_cols(cx).iter().filter_map(|c| name(id(c))).collect()
+    }
+
+    /// 表の値を読むついでに、鍵の項目も読む列（同じファイルにあるので、共有を読む回数は増えない）。実績のデータ元が無ければ足さない
+    fn with_keys(&self, mut cols: Vec<String>, cx: &App) -> Vec<String> {
+        if self.work.as_ref().is_some_and(|w| w.read(cx).any != Some(false)) {
+            let more: Vec<String> = self.key_names(cx).into_iter().filter(|k| !cols.contains(k)).collect();
+            cols.extend(more);
+        }
+        cols
+    }
+
+    /// 表に読んだ突き合わせの鍵で、履歴を聞く（paths: 値が届いたロット。同じロットを 2 度読まない）
     fn tell_nos(&mut self, paths: &[String], cx: &mut Context<Self>) {
         let Some(w) = self.work.clone() else { return };
-        let no = trend::lot_no_col(cx);
-        let id = format!("{}|{}", no["file"].as_str().unwrap_or(""), no["key"].as_str().unwrap_or(""));
-        let Some(col) = self.cols.iter().find(|c| self.by_name[*c].id == id) else { return };
-        let found = |p: &String| Some((p.clone(), self.cache.get(p)?.vals.get(col)?.trim().to_string()));
-        let nos: Vec<(String, String)> = paths.iter().filter_map(found).filter(|(p, no)| self.lot_nos.get(p) != Some(no)).collect();
+        let cols = self.key_names(cx);
+        if cols.len() < work::key_cols(cx).len() {
+            return;
+        }
+        let found = |p: &String| {
+            let r = self.cache.get(p)?;
+            let vals = cols.iter().map(|c| r.vals.get(c).map(String::as_str)).collect::<Option<Vec<_>>>()?;
+            Some((p.clone(), work::key_of(vals)))
+        };
+        let nos: Vec<(String, Key)> = paths.iter().filter_map(found).filter(|(p, key)| self.lot_nos.get(p) != Some(key)).collect();
         self.lot_nos.extend(nos.clone());
         w.update(cx, |w, cx| w.ask(nos, cx));
     }
 
-    /// 表に出ていないロットNo（列を隠している）を読んで、履歴を聞く（実績のデータ元が無ければ読まない）
+    /// まだ読んでいない突き合わせの鍵を読んで、履歴を聞く（実績のデータ元が無ければ読まない）
     fn load_nos(&mut self, gen: u64, cx: &mut Context<Self>) {
         let Some(w) = self.work.clone() else { return };
         self.tell_nos(&self.lots.iter().map(|l| l.path.clone()).collect::<Vec<_>>(), cx);
@@ -660,18 +682,18 @@ impl LotTable {
             return;
         }
         self.nos_gen = gen;
-        let known: Vec<(String, String)> =
+        let known: Vec<(String, Key)> =
             self.lots.iter().filter_map(|l| Some((l.path.clone(), self.lot_nos.get(&l.path)?.clone()))).collect();
         w.update(cx, |w, cx| w.ask(known, cx));
         let paths: Vec<String> = self.lots.iter().filter(|l| !self.lot_nos.contains_key(&l.path)).map(|l| l.path.clone()).collect();
         let a = api(cx);
-        let col = trend::lot_no_col(cx);
+        let cols = work::key_cols(cx);
         cx.spawn(async move |this, cx| {
             for part in paths.chunks(BATCH) {
-                let body = json!({"paths": part, "cols": [col]});
+                let body = json!({"paths": part, "turn": gen, "cols": cols});
                 let v = cx.update(|cx| a.send(cx, "POST", "/api/lotrows", body)).await.unwrap_or_default();
-                let nos: Vec<(String, String)> =
-                    part.iter().map(|p| (p.clone(), v[p.as_str()][0].as_str().unwrap_or("").trim().to_string())).collect();
+                let key = |p: &String| work::key_of(v[p.as_str()].as_array().into_iter().flatten().map(|x| x.as_str().unwrap_or("")));
+                let nos: Vec<(String, Key)> = part.iter().map(|p| (p.clone(), key(p))).collect();
                 let go = this.update(cx, |me, cx| {
                     if me.gen != gen {
                         return false;
@@ -688,7 +710,7 @@ impl LotTable {
         .detach();
     }
 
-    /// 表が値を読み始めた（か、読む物が無い）: 共有の実績を裏で確かめてもらう
+    /// 表の値がそろった: 共有の実績を裏で確かめてもらう
     fn work_go(&mut self, cx: &mut Context<Self>) {
         if let Some(w) = self.work.clone() {
             w.update(cx, |w, cx| w.hold(false, cx));
@@ -813,21 +835,21 @@ impl LotTable {
         for i in (0..150u64).rev() {
             let t = dt_core::quality::sample::inspected(i);
             let name = t.format("%Y_%m_%d_%H_%M_%S").to_string();
-            let (path, no) = (format!("/x/{name}"), format!("L26-{i:04}"));
+            let (path, key) = (format!("/x/{name}"), dt_core::quality::sample::key(i));
             let mut r = Row { path: path.clone(), ..(*base).clone() };
             let vals = [
                 (Some(&self.lot_col), name.clone()),
-                (no_col.as_ref(), no.clone()),
+                (no_col.as_ref(), key.no.clone()),
                 (date.as_ref(), t.format("%Y/%m/%d").to_string()),
                 (time.as_ref(), t.format("%H:%M:%S").to_string()),
             ];
             r.vals.extend(vals.into_iter().filter_map(|(k, v)| Some((k?.clone(), v))));
             self.cache.insert(path.clone(), Arc::new(r));
-            self.lot_nos.insert(path.clone(), no);
+            self.lot_nos.insert(path.clone(), key);
             self.lots.push(LotRef { name, path });
         }
         self.count = Some(self.lots.len());
-        let nos: Vec<(String, String)> = self.lots.iter().map(|l| (l.path.clone(), self.lot_nos[&l.path].clone())).collect();
+        let nos: Vec<(String, Key)> = self.lots.iter().map(|l| (l.path.clone(), self.lot_nos[&l.path].clone())).collect();
         if let Some(w) = self.work.clone() {
             w.update(cx, |w, cx| w.ask(nos, cx));
         }
@@ -965,7 +987,7 @@ impl LotTable {
     // ---------------------------------------------------------------- 値（足りない列だけ・40 ロットずつ）
 
     fn ask_rows(&self, paths: &[String], cols: &[String], extra: Value, cx: &mut Context<Self>) -> gpui::Task<crate::api::Res<Value>> {
-        let mut body = json!({ "paths": paths, "cols": cols.iter().map(|k| self.spec(k)).collect::<Vec<_>>() });
+        let mut body = json!({ "paths": paths, "turn": self.gen, "cols": cols.iter().map(|k| self.spec(k)).collect::<Vec<_>>() });
         if let (Some(b), Some(e)) = (body.as_object_mut(), extra.as_object()) {
             b.extend(e.clone());
         }
@@ -1068,13 +1090,14 @@ impl LotTable {
         // 1. 初めの 1 画面分をそろえる（覚えている分 → 無い分は読む）。残りは、覚えている分を 1 度に並べる
         //    （変わっていないかをロットごとに確かめるので、数千ロットを確かめ終わるまで待たせない）
         self.progress = Some(Progress { phase: "覚えている値を並べています".into(), n: 0, total: 0, eta: None });
+        let read = self.with_keys(cols.clone(), cx);
         cx.spawn(async move |this, cx| {
             let (top, rest) = todo.split_at(todo.len().min(BATCH));
             for (part, cached) in [(top, true), (top, false), (rest, true)] {
                 let ask = this.update(cx, |me, cx| {
                     // 読む間に範囲が替わったら、もう聞かない
                     let lack = gen == me.gen && part.iter().any(|p| me.lacks(p, &cols));
-                    lack.then(|| me.ask_rows(part, &cols, json!({ "cached": cached }), cx))
+                    lack.then(|| me.ask_rows(part, &read, json!({ "cached": cached }), cx))
                 });
                 let Ok(t) = ask else { return };
                 let Some(t) = t else { continue };
@@ -1084,7 +1107,7 @@ impl LotTable {
                         return false;
                     }
                     if let Ok(d) = r {
-                        me.take(part, &d, &cols, cached);
+                        me.take(part, &d, &read, cached);
                         me.tell_nos(part, cx);
                     }
                     cx.notify();
@@ -1117,7 +1140,6 @@ impl LotTable {
 
     /// 2. 覚えに無いロットを読む（BATCH ロットずつ・CONC 本を同時に）。
     fn read_all(&mut self, gen: u64, todo: Vec<String>, cols: Vec<String>, refresh: bool, cx: &mut Context<Self>) {
-        self.work_go(cx);
         self.need = todo.len();
         self.got = 0;
         self.t0 = Instant::now();
@@ -1143,6 +1165,7 @@ impl LotTable {
         };
         let miss: Vec<String> =
             cols.iter().filter(|k| part.iter().any(|p| !self.cache.get(p).is_some_and(|r| r.vals.contains_key(*k)))).cloned().collect();
+        let miss = self.with_keys(miss, cx);
         let t = self.ask_rows(&part, &miss, if refresh { json!({ "refresh": true }) } else { json!({}) }, cx);
         cx.spawn(async move |this, cx| {
             let r = t.await;
@@ -1187,7 +1210,7 @@ impl LotTable {
         self.filled(gen, cx);
     }
 
-    /// 表の値がそろった: 残りのロットNo を読み、履歴を聞く
+    /// 表の値がそろった: 残りの突き合わせの鍵を読み、履歴を聞く。共有の実績を裏で確かめるのも、ここから
     fn filled(&mut self, gen: u64, cx: &mut Context<Self>) {
         self.work_go(cx);
         if self.nos_gen != gen {

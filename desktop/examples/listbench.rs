@@ -23,7 +23,7 @@ fn main() {
     let root = PathBuf::from(args.first().expect("使い方: listbench <設備のフォルダ> [--n 200]"));
     let n: usize = args.iter().position(|a| a == "--n").and_then(|i| args.get(i + 1)).and_then(|s| s.parse().ok()).unwrap_or(200);
     let re = regex::Regex::new(r"^\d{4}_\d{2}_\d{2}_\d{2}_\d{2}_\d{2}$").unwrap();
-    let lots: Vec<PathBuf> = lotlist::lots_under(&root, &re, 6).into_iter().take(n).collect();
+    let lots: Vec<PathBuf> = lotlist::lots_under(&root, &re, 6, &|| false).into_iter().take(n).collect();
     let home = std::env::temp_dir().join(format!("dt-listbench-{}", std::process::id()));
     let cfg = Arc::new(Config::from_value(json!({}), &home));
     let pins = dt_core::pins::defaults();

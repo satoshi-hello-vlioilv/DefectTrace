@@ -81,6 +81,8 @@ pub struct App {
     pub lotdsp: Arc<crate::lotdsp::LotDsp>,
     /// 品質・実績のデータ（データ元・写しと SQL・横断履歴。src/quality）
     pub quality: crate::quality::Quality,
+    /// ロット表の、いまの範囲（前の範囲の読みをやめる）
+    pub turn: crate::lotlist::Turn,
 }
 
 /// ロット・画像の組（覚えの鍵）
@@ -259,6 +261,7 @@ impl App {
             lotstore,
             images,
             lotsum: Lru::new(LOTSUM_BYTES),
+            turn: Default::default(),
             imgmap: Lru::new(IMGMAP_BYTES),
             lot_re,
             shared_dir: Default::default(),
@@ -729,8 +732,9 @@ impl App {
             let b: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
             return self.quality.handle(method, path, &b, &self.cfg, &|| self.shared_dir(), &|| self.who().developer);
         }
-        // ここから先は画面が待っている読み: 答え終わるまで、裏の実績の写しは譲る
-        let _front = self.quality.front();
+        // 画面が待っている読みに答え終わるまで、裏の実績の写しと索引作りは譲る（決まった間に裏で聞く物・先読みは、待っている読みではない）
+        const BEHIND: [&str; 6] = ["/api/me", "/api/heartbeat", "/api/presence", "/api/problems", "/api/housekeep", "/api/calc"];
+        let _front = (!BEHIND.iter().any(|p| path.starts_with(p))).then(|| self.quality.front());
         let a = Args(parse_query(query));
         let b: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
         let r: R = match (method, path) {
@@ -991,7 +995,8 @@ impl App {
         if !p.is_dir() {
             return Err(Reply::error(400, &format!("開けません: {}", p.display())));
         }
-        let lots: Vec<Value> = crate::lotlist::lots_under(&p, &self.lot_re, 6)
+        let stop = self.turn.enter(a.get("turn").and_then(|n| n.parse().ok()).unwrap_or(0));
+        let lots: Vec<Value> = crate::lotlist::lots_under(&p, &self.lot_re, 6, &stop)
             .iter()
             .map(|l| {
                 let n = name_of(l);
@@ -1003,11 +1008,13 @@ impl App {
     }
 
     /// リスト表示: ロットごとの値（{paths, cols: [{file, key, scale?, fmt?}], refresh?}。scale・fmt は表示項目と同じ。
-    /// refresh: 覚えを捨てて読み直す。cached: 読まずに覚えている値だけ〈無い所は null〉）。
+    /// refresh: 覚えを捨てて読み直す。cached: 読まずに覚えている値だけ〈無い所は null〉。
+    /// turn: ロット表の範囲の番号。後の範囲の問い合わせが来たら、残りは読まない）。
     fn lot_rows(&self, b: &Value) -> Reply {
         let cols: Vec<Value> = b["cols"].as_array().cloned().unwrap_or_default();
         let flag = |k: &str| b[k].as_bool().unwrap_or(false);
-        Reply::json(&crate::lotlist::values(self, &strs(&b["paths"]), &cols, flag("refresh"), flag("cached")))
+        let stop = self.turn.enter(b["turn"].as_u64().unwrap_or(0));
+        Reply::json(&crate::lotlist::values(self, &strs(&b["paths"]), &cols, flag("refresh"), flag("cached"), &stop))
     }
 
     fn open(&self, b: &Value) -> R {

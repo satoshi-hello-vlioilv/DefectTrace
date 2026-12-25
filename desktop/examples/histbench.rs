@@ -65,7 +65,7 @@ fn main() {
         Value::Null
     });
     let lots: Vec<Value> =
-        (0..1000).map(|i| json!({"id": i.to_string(), "no": format!("L{:07}", i * 37 % rows), "at": Value::Null})).collect();
+        (0..1000).map(|i| json!({"id": i.to_string(), "key": {"no": format!("L{:07}", i * 37 % rows)}, "at": Value::Null})).collect();
     for _ in 0..3 {
         lap("lots", &mut || ask(&q, "POST", "/api/history", json!({"lots": lots})));
     }

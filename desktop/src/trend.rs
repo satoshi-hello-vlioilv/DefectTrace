@@ -14,7 +14,7 @@ pub struct Lot {
     /// フォルダの名前（2026_10_25_22_03_53）
     pub name: String,
     pub eq: String,
-    pub lot_no: String,
+    pub key: crate::quality::history::Key,
     pub material: String,
     /// 検査長（m）。無ければ None
     pub len_m: Option<f64>,
@@ -198,7 +198,7 @@ fn day_slot(l: &Lot, by: By, d: NaiveDate) -> (String, String, String) {
         By::Lot | By::Machine => {
             let t = l.name.get(11..16).unwrap_or("").replace('_', ":");
             // 短い名前は時刻（同じロットNo を続けて検査しても見分けられ、狭い棒の下にも入る）
-            (format!("{}|{}", l.name, l.path), format!("{} {t} {}", d.format("%Y/%m/%d"), l.lot_no).trim_end().to_string(), t)
+            (format!("{}|{}", l.name, l.path), format!("{} {t} {}", d.format("%Y/%m/%d"), l.key.no).trim_end().to_string(), t)
         }
         By::Day => (d.format("%Y%m%d").to_string(), d.format("%Y/%m/%d").to_string(), format!("{}/{}", d.month(), d.day())),
         By::Week => {

@@ -205,7 +205,7 @@ pub fn find(app: &App, roots: &[(String, PathBuf)], lot_re: &Regex, ask: &Ask) -
             truncated = true;
         }
         let paths: Vec<String> = batch.iter().map(|(_, p)| p.display().to_string()).collect();
-        let vals = lotlist::values(app, &paths, &cols, false, false);
+        let vals = lotlist::values(app, &paths, &cols, false, false, &|| false);
         scanned += batch.len();
         for ((eq, p), key) in batch.iter().zip(&paths) {
             let v = vals[key][0].as_str().unwrap_or("");

@@ -490,6 +490,11 @@ impl LotTable {
                 format!("実績を読んでいます {n} / {t} 設備")
             }));
         }
+        if let Some((n, why)) = w.read(cx).apart(self.lots.iter().map(|l| l.path.as_str())) {
+            line = line.child(
+                crate::widgets::flag(format!("鍵が違う実績 {n} ロット"), crate::widgets::Tone::Info).id("wkApart").tooltip(tip(why)),
+            );
+        }
         let bad: Vec<String> = err.into_iter().chain(notes).collect();
         if !bad.is_empty() {
             line = line.child(

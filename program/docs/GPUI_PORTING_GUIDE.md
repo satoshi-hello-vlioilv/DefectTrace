@@ -82,7 +82,8 @@ strip = true
 2. `dtolnay/rust-toolchain@1.100.1`（rustfmt・clippy）と `Swatinem/rust-cache@v2`（workspaces に Cargo の場所）。
 3. `cargo fmt --check` → `cargo build --locked` → `cargo clippy --locked --all-targets -- -D warnings` → `cargo test --locked`。
 4. 本物の窓での自己診断: 環境変数（DefectTrace は `DT_SELFTEST=<結果のファイル>`）で起動すると、窓の中から主な操作を流して結果を書いて終わる作りにし、`timeout 240 xvfb-run -a <exe>` で流して結果のファイルを読む。
-5. 更新の通しのように窓を開き直す試験も `xvfb-run -a` で流す。
+5. 更新の通しのように窓を開き直す試験は `xvfb-run -a -s "-screen 0 1280x1024x24 -noreset"` で流す（既定の Xvfb は最後の窓が閉じると自分を初期化し、
+   その瞬間に開き直した窓が `failed to connect to X server` で落ちる）。
 
 ### Windows
 

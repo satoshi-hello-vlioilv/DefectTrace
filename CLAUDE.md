@@ -63,7 +63,7 @@ GitHub の作業の定義（`.github/workflows/*.yml`）・設定と記録の JS
   `cargo clippy --target x86_64-pc-windows-msvc --all-targets -- -D warnings` も通す。窓全体が Linux から Windows 向けに組めないときは、その部分だけを
   `windows` クレートに頼る小さな作業用クレートへ写し、`cargo check --target x86_64-pc-windows-msvc` で型を確かめる。
 - 起動・更新・配布の流れ（`desktop/src/update.rs`・`distribute.rs`・`install.rs`・`release.rs`・`desktop/ui/src/exe/` の `main.rs`・`updater.rs`・`single.rs`）を変えたら、
-  本物の窓で更新の通しを流す: `cd desktop && xvfb-run -a cargo xtask verify-update --exe target/debug/DefectTrace`（Windows は CI）。
+  本物の窓で更新の通しを流す: `cd desktop && xvfb-run -a -s "-screen 0 1280x1024x24 -noreset" cargo xtask verify-update --exe target/debug/DefectTrace`（Windows は CI）。
 - 配った窓（版 4.8.0 まで）は、取り込む版を配る形の `program/app/version.py` で確かめる。配る ZIP にはその写しを作って入れる（`bundle.rs`）。
   外すと古い PC が更新できなくなる（版 4.9.0 で確かめた）。
 - 本物の窓での自己診断（`DT_SELFTEST`）は CI が Linux（X の上の Vulkan）と Windows（`.github/workflows/desktop.yml`）で流す。

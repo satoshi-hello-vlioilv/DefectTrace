@@ -189,7 +189,7 @@ DefectTrace では: `desktop/src/update.rs`・`install.rs`・`main.rs`、確か�
 |---|---|
 | 名乗り・鍵・使用状況の決まり（使い始め・要更新・掃除・消せない PC・鍵の確かめ） | `cargo test`（`desktop/src/presence.rs`） |
 | 配布の置き場の探し方・置く・配る・消す | `cargo test`（`release.rs`・`distribute.rs`） |
-| 本物の窓での更新の通し | `cd desktop && xvfb-run -a cargo xtask verify-update --exe target/debug/DefectTrace`（CI は Linux と Windows） |
+| 本物の窓での更新の通し | `cd desktop && xvfb-run -a -s "-screen 0 1280x1024x24 -noreset" cargo xtask verify-update --exe target/debug/DefectTrace`（CI は Linux と Windows） |
 | 画面 | 撮影（`cd desktop && cargo run -p defecttrace-ui --example shoot -- <出力>`）と本物の窓の自己診断（`DT_SELFTEST`。`desktop/ui/src/exe/selftest.rs`） |
 
 ## 10. LotScope との違い
