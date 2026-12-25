@@ -484,13 +484,11 @@ impl LotTable {
             )));
         }
         if let Some((n, t)) = building {
-            line = line.child(
-                div()
-                    .text_color(rgb(pal::ACC))
-                    .font_weight(FontWeight::BOLD)
-                    .whitespace_nowrap()
-                    .child(format!("実績を読んでいます {n} / {t} 設備")),
-            );
+            line = line.child(div().text_color(rgb(pal::ACC)).font_weight(FontWeight::BOLD).whitespace_nowrap().child(if t == 0 {
+                "実績を確かめています".to_string()
+            } else {
+                format!("実績を読んでいます {n} / {t} 設備")
+            }));
         }
         let bad: Vec<String> = err.into_iter().chain(notes).collect();
         if !bad.is_empty() {

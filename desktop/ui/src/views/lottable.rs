@@ -53,7 +53,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use draw::overlay;
-pub use scenes::{grip_probe, scenes};
+pub use scenes::{grip_probe, open_scope, progressed, scenes, Progressed};
 
 actions!(lot_table, [CloseOverlay]);
 
@@ -273,6 +273,8 @@ pub struct LotTable {
     mach: machines::MState,
     /// ロット（道）→ ロットNo（履歴の突き合わせに使う）
     lot_nos: HashMap<String, String>,
+    /// 表に無いロットNo を読み始めた範囲（gen）
+    nos_gen: u64,
     /// 履歴で絞っているとき: 残すロット（道 → 並べる時刻）
     walk: Option<HashMap<String, String>>,
     /// 残すロットと並びの印（図が読み直すかを決める）・範囲で実績のあるロットの数・設備ごとの通った数
@@ -420,6 +422,7 @@ impl LotTable {
             work,
             mach: Default::default(),
             lot_nos: HashMap::new(),
+            nos_gen: 0,
             walk: None,
             walk_sig: String::new(),
             work_ver: 0,
@@ -536,7 +539,17 @@ impl LotTable {
                             .unwrap_or_default();
                         me.count = Some(me.lots.len());
                         me.load_columns(gen, cx);
-                        me.load_nos(gen, cx);
+                        if let Some(w) = me.work.clone().filter(|_| !me.lots.is_empty()) {
+                            // 表が先: 設備の並びと手元の履歴だけを聞き、共有の実績は表が値を読み始めてから
+                            w.update(cx, |w, cx| {
+                                w.hold(true, cx);
+                                w.start(cx);
+                            });
+                            // 設備で絞っているときは、履歴が無いと残すロットが決まらない
+                            if w.read(cx).picked() {
+                                me.load_nos(gen, cx);
+                            }
+                        }
                     }
                 }
                 cx.notify();
@@ -627,14 +640,30 @@ impl LotTable {
 
     // ---------------------------------------------------------------- 設備の履歴（work.rs。作業実績と突き合わせる）
 
-    /// 範囲のロットのロットNo を読んで、履歴を聞く（実績のデータ元が無ければ聞かない）
+    /// 表に読んだロットNo で、履歴を聞く（paths: 値が届いたロット。同じロットを 2 度読まない）
+    fn tell_nos(&mut self, paths: &[String], cx: &mut Context<Self>) {
+        let Some(w) = self.work.clone() else { return };
+        let no = trend::lot_no_col(cx);
+        let id = format!("{}|{}", no["file"].as_str().unwrap_or(""), no["key"].as_str().unwrap_or(""));
+        let Some(col) = self.cols.iter().find(|c| self.by_name[*c].id == id) else { return };
+        let found = |p: &String| Some((p.clone(), self.cache.get(p)?.vals.get(col)?.trim().to_string()));
+        let nos: Vec<(String, String)> = paths.iter().filter_map(found).filter(|(p, no)| self.lot_nos.get(p) != Some(no)).collect();
+        self.lot_nos.extend(nos.clone());
+        w.update(cx, |w, cx| w.ask(nos, cx));
+    }
+
+    /// 表に出ていないロットNo（列を隠している）を読んで、履歴を聞く（実績のデータ元が無ければ読まない）
     fn load_nos(&mut self, gen: u64, cx: &mut Context<Self>) {
         let Some(w) = self.work.clone() else { return };
-        if w.read(cx).any == Some(false) {
+        self.tell_nos(&self.lots.iter().map(|l| l.path.clone()).collect::<Vec<_>>(), cx);
+        if w.read(cx).any == Some(false) || self.nos_gen == gen {
             return;
         }
-        w.update(cx, |w, cx| w.start(cx));
-        let paths: Vec<String> = self.lots.iter().map(|l| l.path.clone()).collect();
+        self.nos_gen = gen;
+        let known: Vec<(String, String)> =
+            self.lots.iter().filter_map(|l| Some((l.path.clone(), self.lot_nos.get(&l.path)?.clone()))).collect();
+        w.update(cx, |w, cx| w.ask(known, cx));
+        let paths: Vec<String> = self.lots.iter().filter(|l| !self.lot_nos.contains_key(&l.path)).map(|l| l.path.clone()).collect();
         let a = api(cx);
         let col = trend::lot_no_col(cx);
         cx.spawn(async move |this, cx| {
@@ -659,17 +688,57 @@ impl LotTable {
         .detach();
     }
 
-    /// 履歴（か絞り込み・並び）が変わった: 履歴の列の値と、残すロットを作り直す
+    /// 表が値を読み始めた（か、読む物が無い）: 共有の実績を裏で確かめてもらう
+    fn work_go(&mut self, cx: &mut Context<Self>) {
+        if let Some(w) = self.work.clone() {
+            w.update(cx, |w, cx| w.hold(false, cx));
+        }
+    }
+
+    /// 履歴の列の値を行に入れる: 出している列は全部のロット・隠している列は見本のロットだけ（表示列の窓の「見え方」）→ 変わったか
+    fn work_cells(&mut self, cx: &App) -> bool {
+        let Some(w) = self.work.clone() else { return false };
+        let w = w.read(cx);
+        let shown = self.shown_sources(true);
+        let all: Vec<String> = self.cols.iter().filter(|c| self.by_name[*c].file == "@work").cloned().collect();
+        if all.is_empty() {
+            return false;
+        }
+        let mut changed = false;
+        for l in &self.lots {
+            let cols = if self.pick.contains(&l.path) { &all } else { &shown };
+            for name in cols {
+                let v = match self.by_name[name].key.as_str() {
+                    "at" => w.key_op(&l.path).map(|o| dt_core::quality::history::stamp(o.start)).unwrap_or_default(),
+                    "chain" => w.ops(&l.path).iter().map(|o| o.eq.as_str()).collect::<Vec<_>>().join(" › "),
+                    k => w.eq_in(&l.path, k[1..].parse().unwrap_or(usize::MAX)),
+                };
+                let name_row =
+                    || Arc::new(Row { path: l.path.clone(), vals: [(self.lot_col.clone(), l.name.clone())].into(), ..Default::default() });
+                let r = self.cache.entry(l.path.clone()).or_insert_with(name_row);
+                // 変わった値だけ（行は表も持っているので、書くと行ごと写すことになる）
+                if r.vals.get(name) != Some(&v) {
+                    Arc::make_mut(r).vals.insert(name.clone(), v);
+                    changed = true;
+                }
+            }
+        }
+        changed
+    }
+
+    /// 履歴（か絞り込み・並び）が変わった: 残すロットと、履歴の列の値を作り直す（表は、出している物が変わったときだけ作り直す）
     fn work_changed(&mut self, cx: &mut Context<Self>) {
         let Some(w) = self.work.clone() else { return };
         let w = w.read(cx);
         self.work_ver = w.ver;
         self.key_eq = w.on.last().cloned();
         self.by_work = w.picked() && w.by_work;
-        self.walk = w.picked().then(|| {
+        let walk = w.picked().then(|| {
             let keep = self.lots.iter().filter(|l| w.passes(&l.path));
             keep.map(|l| (l.path.clone(), w.time_name(&l.path, &l.name))).collect()
         });
+        let mut changed = walk != self.walk;
+        self.walk = walk;
         self.walk_n =
             (self.lots.iter().filter(|l| !w.ops(&l.path).is_empty()).count(), w.counts(self.lots.iter().map(|l| l.path.as_str())));
         self.walk_sig = match &self.walk {
@@ -683,6 +752,7 @@ impl LotTable {
                 .chain(w.groups.iter().enumerate().map(|(i, g)| (format!("{}の設備", g.0), format!("g{i}"))))
                 .collect();
             let new: Vec<String> = specs.iter().map(|s| s.0.clone()).filter(|n| !self.by_name.contains_key(n)).collect();
+            changed |= !new.is_empty();
             for (name, key) in &specs {
                 if new.contains(name) {
                     self.cols.push(name.clone());
@@ -696,22 +766,6 @@ impl LotTable {
                 };
                 self.by_name.insert(name.clone(), spec);
             }
-            for l in &self.lots {
-                let name_row =
-                    || Arc::new(Row { path: l.path.clone(), vals: [(self.lot_col.clone(), l.name.clone())].into(), ..Default::default() });
-                let r = self.cache.entry(l.path.clone()).or_insert_with(name_row);
-                for (i, (name, _)) in specs.iter().enumerate() {
-                    let v = match i {
-                        0 => w.key_op(&l.path).map(|o| dt_core::quality::history::stamp(o.start)).unwrap_or_default(),
-                        1 => w.ops(&l.path).iter().map(|o| o.eq.as_str()).collect::<Vec<_>>().join(" › "),
-                        i => w.eq_in(&l.path, i - 2),
-                    };
-                    // 変わった値だけ（行は表も持っているので、書くと行ごと写すことになる）
-                    if r.vals.get(name) != Some(&v) {
-                        Arc::make_mut(r).vals.insert(name.clone(), v);
-                    }
-                }
-            }
             // 作業開始の列は、設備を選んでいる間だけ出す（ほかの履歴の列は、表示列で出すまで隠しておく）
             let on = w.picked();
             let known: HashSet<String> = pref::<Vec<String>>(cx, self.keys.known).unwrap_or_default().into_iter().collect();
@@ -724,9 +778,12 @@ impl LotTable {
                 self.show_front(COL_AT, on);
             }
             self.persist(cx);
+            changed |= self.work_cells(cx);
         }
-        self.data_ver += 1;
-        self.view = None;
+        if changed {
+            self.data_ver += 1;
+            self.view = None;
+        }
         cx.notify();
     }
 
@@ -734,8 +791,10 @@ impl LotTable {
     pub fn sources_changed(&mut self, cx: &mut Context<Self>) {
         if let Some(w) = &self.work {
             w.update(cx, |w, cx| w.restart(cx));
-            let gen = self.gen;
-            self.load_nos(gen, cx);
+            self.nos_gen = 0;
+            if self.busy == 0 {
+                self.load_nos(self.gen, cx);
+            }
         } else if self.qs.as_ref().is_some_and(|q| q.started()) {
             self.q_load_nodes(cx);
             self.q_reset(cx);
@@ -772,6 +831,8 @@ impl LotTable {
         if let Some(w) = self.work.clone() {
             w.update(cx, |w, cx| w.ask(nos, cx));
         }
+        self.data_ver += 1;
+        self.view = None;
         self.work_changed(cx);
     }
 
@@ -870,18 +931,22 @@ impl LotTable {
 
     /// 読む列: 出している元の列と、出している計算列の式が使う列。
     fn needed_cols(&mut self) -> Vec<String> {
+        self.shown_sources(false)
+    }
+
+    /// 出している列（と、その計算の元）のうち、設備の履歴の列（work。元のファイルではなく実績から入る）か、ほかの列
+    fn shown_sources(&mut self, work: bool) -> Vec<String> {
         let t = self.table();
         let mut out: Vec<String> = vec![];
         for c in t.visible(&t.all_columns(), &self.lot_col) {
             if let Some(s) = self.by_name.get(&c) {
-                // 設備の履歴の列は、元のファイルではなく実績から入る
-                if !out.contains(&c) && s.file != "@work" {
+                if !out.contains(&c) && (s.file == "@work") == work {
                     out.push(c);
                 }
                 continue;
             }
             for s in t.sources_of(&c).unwrap_or_else(|| self.cols.clone()) {
-                if self.by_name.get(&s).is_some_and(|x| x.file != "@work") && !out.contains(&s) {
+                if self.by_name.get(&s).is_some_and(|x| (x.file == "@work") == work) && !out.contains(&s) {
                     out.push(s);
                 }
             }
@@ -914,7 +979,7 @@ impl LotTable {
             if only_hit && !v.is_array() {
                 continue;
             }
-            let name = self.lots.iter().find(|l| &l.path == p).map(|l| l.name.clone()).unwrap_or_default();
+            let name = p.rsplit(['/', '\\']).next().unwrap_or("").to_string();
             let lot_col = self.lot_col.clone();
             let row = self.cache.entry(p.clone()).or_insert_with(|| {
                 let mut r = Row { path: p.clone(), ..Default::default() };
@@ -964,6 +1029,7 @@ impl LotTable {
                 }
                 if let Ok(d) = r {
                     me.take(&pick, &d, &cols, false);
+                    me.tell_nos(&pick, cx);
                 }
                 me.after_sample(gen, open_panel, cx);
             });
@@ -990,6 +1056,7 @@ impl LotTable {
         let todo = self.lacking(&cols);
         if todo.is_empty() {
             self.progress = None;
+            self.filled(gen, cx);
             cx.notify();
             return;
         }
@@ -998,17 +1065,38 @@ impl LotTable {
             self.read_all(gen, todo, cols, true, cx);
             return;
         }
-        // 1. 覚えている分（読まない。数千ロットでも 1 度の問い合わせ）
+        // 1. 初めの 1 画面分をそろえる（覚えている分 → 無い分は読む）。残りは、覚えている分を 1 度に並べる
+        //    （変わっていないかをロットごとに確かめるので、数千ロットを確かめ終わるまで待たせない）
         self.progress = Some(Progress { phase: "覚えている値を並べています".into(), n: 0, total: 0, eta: None });
-        let t = self.ask_rows(&todo, &cols, json!({ "cached": true }), cx);
         cx.spawn(async move |this, cx| {
-            let r = t.await;
+            let (top, rest) = todo.split_at(todo.len().min(BATCH));
+            for (part, cached) in [(top, true), (top, false), (rest, true)] {
+                let ask = this.update(cx, |me, cx| {
+                    // 読む間に範囲が替わったら、もう聞かない
+                    let lack = gen == me.gen && part.iter().any(|p| me.lacks(p, &cols));
+                    lack.then(|| me.ask_rows(part, &cols, json!({ "cached": cached }), cx))
+                });
+                let Ok(t) = ask else { return };
+                let Some(t) = t else { continue };
+                let r = t.await;
+                let go = this.update(cx, |me, cx| {
+                    if gen != me.gen {
+                        return false;
+                    }
+                    if let Ok(d) = r {
+                        me.take(part, &d, &cols, cached);
+                        me.tell_nos(part, cx);
+                    }
+                    cx.notify();
+                    true
+                });
+                if !go.unwrap_or(false) {
+                    return;
+                }
+            }
             let _ = this.update(cx, |me, cx| {
                 if gen != me.gen {
                     return;
-                }
-                if let Ok(d) = r {
-                    me.take(&todo, &d, &cols, true);
                 }
                 let todo = me.lacking(&cols);
                 me.read_all(gen, todo, cols, false, cx);
@@ -1018,16 +1106,18 @@ impl LotTable {
         .detach();
     }
 
+    /// 範囲のロットのうち、cols の値がまだそろっていない物
     fn lacking(&self, cols: &[String]) -> Vec<String> {
-        self.lots
-            .iter()
-            .filter(|l| self.cache.get(&l.path).is_none_or(|r| cols.iter().any(|k| !r.vals.contains_key(k))))
-            .map(|l| l.path.clone())
-            .collect()
+        self.lots.iter().map(|l| &l.path).filter(|p| self.lacks(p, cols)).cloned().collect()
+    }
+
+    fn lacks(&self, path: &str, cols: &[String]) -> bool {
+        self.cache.get(path).is_none_or(|r| cols.iter().any(|k| !r.vals.contains_key(k)))
     }
 
     /// 2. 覚えに無いロットを読む（BATCH ロットずつ・CONC 本を同時に）。
     fn read_all(&mut self, gen: u64, todo: Vec<String>, cols: Vec<String>, refresh: bool, cx: &mut Context<Self>) {
+        self.work_go(cx);
         self.need = todo.len();
         self.got = 0;
         self.t0 = Instant::now();
@@ -1061,6 +1151,7 @@ impl LotTable {
                     return;
                 }
                 me.take(&part, &r.unwrap_or(Value::Null), &miss, false);
+                me.tell_nos(&part, cx);
                 me.got += part.len();
                 let el = me.t0.elapsed().as_secs_f32().max(0.001);
                 let rate = me.got as f32 / el;
@@ -1091,6 +1182,16 @@ impl LotTable {
         let cols = self.needed_cols();
         if !self.lacking(&cols).is_empty() {
             self.fill(gen, false, cx);
+            return;
+        }
+        self.filled(gen, cx);
+    }
+
+    /// 表の値がそろった: 残りのロットNo を読み、履歴を聞く
+    fn filled(&mut self, gen: u64, cx: &mut Context<Self>) {
+        self.work_go(cx);
+        if self.nos_gen != gen {
+            self.load_nos(gen, cx);
         }
     }
 
@@ -1102,6 +1203,9 @@ impl LotTable {
             self.q_after_layout(cx);
             cx.notify();
             return;
+        }
+        if self.work_cells(cx) {
+            self.data_ver += 1;
         }
         let gen = self.gen;
         self.fill(gen, false, cx);
@@ -1116,8 +1220,14 @@ impl LotTable {
         if self.lots.is_empty() || self.busy != 0 {
             return;
         }
+        // 履歴の列の値は、ロットの読み直しでは入らないので残す
+        let own: HashSet<&String> = self.cols.iter().filter(|c| self.by_name[*c].file == "@work" || **c == self.lot_col).collect();
         for l in &self.lots {
-            self.cache.remove(&l.path);
+            if let Some(r) = self.cache.get_mut(&l.path) {
+                let r = Arc::make_mut(r);
+                r.vals.retain(|k, _| own.contains(k));
+                r.error = None;
+            }
         }
         self.data_ver += 1;
         let gen = self.gen;

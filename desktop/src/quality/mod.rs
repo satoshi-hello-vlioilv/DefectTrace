@@ -14,6 +14,7 @@
 //! - `POST /api/sources {sources, shared?}` … 保存（shared: 全 PC の初期値にも。開発者だけ）・`POST /api/sources/reset` … 初期値に戻す
 //! - `POST /api/sources/check {source}` → 保存する前に当ててみる `{parts, groups, others, sample: {file, table, tables, columns, cols}, error}`
 //! - `POST /api/history {lots: [{id, no, at: "2026_10_25_22_03_53"}], value?: {equips, column}, fresh?: true〈元を今すぐ確かめ直す〉}` →
+//!   （hold: true〈共有は見に行かず、手元の索引で答える。表を先に出すため〉）
 //!   `{groups: [{name, equips}], lots: {id: [[設備, 開始秒, 終了秒|null, 値?]…]}, building: {n, total}|null, notes, any,
 //!   ver〈索引の版。変わったら前の答えは古い〉, checking〈裏で確かめている途中〉, after〈読み直しの続き: 次の問い合わせにそのまま添える〉}`
 //! - `POST /api/history/columns {equip}` → その設備の実績の列 `{columns}`
@@ -67,6 +68,35 @@ fn settings(cfg: &Config) -> Value {
     d
 }
 
+/// 利用者を待たせている読み（ロットの値など）の数。その間、裏の写しは 1 本ずつにして、共有の線と CPU を譲る
+#[derive(Default)]
+pub struct Front {
+    n: AtomicUsize,
+    one: Mutex<()>,
+}
+
+/// 待たせている読みの印（落とすと済み）
+pub struct Waiting(Arc<Front>);
+
+impl Front {
+    pub fn enter(self: &Arc<Self>) -> Waiting {
+        self.n.fetch_add(1, Ordering::SeqCst);
+        Waiting(self.clone())
+    }
+
+    /// 裏の仕事を 1 つする（待たせている読みがあれば、ほかの裏の仕事と重ねない）
+    fn behind<T>(&self, f: impl FnOnce() -> T) -> T {
+        let _one = (self.n.load(Ordering::SeqCst) > 0).then(|| self.one.hold());
+        f()
+    }
+}
+
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        self.0.n.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 /// 履歴の索引を作っている様子
 #[derive(Default)]
 struct Build {
@@ -102,6 +132,7 @@ struct Inner {
     seen: Mutex<HashMap<Rule, Vec<(String, String)>>>,
     index: history::Index,
     build: Mutex<Build>,
+    front: Arc<Front>,
 }
 
 pub struct Quality(Arc<Inner>);
@@ -240,7 +271,7 @@ impl Inner {
                         if stale() {
                             return;
                         }
-                        if let Err(e) = self.index_one(s, p, force) {
+                        if let Err(e) = self.front.behind(|| self.index_one(s, p, force)) {
                             found.hold().push(format!("{}: {e}", p.name));
                         }
                         self.build.hold().n += 1;
@@ -291,7 +322,13 @@ impl Quality {
             scans: Mutex::default(),
             seen: Mutex::default(),
             build: Mutex::default(),
+            front: Arc::default(),
         }))
+    }
+
+    /// 利用者を待たせている読みを始めた（返した物を落とすまで、裏の写しは 1 本ずつ）
+    pub fn front(&self) -> Waiting {
+        self.0.front.enter()
     }
 
     /// 登録したデータ元（決めた物が無ければ既定）と、決めた物か
@@ -532,7 +569,15 @@ impl Quality {
 
     /// 履歴の索引を新しくする（要れば裏の糸を起こす）→ (待ってもらうなら〈済んだ数, 全部の数〉, 読み直しの続きの番号)。
     /// fresh: 読み直し（元が変わったかを今すぐ確かめる）・after: 前の答えの after（その回が済むまで待ってもらう）
-    fn refresh_history(&self, all: &[Source], gen: u64, fresh: bool, after: Option<u64>) -> (Option<(usize, usize)>, Option<u64>) {
+    /// hold: 見直しを始めない（いまの索引で答える）
+    fn refresh_history(
+        &self,
+        all: &[Source],
+        gen: u64,
+        fresh: bool,
+        after: Option<u64>,
+        hold: bool,
+    ) -> (Option<(usize, usize)>, Option<u64>) {
         let every = all.iter().filter(|s| s.role == Role::Work).map(Source::interval).min().unwrap_or(SCAN_TTL);
         let mut b = self.0.build.hold();
         // いま走っている回は、頼まれる前に見終えたファイルがあるかもしれないので、その次の回を待つ
@@ -541,7 +586,7 @@ impl Quality {
             // 登録を読んだ後に替わった（次の問い合わせで、新しい登録で始める）
             return (Some((0, 0)), after);
         }
-        if !b.running && (after.is_some() || b.at.is_none_or(|t| t.elapsed() > every)) {
+        if !hold && !b.running && (after.is_some() || b.at.is_none_or(|t| t.elapsed() > every)) {
             (b.running, b.n, b.total, b.started) = (true, 0, 0, b.started + 1);
             let (me, all, force) = (self.0.clone(), all.to_vec(), after.is_some());
             std::thread::spawn(move || {
@@ -563,7 +608,7 @@ impl Quality {
         if work.is_empty() {
             return Ok(Reply::json(&json!({"any": false, "groups": [], "lots": {}, "building": null, "notes": []})));
         }
-        let (building, after) = self.refresh_history(list, gen, body["fresh"] == true, body["after"].as_u64());
+        let (building, after) = self.refresh_history(list, gen, body["fresh"] == true, body["after"].as_u64(), body["hold"] == true);
         // 引く前に見る（引いている間に変わったら、次の問い合わせで版が違うと分かる）
         let (checking, ver) = (self.0.build.hold().running, self.0.index.ver());
         let bad = |e: String| fail(500, &e, "query");

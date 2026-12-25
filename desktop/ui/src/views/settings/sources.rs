@@ -186,7 +186,8 @@ impl SettingsWindow {
 
     fn src_add(&mut self, cx: &mut Context<Self>) {
         let role = if self.src.list.iter().any(|x| x["role"] == "work") { "quality" } else { "work" };
-        self.src.list.push(json!({"key": "", "name": "新しいデータ元", "role": role, "place": "", "pattern": "", "groups": []}));
+        let groups = if role == "work" { dt_core::quality::source::default_groups() } else { vec![] };
+        self.src.list.push(json!({"key": "", "name": "新しいデータ元", "role": role, "place": "", "pattern": "", "groups": groups}));
         self.src_pick(self.src.list.len() - 1, cx);
     }
 

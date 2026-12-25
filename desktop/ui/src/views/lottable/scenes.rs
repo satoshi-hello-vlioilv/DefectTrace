@@ -33,6 +33,38 @@ pub fn grip_probe(cx: &mut App, i: usize) -> Option<(Point<Pixels>, f32)> {
     Some((point(o.x + px(right - 4.), o.y + px(t.look.head_h() / 2.)), w))
 }
 
+/// ロット表の進み具合（測る道具 examples/tablebench.rs が見る）。
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Progressed {
+    /// 並んだ行
+    pub rows: usize,
+    /// 出している列の値がそろった行と、初めの 1 画面（40 行）の値がそろったか
+    pub full: usize,
+    pub top: bool,
+    /// 設備の履歴が届いたロットと、全部聞き終えたか
+    pub known: usize,
+    pub work_done: bool,
+}
+
+/// ロット表の窓に替え、path（木の節）を範囲にする。
+pub fn open_scope(cx: &mut App, path: &str, eq: &str) {
+    model(cx).update(cx, |m, cx| m.set_mode(Mode::Table, cx));
+    let s = Scope { path: path.into(), eq: eq.into(), crumbs: vec![(path.into(), eq.into())] };
+    table(cx).update(cx, |t, cx| t.set_scope(Some(s), cx));
+}
+
+pub fn progressed(cx: &mut App) -> Progressed {
+    table(cx).update(cx, |t, cx| {
+        let rows = t.view.as_ref().map_or(0, |v| v.rows.len());
+        let cols = if t.cols.is_empty() { vec![] } else { t.needed_cols() };
+        let full = if cols.is_empty() { 0 } else { t.lots.len() - t.lacking(&cols).len() };
+        let top = !cols.is_empty() && rows > 0 && !t.lots.iter().take(BATCH).any(|l| t.lacks(&l.path, &cols));
+        let w = t.work.as_ref().map(|w| w.read(cx));
+        let known = w.map_or(0, |w| t.lots.iter().filter(|l| !w.ops(&l.path).is_empty()).count());
+        Progressed { rows, full, top, known, work_done: w.is_none_or(|w| w.idle()) }
+    })
+}
+
 /// 品質異常の窓に替え、読み終えた頃に f を呼ぶ（条件・小窓を出した場面）。
 fn on_quality(cx: &mut App, f: fn(&mut LotTable, &mut Context<LotTable>)) {
     model(cx).update(cx, |m, cx| m.set_mode(Mode::Quality, cx));

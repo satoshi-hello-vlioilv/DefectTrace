@@ -4,16 +4,22 @@
 //! - 設備は幾つでも選べる。同じ工程の中は「どれか」、工程が違えば「どちらも」通ったロット
 //! - 選ぶと、その設備で作業した順に並ぶ（検査の順にも戻せる）
 //! - 索引を作っている間は、できた分から出し、終わるまで問い直す
+//! - 表を待たせない: 表が値を読み始めるまでは手元の索引だけで答えてもらい（hold）、共有の実績はその後に裏で確かめる。
+//!   答えをほどくのは裏の糸で、画面に当てるのは AGAIN に 1 度まで
 
 use crate::api::api;
 use dt_core::trend::Via;
 use gpui::{Context, Task};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-/// 索引を作っている間に問い直す間
+/// 続けて届くロット（40 ずつ読む）をまとめる間
+const SOON: Duration = Duration::from_millis(30);
+/// 続けて聞くとき・索引を作っている間に進みを聞く間
 const AGAIN: Duration = Duration::from_millis(700);
+/// 索引を作っている間に、もう聞いたロットを聞き直す間（できた分から出す）
+const PARTIAL: Duration = Duration::from_secs(3);
 /// 裏で実績を確かめている間に、済んだかを聞く間
 const WATCH: Duration = Duration::from_millis(1500);
 
@@ -24,6 +30,52 @@ pub struct Op {
     pub start: i64,
     pub end: Option<i64>,
     pub val: String,
+}
+
+/// 履歴の答え（/api/history。裏の糸でほどく）
+#[derive(Default)]
+struct Answer {
+    any: bool,
+    groups: Vec<(String, Vec<String>)>,
+    lots: HashMap<String, Vec<Op>>,
+    building: Option<(usize, usize)>,
+    notes: Vec<String>,
+    ver: u64,
+    after: Option<u64>,
+    checking: bool,
+}
+
+impl Answer {
+    fn of(v: &Value) -> Answer {
+        let strs = |v: &Value| v.as_array().into_iter().flatten().filter_map(|x| x.as_str().map(String::from)).collect::<Vec<_>>();
+        let op = |o: &Value| Op {
+            eq: o[0].as_str().unwrap_or("").into(),
+            start: o[1].as_i64().unwrap_or(0),
+            end: o[2].as_i64(),
+            val: o[3].as_str().unwrap_or("").into(),
+        };
+        let n = |b: &Value, k: &str| b[k].as_u64().unwrap_or(0) as usize;
+        Answer {
+            any: v["any"] == true,
+            groups: v["groups"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|g| (g["name"].as_str().unwrap_or("").into(), strs(&g["equips"])))
+                .collect(),
+            lots: v["lots"]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .map(|(p, ops)| (p.clone(), ops.as_array().into_iter().flatten().map(op).collect()))
+                .collect(),
+            building: v["building"].is_object().then(|| (n(&v["building"], "n"), n(&v["building"], "total"))),
+            notes: strs(&v["notes"]),
+            ver: v["ver"].as_u64().unwrap_or(0),
+            after: v["after"].as_u64(),
+            checking: v["checking"] == true,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -52,6 +104,11 @@ pub struct Work {
     /// 変わるたびに増える（使う側が作り直すかを決める）
     pub ver: u64,
     asking: bool,
+    /// 共有の実績はまだ見に行かない（表が先）
+    hold: bool,
+    /// 前の答えの時刻と、聞いたロットの全部を聞き直した時刻（続けて聞きすぎない）
+    last: Option<Instant>,
+    whole: Option<Instant>,
     /// 読み直し（元の実績が変わったかを確かめ直してもらう）と、頼んだ回の番号（済むまで添えて聞く）
     fresh: bool,
     after: Option<u64>,
@@ -75,9 +132,19 @@ impl Work {
         }
     }
 
+    /// 表を先に出す間は、手元の索引で答えてもらう（true）。表が値を読み始めたら、共有の実績を裏で確かめてもらう（false）
+    pub fn hold(&mut self, on: bool, cx: &mut Context<Self>) {
+        let go = self.hold && !on;
+        self.hold = on;
+        if go && self.any != Some(false) && (!self.asking || self.watching) {
+            self.fetch(cx);
+        }
+    }
+
     /// データ元の設定が変わった: 初めから聞き直す
     pub fn restart(&mut self, cx: &mut Context<Self>) {
         self.any = None;
+        self.last = None;
         self.done.clear();
         self.on.clear();
         self.columns.clear();
@@ -89,6 +156,7 @@ impl Work {
     /// 「読み直す」: 元の実績を確かめ直し、履歴を全部聞き直す（絞り込みはそのまま）
     pub fn reread(&mut self, cx: &mut Context<Self>) {
         self.done.clear();
+        self.last = None;
         self.fresh = true;
         self.fetch(cx);
     }
@@ -103,7 +171,7 @@ impl Work {
                 new = true;
             }
         }
-        if new && (!self.asking || self.watching) {
+        if new && self.any != Some(false) && (!self.asking || self.watching) {
             self.fetch(cx);
         }
     }
@@ -113,20 +181,23 @@ impl Work {
         self.watching = false;
         let a = api(cx);
         self.task = Some(cx.spawn(async move |this, cx| loop {
-            // 続けて届くロット（40 ずつ読む）をまとめて聞く
-            cx.background_executor().timer(Duration::from_millis(30)).await;
+            let Ok(pace) = this.update(cx, |me, _| me.last.map_or(SOON, |t| AGAIN.saturating_sub(t.elapsed()).max(SOON))) else {
+                return;
+            };
+            cx.background_executor().timer(pace).await;
             let Ok((sent, body)) = this.update(cx, |me, _| {
-                let sent: Vec<String> = me.lots.keys().filter(|p| !me.done.contains(*p)).cloned().collect();
+                let sent = me.next();
                 let lots: Vec<Value> = sent.iter().map(|p| json!({"id": p, "no": me.lots[p], "at": name_of(p)})).collect();
                 let value = me.value.as_ref().map(|c| json!({"equips": me.on, "column": c}));
-                (sent, json!({"lots": lots, "value": value, "fresh": me.fresh, "after": me.after}))
+                (sent, json!({"lots": lots, "value": value, "fresh": me.fresh, "after": me.after, "hold": me.hold}))
             }) else {
                 return;
             };
             let t = cx.update(|cx| a.send_long(cx, "POST", "/api/history", body));
-            let r = t.await;
+            let r = cx.background_executor().spawn(async move { t.await.map(|v| Answer::of(&v)) }).await;
             let more = this.update(cx, |me, cx| {
                 let more = me.take(&sent, r);
+                me.last = Some(Instant::now());
                 me.asking = more.is_some();
                 cx.notify();
                 more
@@ -138,9 +209,18 @@ impl Work {
         }));
     }
 
+    /// 次に聞くロット: 答えの決まっていない物。索引を作っている間は、もう聞いた物は PARTIAL ごとにだけ
+    fn next(&mut self) -> Vec<String> {
+        let whole = self.building.is_none() || self.whole.is_none_or(|t| t.elapsed() >= PARTIAL);
+        if whole {
+            self.whole = Some(Instant::now());
+        }
+        self.lots.keys().filter(|p| !self.done.contains(*p) && (whole || !self.ops.contains_key(*p))).cloned().collect()
+    }
+
     /// 答えを入れる → まだ聞くなら、待つ間
-    fn take(&mut self, sent: &[String], r: Result<Value, String>) -> Option<Duration> {
-        let v = match r {
+    fn take(&mut self, sent: &[String], r: Result<Answer, String>) -> Option<Duration> {
+        let mut v = match r {
             Ok(v) => v,
             Err(e) => {
                 self.err = Some(e);
@@ -150,40 +230,24 @@ impl Work {
             }
         };
         self.err = None;
-        let mut changed = self.any != Some(v["any"] == true);
-        self.any = Some(v["any"] == true);
-        let strs = |v: &Value| v.as_array().into_iter().flatten().filter_map(|x| x.as_str().map(String::from)).collect::<Vec<_>>();
-        let groups: Vec<(String, Vec<String>)> =
-            v["groups"].as_array().into_iter().flatten().map(|g| (g["name"].as_str().unwrap_or("").into(), strs(&g["equips"]))).collect();
-        changed |= groups != self.groups;
-        self.groups = groups;
+        let mut changed = self.any != Some(v.any);
+        self.any = Some(v.any);
+        changed |= v.groups != self.groups;
+        self.groups = v.groups;
         self.place.clear();
         for (i, g) in self.groups.iter().enumerate() {
             for (k, e) in g.1.iter().enumerate() {
                 self.place.insert(e.clone(), (i, k));
             }
         }
-        self.notes = strs(&v["notes"]);
-        self.building =
-            v["building"].as_object().map(|b| (b["n"].as_u64().unwrap_or(0) as usize, b["total"].as_u64().unwrap_or(0) as usize));
-        let ver = v["ver"].as_u64().unwrap_or(0);
-        self.stale |= !self.done.is_empty() && ver != self.seen;
+        self.notes = v.notes;
+        self.building = v.building;
+        self.stale |= !self.done.is_empty() && v.ver != self.seen;
         for p in sent {
-            let ops: Vec<Op> = v["lots"][p]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .map(|o| Op {
-                    eq: o[0].as_str().unwrap_or("").into(),
-                    start: o[1].as_i64().unwrap_or(0),
-                    end: o[2].as_i64(),
-                    val: o[3].as_str().unwrap_or("").into(),
-                })
-                .collect();
-            if self.ops.get(p) != Some(&ops) {
-                self.ops.insert(p.clone(), ops);
-                changed = true;
-            }
+            let ops = v.lots.remove(p).unwrap_or_default();
+            // 初めて聞いたロットに実績が無かっただけなら、使う側は変わらない
+            changed |= self.ops(p) != ops;
+            self.ops.insert(p.clone(), ops);
             if self.building.is_none() {
                 self.done.insert(p.clone());
             }
@@ -191,20 +255,19 @@ impl Work {
         // 使う側が作り直すのは、中身が変わったときだけ
         self.ver += u64::from(changed);
         self.fresh = false;
-        self.after = v["after"].as_u64();
+        self.after = v.after;
         if self.building.is_some() {
             return Some(AGAIN);
         }
-        let checking = v["checking"] == true;
-        if self.stale && !checking {
+        if self.stale && !v.checking {
             // 裏の確かめで索引が変わった: 前に聞いたロットも聞き直す
             self.done = sent.iter().cloned().collect();
             self.stale = false;
         }
-        self.seen = ver;
+        self.seen = v.ver;
         let left = self.lots.keys().any(|p| !self.done.contains(p));
-        self.watching = !left && checking;
-        match (left, checking) {
+        self.watching = !left && v.checking;
+        match (left, v.checking) {
             (true, _) => Some(Duration::ZERO),
             (_, true) => Some(WATCH),
             _ => None,
@@ -220,6 +283,11 @@ impl Work {
     /// 設備の工程（まとまり）の番号
     pub fn group_at(&self, eq: &str) -> Option<usize> {
         self.place.get(eq).map(|p| p.0)
+    }
+
+    /// 聞くことが無い（実績のデータ元が無いか、範囲のロットの答えが全部そろった）
+    pub fn idle(&self) -> bool {
+        self.any == Some(false) || (self.any.is_some() && self.building.is_none() && self.lots.keys().all(|p| self.done.contains(p)))
     }
 
     pub fn picked(&self) -> bool {
@@ -322,6 +390,8 @@ impl Work {
         self.value = col;
         self.ver += 1;
         self.done.clear();
+        self.last = None;
+        self.whole = None;
         // 聞いている途中でも聞き直す（前の項目の答えは捨てる）
         self.fetch(cx);
     }
@@ -392,7 +462,7 @@ mod tests {
             "groups": [{"name": "熱間", "equips": ["HOT"]}, {"name": "冷間", "equips": ["CM1", "CM2"]}],
             "lots": {"/a/2026_10_25_22_03_53": [["HOT", 10, 20, null], ["CM1", 30, 40, null], ["CM2", 50, 60, null]],
                      "/a/2026_10_26_22_03_53": [["HOT", 5, 6, null], ["CM1", 7, 8, null]]}});
-        assert_eq!(w.take(&["/a/2026_10_25_22_03_53".into(), "/a/2026_10_26_22_03_53".into()], Ok(v)), None);
+        assert_eq!(w.take(&["/a/2026_10_25_22_03_53".into(), "/a/2026_10_26_22_03_53".into()], Ok(Answer::of(&v))), None);
         w
     }
 
@@ -403,8 +473,8 @@ mod tests {
             w.lots.insert(p.into(), no.into());
         }
         let r = |ver: u64, checking: bool, lots: Value| {
-            Ok(json!({"any": true, "building": null, "notes": [], "groups": [{"name": "熱間", "equips": ["HOT"]}],
-                      "ver": ver, "checking": checking, "after": null, "lots": lots}))
+            Ok(Answer::of(&json!({"any": true, "building": null, "notes": [], "groups": [{"name": "熱間", "equips": ["HOT"]}],
+                                  "ver": ver, "checking": checking, "after": null, "lots": lots})))
         };
         let both = ["/a/x".to_string(), "/a/y".to_string()];
         // 古い索引で答えながら、裏で確かめている
@@ -415,6 +485,29 @@ mod tests {
         assert_eq!(w.take(&[], r(3, false, json!({}))), Some(Duration::ZERO), "索引が変わったので聞き直す");
         assert_eq!(w.take(&both, r(3, false, json!({"/a/x": [["HOT", 1, 2, null]], "/a/y": [["HOT", 3, 4, null]]}))), None);
         assert_eq!((w.ops("/a/y").len(), w.ver), (1, ver + 1));
+    }
+
+    #[test]
+    fn known_lots_are_not_asked_over_and_over_while_the_index_is_made() {
+        let mut w = Work::default();
+        w.lots.insert("/a/x".into(), "1".into());
+        let r = |building: Value, lots: Value| {
+            Ok(Answer::of(&json!({"any": true, "building": building, "notes": [], "groups": [], "ver": 1, "checking": true, "lots": lots})))
+        };
+        let x = ["/a/x".to_string()];
+        assert_eq!(w.next(), x);
+        assert_eq!(w.take(&x, r(json!({"n": 1, "total": 9}), json!({"/a/x": []}))), Some(AGAIN));
+        let ver = w.ver;
+        assert!(w.next().is_empty(), "聞いたばかりのロットは、進みだけを聞く");
+        w.lots.insert("/a/y".into(), "2".into());
+        let y = ["/a/y".to_string()];
+        assert_eq!(w.next(), y, "まだ聞いていないロットは、すぐ聞く");
+        w.take(&y, r(json!({"n": 2, "total": 9}), json!({"/a/y": []})));
+        assert_eq!(w.ver, ver, "実績の無いロットが増えただけなら、表を作り直させない");
+        w.whole = Instant::now().checked_sub(PARTIAL);
+        assert_eq!(w.next().len(), 2, "間を空けて、できた分を聞き直す");
+        assert_eq!(w.take(&[], r(Value::Null, json!({}))), Some(Duration::ZERO), "作り終えたら、全部聞く");
+        assert_eq!(w.next().len(), 2);
     }
 
     #[test]
