@@ -3,18 +3,12 @@
 //! ToUnicode・画像の数）を確かめる。poppler（pdftotext・pdftoppm・pdffonts）があれば、PDF を字と絵にして確かめる（道具ごとに、無い箱では飛ばす）。
 //! 環境変数 DT_REPORT_SAMPLE に場所を書くと、見本の PDF と絵（PNG）をそこへ置く（目で見て確かめる用）。
 
-use dt_core::app::App;
+use dt_core::app::{quote as enc, App};
 use dt_core::config::Config;
 use dt_core::report::{self, text_w, Item};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-
-fn enc(s: &str) -> String {
-    s.bytes()
-        .map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") })
-        .collect()
-}
 
 /// 試験のロット（96×72 より大きい画像で、紙の上で見える物）を作り、開いて縮小画像まで待つ。
 fn open(name: &str) -> (PathBuf, std::sync::Arc<App>, String) {

@@ -16,6 +16,7 @@ use crate::app::Reply;
 use crate::config::Config;
 use crate::guard::Hold;
 use crate::masters::{strip, text, Masters, Resolver, Row};
+use crate::pyfmt::{py_str, truthy};
 use serde_json::{json, Map, Value};
 use std::f64::consts::PI;
 use std::path::Path;
@@ -189,29 +190,6 @@ impl N {
             N::Zero => json!(0),
             _ => Value::Null,
         }
-    }
-}
-
-/// Python の真偽（空の字・並び・表・0・null・false は偽）
-fn truthy(v: &Value) -> bool {
-    match v {
-        Value::Null => false,
-        Value::Bool(b) => *b,
-        Value::Number(n) => n.as_f64() != Some(0.0),
-        Value::String(s) => !s.is_empty(),
-        Value::Array(a) => !a.is_empty(),
-        Value::Object(o) => !o.is_empty(),
-    }
-}
-
-/// Python の str(値)（origins の鍵。小数は repr）
-fn py_str(v: &Value) -> String {
-    match v {
-        Value::Null => "None".into(),
-        Value::Bool(b) => if *b { "True" } else { "False" }.into(),
-        Value::String(s) => s.clone(),
-        Value::Number(n) if n.is_f64() => crate::pyfmt::py_repr(n.as_f64().unwrap_or(0.0)),
-        x => x.to_string(),
     }
 }
 

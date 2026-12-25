@@ -217,11 +217,7 @@ impl Config {
     /// 開発者は設定の release_users に名前がある人。release_users が空なら、だれでも（置き場へ書ける人）。
     /// だれが・どの PC で使っているか。ログイン名は USERNAME → USER → LOGNAME の順、PC の名前は 設定の pc_name →
     /// COMPUTERNAME → HOSTNAME → /etc/hostname の順に、使える最初の物（localhost・unknown などは飛ばす。80 字まで）。
-    pub fn who(&self) -> Who {
-        self.who_with(&[])
-    }
-
-    /// `who` に、共有の開発者の名簿 shared（src/roles.rs）を合わせて決める（どちらかに名前があれば開発者。両方空ならだれでも）。
+    /// 共有の開発者の名簿 shared（src/roles.rs）も合わせて決める（どちらかに名前があれば開発者。両方空ならだれでも）。
     pub fn who_with(&self, shared: &[String]) -> Who {
         let env = |k: &str| std::env::var(k).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
         let login = ["USERNAME", "USER", "LOGNAME"].iter().find_map(|k| env(k)).unwrap_or_default();

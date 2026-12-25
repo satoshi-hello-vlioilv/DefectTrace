@@ -4,7 +4,7 @@
 //! 比べ方は 3 つ: 件数・1 ロットあたり・検査長 1,000 m あたり（長さの違うロットを公平に比べる）。
 
 use chrono::{Datelike, NaiveDate};
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::collections::BTreeMap;
 
 /// ロット 1 つの値。
@@ -231,14 +231,6 @@ fn fill_gaps(bins: &mut BTreeMap<String, Bin>, lots: &[Lot], by: By, empty: impl
         if let Some((k, label, short)) = bin_of(&l, by) {
             bins.entry(k).or_insert_with(|| empty(label, short));
         }
-    }
-}
-
-/// 画面・試験で見る形。
-impl Trend {
-    pub fn json(&self) -> Value {
-        json!({"series": self.series.iter().map(|s| json!({"name": s.name, "total": s.total})).collect::<Vec<_>>(),
-               "bins": self.bins.iter().map(|b| json!({"label": b.label, "lots": b.lots.len(), "count": b.count, "by": b.by})).collect::<Vec<_>>()})
     }
 }
 

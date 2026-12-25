@@ -350,16 +350,6 @@ pub fn build(sheets: &[Sheet]) -> Vec<u8> {
     zip(&entries, dt, dd)
 }
 
-/// CSV（BOM 付き・すべての欄を "…" でくくる・行は CRLF。JS と同じ）。
-pub fn csv(rows: &[Vec<String>]) -> Vec<u8> {
-    let body = rows
-        .iter()
-        .map(|r| r.iter().map(|v| format!("\"{}\"", v.replace('"', "\"\""))).collect::<Vec<_>>().join(","))
-        .collect::<Vec<_>>()
-        .join("\r\n");
-    format!("\u{FEFF}{body}").into_bytes()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -408,6 +398,5 @@ mod tests {
         assert_eq!(&end[..4], &[0x50, 0x4b, 0x05, 0x06]);
         assert_eq!(u16::from_le_bytes([end[10], end[11]]), 6);
         assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
-        assert_eq!(csv(&[vec!["a\"b".into(), "".into()]]), "\u{FEFF}\"a\"\"b\",\"\"".as_bytes());
     }
 }

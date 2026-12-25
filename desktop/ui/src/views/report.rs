@@ -709,7 +709,7 @@ pub fn fit_per_page(per: usize, n: usize) -> usize {
 
 /// ファイル名に使えない字（\ / : * ? " < > | と制御の字）を _ にする。
 pub fn safe_name(s: &str) -> String {
-    let t: String = s.chars().map(|c| if r#"\/:*?"<>|"#.contains(c) || c.is_control() { '_' } else { c }).collect();
+    let t = dt_core::text::file_chars(s);
     let t = t.trim().trim_end_matches('.').to_string();
     if t.is_empty() {
         "report".into()
@@ -783,34 +783,34 @@ pub fn open_from(lot: &str, images: Vec<Pick>, from: impl Into<SharedString>, wi
     r.update(cx, |r, cx| r.show(lot, images, from, window, cx));
 }
 
+/// 紙に渡す画像と、その呼び名（選んだ画像があればそれ、無ければ画像一覧に見えている画像。どの入口とも同じ数え方）。
+fn targets(cx: &App) -> (Vec<Pick>, &'static str) {
+    let (its, sel) = views(cx).grid.read(cx).report_targets(cx);
+    let items = &model(cx).read(cx).items;
+    let picks = its.iter().filter_map(|&i| items.get(i)).map(Pick::from).collect();
+    (picks, if sel { "選んだ画像" } else { "表示中の画像" })
+}
+
 /// 開いているロットの 1 枚まとめを開く。画像は渡しておく（「画像を並べる」に替えても、選んだ・表示中の画像が並ぶ）。
 pub fn open_summary(window: &mut Window, cx: &mut App) {
     let Some(lot) = model(cx).read(cx).lot.as_ref().map(|l| l.path.clone()) else { return };
-    let (its, sel) = views(cx).grid.read(cx).report_targets(cx);
-    let picks: Vec<Pick> = {
-        let items = &model(cx).read(cx).items;
-        its.iter().filter_map(|&i| items.get(i)).map(Pick::from).collect()
-    };
-    open_from(&lot, picks, if sel { "選んだ画像" } else { "表示中の画像" }, window, cx);
+    let (picks, from) = targets(cx);
+    open_from(&lot, picks, from, window, cx);
     views(cx).report.update(cx, |r, cx| r.set_summary(true, cx));
 }
 
-/// 開いているロットの画像を渡して開く（Ctrl+P。選んだ画像があればそれ、無ければ画像一覧に見えている画像。どの入口とも同じ数え方）。
+/// 開いているロットの画像を渡して開く（Ctrl+P）。
 /// ロットを開いていない・渡す画像が無い・小窓が開いているときは何もしない。
 pub fn open_for_lot(window: &mut Window, cx: &mut App) {
     if views(cx).report.read(cx).open {
         return;
     }
     let Some(lot) = model(cx).read(cx).lot.as_ref().map(|l| l.path.clone()) else { return };
-    let (its, sel) = views(cx).grid.read(cx).report_targets(cx);
-    let picks: Vec<Pick> = {
-        let items = &model(cx).read(cx).items;
-        its.iter().filter_map(|&i| items.get(i)).map(Pick::from).collect()
-    };
+    let (picks, from) = targets(cx);
     if picks.is_empty() {
         return;
     }
-    open_from(&lot, picks, if sel { "選んだ画像" } else { "表示中の画像" }, window, cx);
+    open_from(&lot, picks, from, window, cx);
 }
 
 // ================================================================ 撮影の場面

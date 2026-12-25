@@ -5,15 +5,9 @@
 //!   合わせた値（設備ごと）があれば、それを先に使う
 //! - グループは作業場所の classes.json に残る
 
-use dt_core::app::App;
+use dt_core::app::{quote as enc, App};
 use dt_core::config::Config;
 use serde_json::{json, Value};
-
-fn enc(s: &str) -> String {
-    s.bytes()
-        .map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") })
-        .collect()
-}
 
 fn call(app: &App, method: &str, path: &str, q: &[(&str, &str)], body: Value) -> Value {
     let query: Vec<String> = q.iter().map(|(k, v)| format!("{k}={}", enc(v))).collect();

@@ -11,11 +11,12 @@
 
 use super::sql::sql_err;
 use crate::guard::Hold;
+use crate::housekeep::now_secs;
 use rusqlite::{Connection, OpenFlags};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 const LEDGER: &str = "quality.json";
 const STEM: &str = "quality.g";
@@ -38,10 +39,6 @@ struct St {
 pub struct Mirror {
     dir: PathBuf,
     st: Mutex<St>,
-}
-
-fn now_secs() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
 fn stat_of(p: &str) -> std::io::Result<Stat> {

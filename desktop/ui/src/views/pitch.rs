@@ -8,13 +8,14 @@ use crate::api::{api, q};
 use crate::model::{model, ModelEvent, Ph, View};
 use crate::prefs::set_pref;
 use crate::theme::{fs, mono_font, pal, u};
-use crate::views::map::data::{col, text_of};
+use crate::views::map::data::col;
 use crate::views::map::parts::{
     self, face_tag, fld, fmt2, input_el, input_text, mark_span, num_input, pbar, psum, remembered, sgn, thumb_box,
 };
 use crate::views::pairs::Defect;
 use crate::views::{views, Scene};
 use crate::widgets::{btn, check_label, empty, measure, tip};
+use dt_core::text::{num_text, text_of};
 use gpui::prelude::*;
 use gpui::{
     actions, div, rgb, AnyElement, App, AppContext, Context, Div, Entity, FocusHandle, FontWeight, KeyBinding, ScrollHandle, SharedString,
@@ -227,7 +228,7 @@ impl PitchView {
         }
         cx.subscribe_in(&tol_r, window, |me, _, ev: &SliderEvent, window, cx| {
             if let SliderEvent::Change(v) = ev {
-                let t = parts::num_text(v.start() as f64);
+                let t = num_text(v.start() as f64);
                 me.tol.update(cx, |i, cx| i.set_value(t.clone(), window, cx));
                 set_pref(cx, "ptTol", &t);
                 me.reload(cx);
@@ -366,7 +367,7 @@ impl PitchView {
             .id(("ptr-lab", ci))
             .mr(u(4.))
             .tooltip(tip("推定ロール径（ピッチ ÷ π）が、登録した径の範囲（前後の許容つき）に入るロール。板厚の変化は見ていないので、上流の工程ほど実際のピッチとずれます。確かめるには「ロールを探す」へ"))
-            .child(format!("径の近いロール（±{}%）", parts::num_text(self.roll_tol)));
+            .child(format!("径の近いロール（±{}%）", num_text(self.roll_tol)));
         if rs.is_empty() {
             return Some(line.child(label).child("登録の中にありません"));
         }
@@ -502,25 +503,25 @@ impl PitchView {
         .iter()
         .map(|s| s.to_string())
         .collect()];
-        let n = |v: Option<f64>| v.map(parts::num_text).unwrap_or_default();
+        let n = |v: Option<f64>| v.map(num_text).unwrap_or_default();
         for (ri, &ci) in self.rows.iter().enumerate() {
             let c = &d.chains[ci];
             for (k, m) in c.members.iter().enumerate() {
                 out.push(vec![
                     (ri + 1).to_string(),
                     parts::side_name(&c.side, cx),
-                    parts::num_text(c.pitch),
+                    num_text(c.pitch),
                     c.n.to_string(),
-                    parts::num_text(c.dev),
-                    parts::num_text(c.x),
-                    parts::num_text(c.dia),
+                    num_text(c.dev),
+                    num_text(c.x),
+                    num_text(c.dia),
                     (k + 1).to_string(),
                     m.no.clone(),
                     m.kname.clone(),
                     n(m.x),
-                    parts::num_text(m.y),
+                    num_text(m.y),
                     n(m.a),
-                    if k > 0 { c.intervals.get(k - 1).map(|v| parts::num_text(*v)).unwrap_or_default() } else { String::new() },
+                    if k > 0 { c.intervals.get(k - 1).map(|v| num_text(*v)).unwrap_or_default() } else { String::new() },
                     m.img.clone().unwrap_or_default(),
                 ]);
             }
@@ -531,7 +532,7 @@ impl PitchView {
             lot.as_ref().map(|l| l.eq.as_str()).unwrap_or(""),
             lot.as_ref().map(|l| l.name.as_str()).unwrap_or("")
         );
-        crate::save::save_file(&name, parts::csv(&out), window, cx);
+        crate::save::save_file(&name, dt_core::text::csv(&out), window, cx);
     }
 
     // ------------------------------------------------------------ 描く
@@ -661,7 +662,7 @@ impl PitchView {
             by.iter().map(|(s, n)| format!("{} {n}", parts::side_name(s, cx))).collect::<Vec<_>>().join("・")
         };
         let c = &d.cond;
-        let num = |v: &Value| v.as_f64().map(parts::num_text).unwrap_or_else(|| text_of(v));
+        let num = |v: &Value| v.as_f64().map(num_text).unwrap_or_else(|| text_of(v));
         let n = c["n"].as_u64().unwrap_or(0);
         let pmax = if c["pmax"].is_null() { "以上".to_string() } else { format!("〜{}m", num(&c["pmax"])) };
         let skip = c["skip"].as_u64().filter(|s| *s > 0).map(|s| format!("・欠け許容{s}")).unwrap_or_default();

@@ -8,12 +8,13 @@ use crate::api::{api, q};
 use crate::model::{model, ModelEvent, Ph, View};
 use crate::prefs::set_pref;
 use crate::theme::{fs, mono_font, pal, u};
-use crate::views::map::data::{col, text_of};
+use crate::views::map::data::col;
 use crate::views::map::parts::{
     self, face_tag, fld, fmt2, input_el, input_text, mark_span, num_input, pbar, psum, remembered, sgn, thumb_box,
 };
 use crate::views::{views, Scene};
 use crate::widgets::{btn, btn_primary, check_label, empty, measure, seg, seg_btn, tip};
+use dt_core::text::{num_text, text_of};
 use gpui::prelude::*;
 use gpui::{
     actions, div, px, rgb, AnyElement, App, AppContext, Context, Div, Entity, EntityId, FocusHandle, FontWeight, KeyBinding, ScrollHandle,
@@ -253,7 +254,7 @@ impl PairsView {
         .detach();
         cx.subscribe_in(&tol_r, window, |me, s, ev: &SliderEvent, window, cx| {
             if let SliderEvent::Change(v) = ev {
-                let t = parts::num_text(v.start() as f64);
+                let t = num_text(v.start() as f64);
                 let _ = s;
                 me.tol.update(cx, |i, cx| i.set_value(t.clone(), window, cx));
                 set_pref(cx, "pTol", &t);
@@ -325,7 +326,7 @@ impl PairsView {
     /// 探す条件（問い合わせの字。1 枚まとめも同じ条件で数える）。
     pub fn conditions(&self, cx: &App) -> String {
         let tol = input_text(&self.tol, cx).parse::<f64>().unwrap_or(0.0).max(0.0);
-        q(&[("tol", &parts::num_text(tol)), ("maxdy", &input_text(&self.maxdy, cx)), ("mirror", if self.mirror { "1" } else { "0" })])
+        q(&[("tol", &num_text(tol)), ("maxdy", &input_text(&self.maxdy, cx)), ("mirror", if self.mirror { "1" } else { "0" })])
     }
 
     /// /api/pairs を読む。
@@ -514,7 +515,7 @@ impl PairsView {
         .iter()
         .map(|s| s.to_string())
         .collect()];
-        let n = |v: Option<f64>| v.map(parts::num_text).unwrap_or_default();
+        let n = |v: Option<f64>| v.map(num_text).unwrap_or_default();
         for g in &self.plist {
             let b = &d.defects[&g.base];
             for c in &g.cands {
@@ -524,18 +525,18 @@ impl PairsView {
                     b.no.clone(),
                     b.kname.clone(),
                     n(b.x),
-                    parts::num_text(b.y),
+                    num_text(b.y),
                     n(b.a),
                     b.img.clone().unwrap_or_default(),
                     parts::side_name(&e.side, cx),
                     e.no.clone(),
                     e.kname.clone(),
                     n(e.x),
-                    parts::num_text(e.y),
+                    num_text(e.y),
                     n(e.a),
                     e.img.clone().unwrap_or_default(),
-                    parts::num_text(c.dx),
-                    parts::num_text(c.dy),
+                    num_text(c.dx),
+                    num_text(c.dy),
                     g.cands.len().to_string(),
                     c.dup.to_string(),
                 ]);
@@ -547,7 +548,7 @@ impl PairsView {
             lot.as_ref().map(|l| l.eq.as_str()).unwrap_or(""),
             lot.as_ref().map(|l| l.name.as_str()).unwrap_or("")
         );
-        crate::save::save_file(&name, parts::csv(&rows), window, cx);
+        crate::save::save_file(&name, dt_core::text::csv(&rows), window, cx);
     }
 
     // ------------------------------------------------------------ 描く
@@ -909,7 +910,7 @@ fn dxbar(pos: f32, tol: f64, id: SharedString) -> impl IntoElement {
         .mt(u(3.))
         .rounded(u(4.))
         .bg(rgb(pal::LINE2))
-        .tooltip(tip(format!("許容 ±{}mm 内の位置", parts::num_text(tol))))
+        .tooltip(tip(format!("許容 ±{}mm 内の位置", num_text(tol))))
         .child(div().absolute().left(gpui::relative(0.5)).top(px(-2.)).bottom(px(-2.)).w(px(1.)).bg(rgb(pal::SUB)))
         .child(
             div().absolute().top_0().bottom_0().left(gpui::relative(pos / 100.0)).ml(px(-1.5)).w(px(3.)).rounded(px(2.)).bg(rgb(pal::ACC)),

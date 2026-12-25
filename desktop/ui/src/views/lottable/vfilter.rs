@@ -7,6 +7,7 @@
 //! 答えの形は {picked: None（すべて）| Some([値]), conds: [{op, value}]}。値の "" は空欄。
 //! 状態（Vf）は値の候補・選び・検索・条件を持ち、view が描く見せる値（VfView）をここで決める。
 
+use dt_core::text::text_of as s;
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
@@ -85,14 +86,6 @@ fn blank(v: &str) -> &str {
         "（空欄）"
     } else {
         v
-    }
-}
-
-fn s(v: &Value) -> String {
-    match v {
-        Value::String(t) => t.clone(),
-        Value::Null => String::new(),
-        x => x.to_string(),
     }
 }
 

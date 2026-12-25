@@ -9,6 +9,7 @@ use crate::model::model;
 use crate::numfmt;
 use crate::theme::{fs, mono_font, pal, u};
 use crate::widgets::{btn, btn_primary, close_x, tip};
+use dt_core::text::repeat_all;
 use gpui::prelude::*;
 use gpui::{
     div, px, rgb, rgba, AnyElement, App, AppContext, Context, ElementId, Entity, FontWeight, Pixels, Point, SharedString, Subscription,
@@ -559,34 +560,12 @@ fn has_index(k: &str) -> bool {
     false
 }
 
-/// 繰り返しの番号を [*] にする（まとめて表示）。
-fn repeat_all(k: &str) -> String {
-    let mut out = String::new();
-    let mut rest = k;
-    while let Some(i) = rest.find('[') {
-        let after = &rest[i + 1..];
-        let n = after.chars().take_while(|c| c.is_ascii_digit()).count();
-        if n > 0 && after[n..].starts_with(']') {
-            out.push_str(&rest[..i]);
-            out.push_str("[*]");
-            rest = &after[n + 1..];
-        } else {
-            out.push_str(&rest[..=i]);
-            rest = after;
-        }
-    }
-    out.push_str(rest);
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn repeated_keys_can_be_shown_together() {
+    fn keys_with_an_index_are_repeated() {
         assert!(has_index("Root/幅[2]/値") && !has_index("Root/幅[x]"));
-        assert_eq!(repeat_all("Root/幅[2]/値[10]"), "Root/幅[*]/値[*]");
-        assert_eq!(repeat_all("a[b]c"), "a[b]c");
     }
 }

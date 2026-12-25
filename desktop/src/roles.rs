@@ -111,7 +111,8 @@ impl Roles<'_> {
     }
 
     /// 共有の名簿の開発者。
-    pub fn developers(&self) -> Vec<String> {
+    #[cfg(test)]
+    fn developers(&self) -> Vec<String> {
         names_of(&self.get())
     }
 
@@ -254,7 +255,7 @@ mod tests {
     fn who_joins_the_shared_list_and_release_users() {
         let home = tmp("who");
         let cfg = |users: Value| Config::from_value(json!({"release_users": users}), &home);
-        let login = cfg(json!([])).who().login;
+        let login = cfg(json!([])).who_with(&[]).login;
         // 両方空: だれでも開発者
         assert!(cfg(json!([])).who_with(&[]).developer);
         // 共有の名簿にいれば開発者・いなければ利用者

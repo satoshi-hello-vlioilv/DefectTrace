@@ -4,7 +4,7 @@
 //! 画面の 94%×90% の大きな窓・3 列（登録した条件と例｜作る所と大きな分布｜当てはまる画像）・
 //! 窓の大きさは「中・大・全画面」か右下の角で変え、この PC に残す。
 
-use super::text::{fmt_axis, js_num, key_of, op_text, parse_list, parse_num, Cond, Edit, EXAMPLES, OPS, SCOPES};
+use super::text::{fmt_axis, key_of, op_text, parse_list, parse_num, Cond, Edit, EXAMPLES, OPS, SCOPES};
 use super::{col, fbtn, fctx, filters, scope_badge, Filters};
 use crate::api::{api, q};
 use crate::model::model;
@@ -14,6 +14,7 @@ use crate::widgets::{
     btn_primary, check_label, checkbox, close_x, dismiss, float_below, radio, seg, seg_btn, select_box, select_list, select_opt, tip,
     DragEnd,
 };
+use dt_core::text::plain_of;
 use gpui::prelude::*;
 use gpui::{
     div, img, px, relative, rgb, rgba, AnyElement, App, Context, Div, Entity, FontWeight, Image, MouseButton, MouseDownEvent,
@@ -229,10 +230,10 @@ impl FilterWindow {
             .conds
             .iter()
             .map(|c| CondIns {
-                v: mk(if c.op == "in" { String::new() } else { js_num(&c.v) }, "", window, cx),
-                v2: mk(js_num(&c.v2), "", window, cx),
+                v: mk(if c.op == "in" { String::new() } else { plain_of(&c.v) }, "", window, cx),
+                v2: mk(plain_of(&c.v2), "", window, cx),
                 list: mk(
-                    c.v.as_array().map(|a| a.iter().map(js_num).collect::<Vec<_>>().join(",")).unwrap_or_default(),
+                    c.v.as_array().map(|a| a.iter().map(plain_of).collect::<Vec<_>>().join(",")).unwrap_or_default(),
                     "1,2,3",
                     window,
                     cx,
@@ -883,18 +884,18 @@ impl FilterWindow {
                 "between" if c.v2.as_f64().is_some() => {
                     let v2 = c.v2.as_f64().unwrap_or(v);
                     marks.push(shade(at(v), at(v2)));
-                    marks.push(line(v, format!("≥ {}", js_num(&c.v)), false));
-                    marks.push(line(v2, format!("≤ {}", js_num(&c.v2)), true));
+                    marks.push(line(v, format!("≥ {}", plain_of(&c.v)), false));
+                    marks.push(line(v2, format!("≤ {}", plain_of(&c.v2)), true));
                 }
                 ">=" | ">" => {
                     marks.push(shade(at(v), 1.0));
-                    marks.push(line(v, format!("{ot} {}", js_num(&c.v)), at(v) > 0.8));
+                    marks.push(line(v, format!("{ot} {}", plain_of(&c.v)), at(v) > 0.8));
                 }
                 "<=" | "<" => {
                     marks.push(shade(0.0, at(v)));
-                    marks.push(line(v, format!("{ot} {}", js_num(&c.v)), at(v) > 0.8));
+                    marks.push(line(v, format!("{ot} {}", plain_of(&c.v)), at(v) > 0.8));
                 }
-                _ => marks.push(line(v, format!("{ot} {}", js_num(&c.v)), at(v) > 0.8)),
+                _ => marks.push(line(v, format!("{ot} {}", plain_of(&c.v)), at(v) > 0.8)),
             }
         }
         let axis = [h.min, (h.min + h.max) / 2.0, h.max].map(|x| div().child(fmt_axis(x)));

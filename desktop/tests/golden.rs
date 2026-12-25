@@ -27,7 +27,7 @@
 //! - 既定の表示項目に、画像表示（card）の DS元幅・OS幅入後・DS幅入後・面積率・平均レベル暗・ランクと、一覧（list）の検査長(m)を足した
 //!   （V413_ADDED）。版 4.8.0 の物と同じく、答えのどこに出ても除いて比べる
 
-use dt_core::app::App;
+use dt_core::app::{quote as enc, App};
 use dt_core::config::Config;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -74,10 +74,16 @@ fn fixture(name: &str) -> PathBuf {
     root
 }
 
-fn enc(s: &str) -> String {
-    s.bytes()
-        .map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") })
-        .collect()
+/// 開いたロットの名前と縮小画像が済むまで待つ（12 秒まで）。
+fn wait_finished(app: &App, lot: &str) -> std::sync::Arc<dt_core::images::Job> {
+    let job = app.images.job(Path::new(lot), false).unwrap();
+    for _ in 0..600 {
+        if job.status(false)["finished"] == true {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    job
 }
 
 /// 数は差 1e-9 まで、無い鍵は null と同じ。違う所の道筋を返す。
@@ -170,13 +176,7 @@ fn answers_match_the_python_version() {
         let r = app.handle(method, path, &query.join("&"), &body).unwrap_or_else(|| panic!("答えが無い: {method} {url}"));
         if path == "/api/open" {
             let lot = g["req"]["lot"].as_str().unwrap().replace("<ROOT>", &rs);
-            let job = app.images.job(Path::new(&lot), false).unwrap();
-            for _ in 0..600 {
-                if job.status(false)["finished"] == true {
-                    break;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(20));
-            }
+            wait_finished(&app, &lot);
         }
         let what = format!("{method} {}", g["url"].as_str().unwrap());
         if r.status as u64 != g["status"].as_u64().unwrap() {
@@ -245,13 +245,7 @@ fn image_xml_is_kept_when_the_original_is_opened_first() {
     assert_eq!(r.status, 200);
     let body = serde_json::to_vec(&json!({"lot": lot})).unwrap();
     app.handle("POST", "/api/open", "", &body).unwrap();
-    let job = app.images.job(Path::new(&lot), false).unwrap();
-    for _ in 0..600 {
-        if job.status(false)["finished"] == true {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
+    let job = wait_finished(&app, &lot);
     assert_eq!(job.status(false)["thumbs"], job.status(false)["thumbs_total"], "済んだと言うときは全部そろっている");
     let info: Value = serde_json::from_slice(&app.handle("GET", "/api/imginfo", &q("16.bmp"), &[]).unwrap().body).unwrap();
     let names: Vec<&str> = info["xml"].as_array().unwrap().iter().map(|x| x["name"].as_str().unwrap()).collect();
@@ -267,19 +261,9 @@ fn names_are_read_behind_and_brief_status_and_cache_reuse() {
     let rs = root.display().to_string();
     let lot = format!("{rs}/LS3/2026/2026_10/2026_10_25/2026_10_25_22_03_53");
     let body = serde_json::to_vec(&json!({"lot": lot})).unwrap();
-    let wait = |app: &App| {
-        let job = app.images.job(Path::new(&lot), false).unwrap();
-        for _ in 0..600 {
-            if job.status(false)["finished"] == true {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
-        job
-    };
     let app = App::new(Config::from_value(json!({"workers": 2}), &root.join("_home")), None);
     assert_eq!(app.handle("POST", "/api/open", "", &body).unwrap().status, 200);
-    let job = wait(&app);
+    let job = wait_finished(&app, &lot);
     let full = job.status(false);
     let brief: Value =
         serde_json::from_slice(&app.handle("GET", "/api/status", &format!("lot={}&brief=1", enc(&lot)), &[]).unwrap().body).unwrap();

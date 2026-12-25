@@ -1,6 +1,7 @@
 //! 転写・ピッチ計算の画面の決まり（窓に依らない所。試験はここに書く）: 列の定義（LotScope の app.js の COLS・VIEWS）・
 //! 工程の行の読み書き・計算に渡す工程・数の書式・判定の言葉・CSV・ロット番号の取り出し。
 
+use dt_core::text::{num_text, plain_of};
 use serde_json::{json, Map, Value};
 
 /// 工程の 1 行（取り込んだ値と手で直した値。空欄は null）。
@@ -287,22 +288,7 @@ pub fn num(v: Option<&Value>) -> Option<f64> {
 
 /// 字として読む（null は空）。
 pub fn text(v: Option<&Value>) -> String {
-    match v {
-        None | Some(Value::Null) => String::new(),
-        Some(Value::String(s)) => s.clone(),
-        Some(Value::Number(n)) => n.as_f64().map(num_text).unwrap_or_else(|| n.to_string()),
-        Some(Value::Bool(b)) => b.to_string(),
-        Some(x) => x.to_string(),
-    }
-}
-
-/// 数を字に（整数は小数点なし。JavaScript の String(数) と同じ）。
-pub fn num_text(v: f64) -> String {
-    if v.fract() == 0.0 && v.abs() < 1e15 {
-        format!("{}", v as i64)
-    } else {
-        format!("{v}")
-    }
+    v.map(plain_of).unwrap_or_default()
 }
 
 /// 数の書式（LotScope の fmt: 3 桁ごとの「,」・小数は d 桁まで、末尾の 0 は書かない）。値が無ければ空。
@@ -551,16 +537,6 @@ pub fn csv_rows(cols: &[&Col], rows: &[Row], res: Option<&Value>) -> Vec<Vec<Str
     out
 }
 
-/// CSV の字（どの値も "" で包む・BOM 付き・行は CRLF。ほかの部の CSV と同じ）。
-pub fn csv_bytes(rows: &[Vec<String>]) -> Vec<u8> {
-    let body = rows
-        .iter()
-        .map(|r| r.iter().map(|v| format!("\"{}\"", v.replace('"', "\"\""))).collect::<Vec<_>>().join(","))
-        .collect::<Vec<_>>()
-        .join("\r\n");
-    format!("\u{feff}{body}").into_bytes()
-}
-
 /// 開いているロットの情報（/api/info）からロット番号を取る（紙の見出しと同じ物。dt_core::report::lot_no）。
 pub fn lot_no_of_info(info: &Value) -> Option<String> {
     dt_core::report::lot_no(info)
@@ -704,7 +680,7 @@ mod tests {
         let out = csv_rows(&cols, &rows, Some(&res));
         assert_eq!(out[0], ["No.", "設備 名称", "総オフ後 m", "転写距離 計算 m", "判定", "候補ロール マスタ検索"]);
         assert_eq!(out[1], ["1", "HOT", "2.346", "1.235", "一致", "R1"]);
-        let b = String::from_utf8(csv_bytes(&out)).unwrap();
+        let b = String::from_utf8(dt_core::text::csv(&out)).unwrap();
         assert!(b.starts_with('\u{feff}') && b.contains("\"No.\",\"設備 名称\""));
         assert_eq!(cand_texts(&res["processes"][0]), ["R1（A）"]);
     }

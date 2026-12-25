@@ -1,5 +1,7 @@
 //! フィルタの条件の形と字（窓の作る所・帯の札・登録した条件の並びで同じ言葉）。画面に依らないので試験で確かめる。
 
+pub use dt_core::filters::key_of;
+use dt_core::text::plain_of;
 use serde_json::{json, Value};
 
 /// 置き場の短い名前と長い名前（版 4.14 の SC・SC_LONG）。
@@ -14,25 +16,6 @@ pub fn scope_short(sc: &str) -> &'static str {
 
 pub fn op_text(op: &str) -> String {
     OPS.iter().find(|o| o.0 == op).map(|o| o.1.to_string()).unwrap_or_else(|| op.to_string())
-}
-
-/// 登録した条件の鍵（置き場:id）。
-pub fn key_of(f: &Value) -> String {
-    format!("{}:{}", f["scope"].as_str().unwrap_or(""), f["id"].as_str().unwrap_or(""))
-}
-
-/// 数を JavaScript と同じ見た目で（2 を 2.0 にしない）。
-pub fn js_num(v: &Value) -> String {
-    match v {
-        Value::Number(n) => match n.as_f64() {
-            Some(x) if x.fract() == 0.0 && x.abs() < 1e15 => format!("{}", x as i64),
-            Some(x) => format!("{x}"),
-            None => n.to_string(),
-        },
-        Value::String(s) => s.clone(),
-        Value::Null => String::new(),
-        other => other.to_string(),
-    }
 }
 
 /// 分布の目盛りの数（版 4.14 の fmt: 100 以上は整数・1 以上は 1 桁・それ未満は 3 桁）。
@@ -60,7 +43,7 @@ impl Names<'_> {
     /// 分類（kindID）・面（group）は名前で、ほかは数のまま。
     pub fn value(&self, field: &str, v: &Value) -> String {
         let one = |x: &Value| {
-            let k = js_num(x);
+            let k = plain_of(x);
             let names = match field {
                 "kindID" => self.kinds,
                 "group" => self.sides,
@@ -81,7 +64,7 @@ impl Names<'_> {
                 let many = v.as_array().is_some_and(|a| a.len() > 1);
                 format!("{}が {}{}", self.field(field), self.value(field, v), if many { " のどれか" } else { "" })
             }
-            "between" => format!("{} {}〜{}", self.field(field), js_num(v), js_num(&c["v2"])),
+            "between" => format!("{} {}〜{}", self.field(field), plain_of(v), plain_of(&c["v2"])),
             _ => format!("{} {} {}", self.field(field), op_text(op), self.value(field, v)),
         }
     }

@@ -32,11 +32,12 @@ use crate::app::Reply;
 use crate::config::Config;
 use crate::guard::Hold;
 use crate::masters::{is_space, strip};
+pub(crate) use crate::pyfmt::{py_str, truthy};
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use unicode_normalization::UnicodeNormalization;
 
 /// 設定の既定（config.rs の defaults の lotdsp。LotScope の lotdsp_import と同じ項目）
@@ -54,29 +55,6 @@ pub fn default_settings() -> Value {
 }
 
 // ------------------------------------------------------------------ 値と字（LotScope と同じ読み方）
-/// Python の str(値)（字はそのまま・小数は repr・null は None）
-pub(crate) fn py_str(v: &Value) -> String {
-    match v {
-        Value::Null => "None".into(),
-        Value::Bool(b) => (if *b { "True" } else { "False" }).into(),
-        Value::String(s) => s.clone(),
-        Value::Number(n) if n.is_i64() || n.is_u64() => n.to_string(),
-        Value::Number(n) => crate::pyfmt::py_repr(n.as_f64().unwrap_or(f64::NAN)),
-        x => x.to_string(),
-    }
-}
-
-/// Python の真偽
-pub(crate) fn truthy(v: &Value) -> bool {
-    match v {
-        Value::Null => false,
-        Value::Bool(b) => *b,
-        Value::Number(n) => n.as_f64() != Some(0.0),
-        Value::String(s) => !s.is_empty(),
-        Value::Array(a) => !a.is_empty(),
-        Value::Object(o) => !o.is_empty(),
-    }
-}
 
 /// str(v or "")
 pub(crate) fn text_of(v: Option<&Value>) -> String {
@@ -423,11 +401,16 @@ impl LotDsp {
                "direct": {"enabled": d.enabled, "login_window": d.login_window, "browser": browser, "browser_problem": problem}})
     }
 
-    /// アプリの終わり: 使い回しているブラウザを閉じる
-    pub fn shutdown(&self) {
-        if let Some(d) = self.direct.get() {
+    /// アプリの終わり: 使い回しているブラウザを閉じ、その一時プロファイルを消す。`limit` を過ぎたら待つのをやめる。
+    /// → 閉じ終えたか（直に読む道を使っていなければ、待たずに true）
+    pub fn shutdown(&self, limit: Duration) -> bool {
+        let Some(d) = self.direct.get().cloned() else { return true };
+        let (done, wait) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
             d.shutdown();
-        }
+            let _ = done.send(());
+        });
+        wait.recv_timeout(limit).is_ok()
     }
 
     /// 問い合わせ（/api/lotdsp/…）。知らない道は None

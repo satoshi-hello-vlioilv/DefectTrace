@@ -114,9 +114,6 @@ impl Geom {
     pub fn full(&self) -> Win {
         Win { side: String::new(), x0: self.fx.0, x1: self.fx.1, y0: 0.0, y1: self.fy }
     }
-    pub fn now(&self) -> Win {
-        Win { side: String::new(), x0: self.x0, x1: self.x1, y0: self.y0, y1: self.y1 }
-    }
     /// 枠の中の位置 → (面, 横, 縦)。帯の外は、近い帯の端の値にする。lane: その面の帯の中で読む。
     pub fn back(&self, x: f32, y: f32, lane: Option<&str>) -> Option<(String, f64, f64)> {
         let l = match lane {

@@ -5,6 +5,7 @@ use crate::api::{api, q};
 use crate::model::{key_of, model, ModelEvent, Ph, View};
 use crate::prefs::{pref, set_pref};
 use crate::views::layout::layout_state;
+use dt_core::text::text_of;
 use gpui::{AppContext, Context, Entity, Task, Window};
 use gpui_component::slider::{SliderEvent, SliderState};
 use serde::{Deserialize, Serialize};
@@ -103,15 +104,6 @@ pub struct MapData {
 
 fn num(v: &Value) -> Option<f64> {
     v.as_f64().or_else(|| v.as_str().and_then(|s| s.parse().ok()))
-}
-
-/// 欠陥No などの値を字にする（数は数のまま・null は空）。
-pub fn text_of(v: &Value) -> String {
-    match v {
-        Value::Null => String::new(),
-        Value::String(s) => s.clone(),
-        v => v.to_string(),
-    }
 }
 
 impl MapData {

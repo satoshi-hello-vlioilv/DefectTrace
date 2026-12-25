@@ -6,9 +6,10 @@
 //!
 //! 送り: 木で見えている順（上が新しい）に、絞り込みに残っているロットを 1 つずつ。日の端では、隣の日を読んで続ける。
 
-use super::{s_of, Kind, LotSum, Node, TreeView};
+use super::{Kind, LotSum, Node, TreeView};
 use crate::api::{api, q};
 use crate::model::{model, Lot, ModelEvent};
+use dt_core::text::text_of;
 use gpui::{Context, Task};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -44,7 +45,7 @@ fn is_day(name: &str) -> bool {
 
 /// 今読んだ levels のロットのうち、前に見ていない物（新しい順）。初めてなら覚えるだけ。
 fn news(seen: &mut HashMap<String, HashSet<String>>, root: &str, levels: &[Level]) -> Vec<String> {
-    let now: Vec<String> = levels.iter().flat_map(|l| &l.1).filter(|c| c["kind"] == "lot").map(|c| s_of(&c["path"])).collect();
+    let now: Vec<String> = levels.iter().flat_map(|l| &l.1).filter(|c| c["kind"] == "lot").map(|c| text_of(&c["path"])).collect();
     let first = !seen.contains_key(root);
     let old = seen.entry(root.to_string()).or_default();
     let new: Vec<String> = now.iter().filter(|p| !first && !old.contains(*p)).cloned().collect();
@@ -84,11 +85,11 @@ impl TreeView {
                         let kids = v.as_array().cloned().unwrap_or_default();
                         // 日付の名前の節を先に（memo などの名前が並びの頭に来ても、日付の方へ降りる）
                         let mut dirs: Vec<&Value> = kids.iter().filter(|c| c["kind"] != "lot").collect();
-                        dirs.sort_by_key(|c| !s_of(&c["name"]).starts_with(|x: char| x.is_ascii_digit()));
+                        dirs.sort_by_key(|c| !text_of(&c["name"]).starts_with(|x: char| x.is_ascii_digit()));
                         // 新しい順: 日の段では 2 つ、上の段では 1 つだけ降りる。日が分かれたら、それより下は探さない
-                        let take = if dirs.first().is_some_and(|c| is_day(&s_of(&c["name"]))) { 2 } else { 1 };
+                        let take = if dirs.first().is_some_and(|c| is_day(&text_of(&c["name"]))) { 2 } else { 1 };
                         if levels.len() < 6 && !levels.iter().any(|l| l.1.iter().any(|c| c["kind"] == "lot") && path.starts_with(&l.0)) {
-                            next.extend(dirs.iter().take(take).rev().map(|c| s_of(&c["path"])));
+                            next.extend(dirs.iter().take(take).rev().map(|c| text_of(&c["path"])));
                         }
                         levels.push((path, kids));
                     }
@@ -127,7 +128,7 @@ impl TreeView {
             read.extend(self.merge(i, kids));
         }
         // 新しいロットは、検査の途中なら値が変わる。次のロットが始まったときに前のロットの終わりの値も取れるよう、2 つを見る
-        let lots = levels.iter().flat_map(|l| &l.1).filter(|c| c["kind"] == "lot").map(|c| s_of(&c["path"]));
+        let lots = levels.iter().flat_map(|l| &l.1).filter(|c| c["kind"] == "lot").map(|c| text_of(&c["path"]));
         let mut lots: Vec<(String, String)> = lots.map(|p| (Lot::from_path(&p, "").name, p)).collect();
         lots.sort_by(|a, b| b.cmp(a));
         for (name, p) in lots.into_iter().take(2) {
@@ -151,14 +152,14 @@ impl TreeView {
         let (eq, depth) = (self.nodes[i].eq.clone(), self.nodes[i].depth + 1);
         let mut added = vec![];
         for (at, c) in kids.iter().enumerate() {
-            let path = s_of(&c["path"]);
+            let path = text_of(&c["path"]);
             if have.iter().any(|&k| self.nodes[k].path == path) {
                 continue;
             }
             let lot = c["kind"] == "lot";
             let k = self.push(Node {
                 path: path.clone(),
-                name: s_of(&c["name"]),
+                name: text_of(&c["name"]),
                 eq: eq.clone(),
                 kind: if lot { Kind::Lot } else { Kind::Dir },
                 depth,

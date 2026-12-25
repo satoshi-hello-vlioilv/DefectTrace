@@ -25,6 +25,7 @@ pub use layout::{clip_layout, layout, text_w, ASCENT, CLIP_SCALE};
 
 use crate::app::{App, Reply};
 use crate::lot::name_of;
+use crate::text::text_of;
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::path::Path;
@@ -337,7 +338,7 @@ pub fn gather(app: &App, b: &Value) -> Result<Input, Reply> {
             let c = app.card_of(&res, &det, di, &cpins);
             let t = |k: &str| c[k].as_str().unwrap_or("").to_string();
             if !c["no"].is_null() {
-                cell.title = format!("欠陥No:{}", pin_value(&c["no"]));
+                cell.title = format!("欠陥No:{}", text_of(&c["no"]));
             }
             cell.kind = Some((t("kname"), if t("kmark").is_empty() { "●".into() } else { t("kmark") }, hex(&t("kcolor"))));
             cell.side = Some((t("sname"), hex(&t("scolor"))));
@@ -345,7 +346,7 @@ pub fn gather(app: &App, b: &Value) -> Result<Input, Reply> {
                 .iter()
                 .enumerate()
                 .map(|(i, p)| {
-                    let v = pin_value(&c["vals"][i]);
+                    let v = text_of(&c["vals"][i]);
                     (p["label"].as_str().unwrap_or("").to_string(), crate::pins::value_text(p, &v, c["nums"][i].as_f64()))
                 })
                 .collect();
@@ -395,15 +396,6 @@ pub fn lot_no(info: &Value) -> Option<String> {
                 .filter(|v| !v.is_empty())
         })
     })
-}
-
-/// 値の字（JSON の字・数。null は空）。
-fn pin_value(v: &Value) -> String {
-    match v {
-        Value::String(s) => s.clone(),
-        Value::Null => String::new(),
-        v => v.to_string(),
-    }
 }
 
 /// 紙面の画像を読む（原寸。BMP の向きは画面と同じ）。読めなければ None（描く側が「画像を読めません」の枠にする）。

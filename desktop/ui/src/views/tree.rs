@@ -22,6 +22,7 @@ use crate::views::pins::{self, dragging, pin_text};
 use crate::views::{views, Scene};
 use crate::widgets::{btn_link, btn_mini, flag, hint, measure, tip, Tone};
 use dt_core::findlot::RECENT_DAYS;
+use dt_core::text::text_of;
 use gpui::prelude::*;
 use gpui::{
     div, px, rgb, uniform_list, AnyElement, App, AppContext, Context, ElementId, Entity, FontWeight, ScrollStrategy, Task,
@@ -106,14 +107,6 @@ fn flag_text(f: &Value) -> String {
     t
 }
 
-fn s_of(v: &Value) -> String {
-    match v {
-        Value::String(s) => s.clone(),
-        Value::Null => String::new(),
-        v => v.to_string(),
-    }
-}
-
 impl LotSum {
     /// 値を並べた字（ロットNo・材質 など。時刻は除く）
     fn words(&self) -> String {
@@ -124,10 +117,10 @@ impl LotSum {
             .as_array()
             .into_iter()
             .flatten()
-            .map(|x| (s_of(&x["id"]), s_of(&x["file"]), s_of(&x["value"]), x["num"].as_f64()))
+            .map(|x| (text_of(&x["id"]), text_of(&x["file"]), text_of(&x["value"]), x["num"].as_f64()))
             .collect();
         let f = &s["flags"];
-        let time = s_of(&s["time"]);
+        let time = text_of(&s["time"]);
         let vals: Vec<String> = items.iter().map(|x| x.2.clone()).collect();
         let search = format!(
             "{time} {}{}{}{}",
@@ -141,9 +134,9 @@ impl LotSum {
             .as_array()
             .into_iter()
             .flatten()
-            .map(|x| format!("{}: {}", x["label"].as_str().filter(|l| !l.is_empty()).unwrap_or("値"), s_of(&x["value"])))
+            .map(|x| format!("{}: {}", x["label"].as_str().filter(|l| !l.is_empty()).unwrap_or("値"), text_of(&x["value"])))
             .collect();
-        let tip = format!("{} {time}\n{}\n{}{path}", s_of(&s["date"]), lines.join("\n"), flag_text(f));
+        let tip = format!("{} {time}\n{}\n{}{path}", text_of(&s["date"]), lines.join("\n"), flag_text(f));
         LotSum { items, time, flags: f.clone(), search, tip }
     }
 }
@@ -290,7 +283,7 @@ impl TreeView {
                     Err(e) => m.update(cx, |m, cx| m.set_status(e, true, cx)),
                     Ok(v) => {
                         for e in v.as_array().into_iter().flatten() {
-                            let (name, path) = (s_of(&e["name"]), s_of(&e["path"]));
+                            let (name, path) = (text_of(&e["name"]), text_of(&e["path"]));
                             let i = me.push(Node {
                                 path,
                                 name: name.clone(),
@@ -391,10 +384,10 @@ impl TreeView {
                         let mut lots = vec![];
                         for c in v.as_array().into_iter().flatten() {
                             let lot = c["kind"] == "lot";
-                            let path = s_of(&c["path"]);
+                            let path = text_of(&c["path"]);
                             let k = me.push(Node {
                                 path: path.clone(),
-                                name: s_of(&c["name"]),
+                                name: text_of(&c["name"]),
                                 eq: eq.clone(),
                                 kind: if lot { Kind::Lot } else { Kind::Dir },
                                 depth,

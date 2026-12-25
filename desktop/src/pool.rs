@@ -42,7 +42,6 @@ struct State {
 
 pub struct Pool {
     st: Arc<(Mutex<State>, Condvar)>,
-    threads: usize,
 }
 
 impl Pool {
@@ -72,11 +71,7 @@ impl Pool {
                 cv.notify_all();
             });
         }
-        Pool { st, threads: threads.max(1) }
-    }
-
-    pub fn threads(&self) -> usize {
-        self.threads
+        Pool { st }
     }
 
     pub fn submit(&self, pri: i64, job: impl FnOnce() + Send + 'static) {
@@ -95,10 +90,6 @@ impl Pool {
         while !g.heap.is_empty() || g.busy > 0 {
             g = rest(cv.wait(g));
         }
-    }
-
-    pub fn pending(&self) -> usize {
-        self.st.0.hold().heap.len()
     }
 }
 

@@ -7,7 +7,7 @@ use crate::config::Config;
 use crate::dat::{Dat, V};
 use crate::guard::Hold;
 use crate::images::{self, Images};
-use crate::lot::{self, fmt_num, fmt_val, glob, name_of, py_str, rec_get, rec_value, resolve_lot_pin, side_info, LotCache, LotRes};
+use crate::lot::{self, fmt_num, fmt_val, name_of, py_str, rec_get, rec_value, resolve_lot_pin, side_info, LotCache, LotRes};
 use crate::pins::Pins;
 use crate::pyfmt::{natcmp, round_to};
 use crate::xml;
@@ -102,7 +102,7 @@ pub struct LotFeats {
 #[derive(Debug, Default)]
 pub struct ImgMap {
     pub map: HashMap<String, usize>,
-    /// 対応を付けた順（同じ欠陥に画像が 2 枚以上あるとき、後の画像を欠陥の画像とする。版 3.8 と同じ）
+    /// 対応を付けた順＝画像一覧の CAB 順（同じ欠陥に画像が 2 枚以上あるとき、後の画像を欠陥の画像とする。版 3.8 と同じ）
     pub order: Vec<(String, usize)>,
     pub n: usize,
     pub fin: bool,
@@ -704,7 +704,8 @@ impl App {
                 let pick = crate::filters::select(&det, &fs);
                 let set: std::collections::HashSet<usize> = pick.iter().copied().collect();
                 let m = self.image_map(lot, safe_part(g)?)?;
-                let keys: Vec<&String> = m.map.iter().filter(|(_, d)| set.contains(d)).map(|(k, _)| k).collect();
+                // 画像一覧の CAB 順で返す（map は HashMap なので、開くたびに順が変わる）
+                let keys: Vec<&String> = m.order.iter().filter(|(_, d)| set.contains(d)).map(|(k, _)| k).collect();
                 Ok(Reply::json(&json!({"keys": keys, "detects": pick, "nimg": keys.len(), "totalimg": m.map.len(),
                                        "ndet": pick.len(), "totaldet": det.records.len()})))
             }
@@ -1443,10 +1444,6 @@ impl App {
     /// 決まった間に片付ける糸を回す（窓が開いたときに呼ぶ）
     pub fn start_housekeeping(&self) {
         self.images.start_housekeeping();
-    }
-
-    pub fn glob(&self, lot: &Path, pat: &str) -> Vec<PathBuf> {
-        glob(lot, pat)
     }
 }
 
