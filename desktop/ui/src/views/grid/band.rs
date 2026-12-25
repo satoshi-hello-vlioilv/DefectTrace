@@ -10,6 +10,7 @@ use crate::theme::{fs, mono_font, pal, u};
 use crate::widgets::tip;
 use gpui::prelude::*;
 use gpui::{div, px, rgb, Context, Div, FontWeight, SharedString, Window};
+use std::time::{Duration, Instant};
 
 /// 帯の色のうち、テーマに無い物（版 4.14 の style.css の .lpband3）。
 mod col {
@@ -22,18 +23,32 @@ mod col {
 /// 窓がこれより狭いときは、済んだ段・待つ段をまとめて「済み n / 6」「残り n 段階」にする。
 const NARROW: f32 = 1500.0;
 
+/// 開いてからこの間に済む読み込みでは、帯を出さない（一瞬だけ割り込むと、下の一覧が押し下げられてすぐ戻る。左下の状態には出ている）。
+const GRACE: Duration = Duration::from_millis(600);
+
 /// 読み込みの帯
-pub struct LoadBand {}
+pub struct LoadBand {
+    /// 帯を出してよい時刻
+    from: Instant,
+}
 
 impl LoadBand {
     pub fn new(_window: &mut Window, cx: &mut Context<Self>) -> Self {
-        cx.subscribe(&model(cx), |_, _, e: &ModelEvent, cx| {
+        cx.subscribe(&model(cx), |me: &mut Self, _, e: &ModelEvent, cx| {
+            if matches!(e, ModelEvent::LotOpened) {
+                me.from = Instant::now() + GRACE;
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(GRACE).await;
+                    let _ = this.update(cx, |_, cx| cx.notify());
+                })
+                .detach();
+            }
             if matches!(e, ModelEvent::Progress | ModelEvent::LotOpened | ModelEvent::ViewChanged | ModelEvent::ItemsChanged) {
                 cx.notify();
             }
         })
         .detach();
-        LoadBand {}
+        LoadBand { from: Instant::now() }
     }
 }
 
@@ -89,7 +104,7 @@ impl Render for LoadBand {
         let m = model(cx).read(cx);
         let ld = m.load();
         // 画像の読み込みの帯は画像の画面だけ
-        if m.lot.is_none() || ld.all || m.mode == Mode::Table {
+        if m.lot.is_none() || ld.all || m.mode == Mode::Table || Instant::now() < self.from {
             return div();
         }
         let big = !ld.usable;

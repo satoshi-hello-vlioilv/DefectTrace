@@ -8,6 +8,7 @@
 
 use super::formula::{self, js_trim, text_of, V};
 use super::rules::{self, RuleBook, RuleRow};
+use dt_core::conversions::{self, Dress};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, HashMap};
@@ -439,8 +440,10 @@ pub struct Table {
     pub l: Arc<Layout>,
     /// 元のデータの列
     pub src: Vec<String>,
-    /// 計算列の引き方（中身の 1 か所。品質データの SQL の関数も同じ物を使う）
-    calc: formula::Calc,
+    /// 計算列の引き方（中身の 1 か所。品質データの SQL の関数も同じ物を使う）。変換表の列も入れてある
+    calc: Arc<formula::Calc>,
+    /// 変換表が自動で当たる列（利用者の設定 l には入れない: 保存する設定に混ぜない・表を直せばすぐ替わる）
+    auto: Arc<Vec<Dress>>,
     pub rules: Arc<RuleBook>,
 }
 
@@ -454,18 +457,27 @@ pub struct Cell {
 
 impl Table {
     pub fn new(l: Arc<Layout>, src: Vec<String>, rules: Arc<RuleBook>) -> Table {
-        let calc = formula::Calc::new(&l.formulas, &l.names);
-        Table { l, src, calc, rules }
+        let (calc, auto) = dressed(&l, &src);
+        Table { l, src, calc, auto, rules }
+    }
+
+    /// 列 c に自動で当たっている変換表。
+    pub fn conv_of(&self, c: &str) -> Option<&Dress> {
+        self.auto.iter().find(|d| d.column == c)
+    }
+    fn added(&self) -> impl Iterator<Item = (&String, &(String, String))> {
+        self.auto.iter().filter_map(|d| d.add.as_ref().map(|p| (&d.column, p)))
     }
 
     /// 元の列と、元に無い作った列（式だけの列）。
     pub fn all_columns(&self) -> Vec<String> {
         let mut out = self.src.clone();
         out.extend(self.l.formulas.keys().filter(|c| !self.src.contains(c)).cloned());
+        out.extend(self.added().map(|x| x.0.clone()));
         out
     }
     pub fn is_computed(&self, c: &str) -> bool {
-        self.l.formulas.contains_key(c) && !self.src.iter().any(|s| s == c)
+        (self.l.formulas.contains_key(c) && !self.src.iter().any(|s| s == c)) || self.conv_of(c).is_some_and(|d| d.add.is_some())
     }
     pub fn label<'a>(&'a self, c: &'a str) -> &'a str {
         self.l.names.get(c).map(String::as_str).unwrap_or(c)
@@ -491,7 +503,7 @@ impl Table {
         move |k: &str| {
             let k = if k == formula::SELF_KEY {
                 c
-            } else if row.vals.contains_key(k) || self.l.formulas.contains_key(k) {
+            } else if row.vals.contains_key(k) || self.calc.has(k) {
                 k
             } else {
                 self.calc.resolve(k)
@@ -541,6 +553,19 @@ impl Table {
         for c in cols {
             if !out.contains(c) {
                 out.push(c.clone());
+            }
+        }
+        // 変換表が足した列は、利用者が並べるまで、変換表の置き場の決まりの所に
+        for (c, (place, right_of)) in self.added().filter(|x| !self.l.order.contains(x.0)) {
+            let Some(from) = out.iter().position(|x| x == c) else { continue };
+            let to = match place.as_str() {
+                "left" => Some(0),
+                "after" => out.iter().position(|x| x == right_of).map(|i| i + 1),
+                _ => None,
+            };
+            if let Some(to) = to {
+                let x = out.remove(from);
+                out.insert(to.min(out.len()), x);
             }
         }
         if !lot.is_empty() && !self.l.order.iter().any(|c| c == lot) {
@@ -602,6 +627,9 @@ impl Table {
     }
     pub fn step_fx(&self, c: &str) -> (String, bool) {
         let src = js_trim(self.l.formula(c));
+        if let Some(d) = self.conv_of(c) {
+            return (format!("変換表「{}」", d.table), true);
+        }
         if self.is_computed(c) {
             let t = if src.is_empty() {
                 "式を入れてください"
@@ -663,6 +691,23 @@ impl Table {
         let head = measure(self.label(c), true) + pad + mark;
         (p90 + pad + 4.).max(head).clamp(AUTO_MIN, AUTO_MAX).round()
     }
+}
+
+/// 列の引き方と、変換表が当たる列（利用者の設定・元の列・変換表が同じ間は、同じ物を使い回す。表は描くたびに作るため）。
+fn dressed(l: &Arc<Layout>, src: &[String]) -> (Arc<formula::Calc>, Arc<Vec<Dress>>) {
+    type Kept = (Arc<Layout>, Vec<String>, u64, Arc<formula::Calc>, Arc<Vec<Dress>>);
+    thread_local!(static KEPT: std::cell::RefCell<Vec<Kept>> = const { std::cell::RefCell::new(vec![]) });
+    let book = conversions::current();
+    KEPT.with_borrow_mut(|kept| {
+        if let Some(k) = kept.iter().find(|k| Arc::ptr_eq(&k.0, l) && k.2 == book.ver && k.1 == src) {
+            return (k.3.clone(), k.4.clone());
+        }
+        let auto = Arc::new(book.dress(src, &|c| l.has_formula(c)));
+        let calc = Arc::new(formula::Calc::new(&l.formulas, &l.names).dress(&auto));
+        kept.insert(0, (l.clone(), src.to_vec(), book.ver, calc.clone(), auto.clone()));
+        kept.truncate(6);
+        (calc, auto)
+    })
 }
 
 // ---------------------------------------------------------------- 値の整え方

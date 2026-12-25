@@ -401,6 +401,20 @@ impl LotTable {
                 }
             }
         }));
+        // 変換表が替わった: 読み替え・足す列・読む列が替わる。品質異常・作業実績は、並べ替えと絞り込みも引き直す
+        let mut conv_ver = dt_core::conversions::current().ver;
+        subs.push(cx.observe(&crate::convs::convs(cx), move |this, _, cx| {
+            let ver = dt_core::conversions::current().ver;
+            if std::mem::replace(&mut conv_ver, ver) != ver {
+                this.st.touch();
+                match this.qs.as_ref().map(|q| q.started()) {
+                    None => this.rerender(cx),
+                    Some(true) => this.q_reset(cx),
+                    Some(false) => {}
+                }
+                cx.notify();
+            }
+        }));
         let work = qs.is_none().then(|| cx.new(|_| work::Work::default()));
         if let Some(w) = &work {
             subs.push(cx.observe(w, |this, w, cx| {
@@ -1338,7 +1352,7 @@ impl LotTable {
                     let mut need: Vec<(String, bool)> = rows.iter().take(40).map(|r| (t.cell(c, r).text, false)).collect();
                     need.push((t.label(c).to_string(), true));
                     for (s, h) in need {
-                        let shown = if h { self.head_text(c, &s) } else { s.clone() };
+                        let shown = if h { self.th_text(&t, c) } else { s.clone() };
                         let w = self.measure(&shown, h, window);
                         texts.insert((s, h), w);
                     }
@@ -1387,6 +1401,38 @@ impl LotTable {
             }
         }
         self.view = Some(ViewCache { key, lines, table: Rc::new(t), cols, rows, widths, aligns, ents, shown, lv });
+    }
+
+    /// 列 c の値の読み替えへの入口の言葉（変換表が当たっていれば開く・式の無い元の列なら作る。どちらでも無ければ出さない）。
+    fn conv_word(&self, t: &Table, c: &str) -> Option<String> {
+        match t.conv_of(c) {
+            Some(d) => Some(format!("⇄ 変換表「{}」を開く…", d.table)),
+            None if c == self.lot_col || t.is_computed(c) || t.l.has_formula(c) => None,
+            None => Some("値を変換表で読み替える…".into()),
+        }
+    }
+    /// 列 c の値の読み替えを開く（設定の「変換表」）。
+    fn open_conv(&mut self, c: &str, cx: &mut Context<Self>) {
+        let (column, name) = match self.table().conv_of(c) {
+            Some(d) => (None, Some(d.table.clone())),
+            None => (Some(c.to_string()), None),
+        };
+        cx.defer(move |cx| super::settings::open_convs(column.as_deref(), name.as_deref(), cx));
+    }
+
+    /// 変換表の頁の実例: 開いているロットの行にある、読む項目の値の組と件数・列の名前（読み終えた列の分だけ）。
+    pub fn conv_samples(&self, inputs: &[Vec<String>]) -> (HashMap<Vec<String>, u64>, Vec<String>) {
+        let at: Vec<Option<&String>> = inputs.iter().map(|c| dt_core::conversions::match_column(c, &self.cols)).collect();
+        let mut out: HashMap<Vec<String>, u64> = HashMap::new();
+        if matches!(at.first(), Some(Some(_))) {
+            for r in self.lots.iter().filter_map(|l| self.cache.get(&l.path)) {
+                let v = |c: &Option<&String>| c.and_then(|c| r.vals.get(c)).cloned();
+                if at.first().is_some_and(|c| v(c).is_some()) {
+                    *out.entry(at.iter().map(|c| v(c).unwrap_or_default()).collect()).or_default() += 1;
+                }
+            }
+        }
+        (out, self.cols.clone())
     }
 
     // ---------------------------------------------------------------- 書き出し（全件・表示列の見え方のまま）
@@ -1614,6 +1660,12 @@ impl LotTable {
                 self.group_by(c, a == "group", cx);
                 return;
             }
+            "conv" => {
+                self.menu = None;
+                self.open_conv(c, cx);
+                cx.notify();
+                return;
+            }
             "hide" => {
                 if self.shown_cols().len() > 1 {
                     self.st.patch(&self.tgt, &["hidden"], |l| {
@@ -1694,6 +1746,16 @@ impl LotTable {
         match self.by_name.get(c).is_some_and(|s| s.file == "@filter") {
             true => label.trim_end_matches("（件）").into(),
             false => label.into(),
+        }
+    }
+
+    /// 表の見出しに出す字。変換表が当たっている列は頭に ⇄（値が元のままでないことを、開かずに分かるように）。
+    fn th_text(&self, t: &Table, c: &str) -> String {
+        let l = self.head_text(c, t.label(c));
+        if t.conv_of(c).is_some() {
+            format!("⇄ {l}")
+        } else {
+            l
         }
     }
 

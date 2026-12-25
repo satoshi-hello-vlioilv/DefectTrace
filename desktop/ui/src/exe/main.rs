@@ -202,7 +202,6 @@ fn run_job(boot: &Boot, job: &Job) -> bool {
     }
 }
 
-/// 起動の仕事（裏の糸で。窓は先に起動画面を出しておく）。中身の係ができたら slot に置く（窓の見回りが画面に差し替える）。
 /// 画面の覚え（列の幅・配置・ロット表の表示列 など）の置き場。
 fn prefs_path() -> PathBuf {
     locate::local_root().join("ui-prefs.json")
@@ -224,7 +223,11 @@ fn adopt_legacy_prefs() {
     }
 }
 
-fn start(boot: Boot, slot: Arc<OnceLock<Arc<Native>>>) {
+/// 開ける用意: 中身の係と、窓の初めの答え（画面を出す前に尋ねておく）。
+type Opened = (Arc<Native>, dt_ui::Answers);
+
+/// 起動の仕事（裏の糸で。窓は先に起動画面を出しておく）。中身の係ができたら slot に置く（窓の見回りが画面に差し替える）。
+fn start(boot: Boot, slot: Arc<OnceLock<Opened>>) {
     if let Some(j) = job().get() {
         if run_job(&boot, j) {
             return;
@@ -291,7 +294,9 @@ fn start(boot: Boot, slot: Arc<OnceLock<Arc<Native>>>) {
     });
     adopt_legacy_prefs();
     let _ = LOTDSP.set(dt.lotdsp.clone());
-    let _ = slot.set(Arc::new(Native { app: dt, upd: upd.clone(), ready: ready.clone(), info }));
+    let native = Arc::new(Native { app: dt, upd: upd.clone(), ready: ready.clone(), info });
+    let first = dt_ui::Answers::ask(&dt_ui::Api(native.clone()));
+    let _ = slot.set((native, first));
     // 入れ替えた直後の版: 画面が開けたと言わなければ、前の版へ戻して開き直す
     if installed && applied {
         let (paths2, ready2) = (paths.clone(), ready.clone());
@@ -380,7 +385,7 @@ fn hand_off() -> bool {
 }
 
 /// 窓の見回り: 起動画面を描き直し、中身の係ができたら画面へ差し替え、2 つ目の窓に頼まれたら前に出る。
-async fn watch(win: WindowHandle<Splash>, slot: Arc<OnceLock<Arc<Native>>>, cx: &mut AsyncApp) {
+async fn watch(win: WindowHandle<Splash>, slot: Arc<OnceLock<Opened>>, cx: &mut AsyncApp) {
     let any = win.into();
     let mut shown = false;
     loop {
@@ -391,9 +396,9 @@ async fn watch(win: WindowHandle<Splash>, slot: Arc<OnceLock<Arc<Native>>>, cx: 
             if woken {
                 window.activate_window();
             }
-            if let Some(native) = next.clone() {
-                dt_ui::connect(cx, native.clone(), Some(prefs_path()));
-                window.replace_root(cx, dt_ui::main_root);
+            if let Some((native, first)) = next.clone() {
+                dt_ui::connect(cx, native.clone(), Some(prefs_path()), first);
+                dt_ui::show_main(window, cx);
                 if selftest_on() {
                     selftest::start(native, window, cx);
                 }
@@ -440,7 +445,7 @@ fn main() {
     }
     let b = brand();
     let splash: SplashShared = Arc::new(Mutex::new(SplashState::new(&b.name, &b.subtitle)));
-    let slot: Arc<OnceLock<Arc<Native>>> = Arc::default();
+    let slot: Arc<OnceLock<Opened>> = Arc::default();
     gpui_platform::application().with_assets(dt_ui::Assets).run(move |cx: &mut Gx| {
         dt_ui::init(cx);
         let bounds = Bounds::centered(None, size(px(1600.), px(1000.)), cx);

@@ -349,3 +349,21 @@ fn lots_that_differ_only_in_the_branch_number_meet_when_fewer_letters_are_compar
     assert_eq!(t.ask("POST", "/api/sources", json!({"sources": l}))["ok"], true);
     assert!(n(&t) > 0, "先頭の 8 文字で合わせる");
 }
+
+#[test]
+fn the_values_a_table_reads_are_counted_from_every_source() {
+    let t = T::new("samples");
+    let ask = |b: Value| t.ask("POST", "/api/quality/samples", b);
+    // 写しがまだ無い間は空（共有を待たない）
+    assert_eq!(ask(json!({"inputs": [["処置"]]}))["samples"], json!([]));
+    t.ask("POST", "/api/quality", json!({}));
+    let v = ask(json!({"inputs": [["無い名前", "処置"], ["品種"]]}));
+    let rows = v["samples"].as_array().unwrap();
+    let n: u64 = rows.iter().map(|r| r[1].as_u64().unwrap()).sum();
+    assert_eq!((n, v["sources"].as_u64(), v["cut"].as_bool()), (40, Some(1), Some(false)), "{v}");
+    assert!(rows.windows(2).all(|w| w[0][1].as_u64() >= w[1][1].as_u64()), "多い順");
+    assert!(rows.iter().all(|r| r[0].as_array().unwrap().len() == 2));
+    assert!(v["columns"].as_array().unwrap().contains(&json!("処置")));
+    // 1 つ目の項目が無い元は数えない
+    assert_eq!(ask(json!({"inputs": [["どこにも無い"]]}))["sources"], json!(0));
+}

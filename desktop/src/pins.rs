@@ -35,10 +35,15 @@ pub fn compatible(scope: &str, place: &str) -> bool {
 }
 
 /// 表示項目 p の値の字（画面の札・印刷で同じ）。数の書式 fmt があり、値が数で、日時の項目（@lot の time・date。書式は hhmm・hhmmss・mmdd・yyyymmdd）でなければ
-/// 書式を当てる（numfmt）。それ以外は裏の値の字のまま。
+/// 書式を当てる（numfmt）。それ以外は裏の値の字のまま。変換表がこの項目を読み替えるなら、その答え（書式より先）。
 pub fn value_text(p: &Value, value: &str, num: Option<f64>) -> String {
     let f = p["fmt"].as_str().unwrap_or("");
     let time = p["file"] == "@lot" && matches!(p["key"].as_str(), Some("time" | "date"));
+    let key = p["key"].as_str().unwrap_or("");
+    let names = [p["label"].as_str().unwrap_or(""), key, key.rsplit('/').next().unwrap_or("")];
+    if let Some(t) = crate::conversions::current().show(&names, value).filter(|t| t != value) {
+        return t;
+    }
     match num {
         Some(n) if !time && !f.is_empty() && crate::numfmt::check(f).is_empty() => crate::numfmt::text(n, f),
         _ => value.to_string(),

@@ -17,6 +17,8 @@
 //!   （hold: true〈共有は見に行かず、手元の索引で答える。表を先に出すため〉）
 //!   `{groups: [{name, equips}], lots: {id: [[設備, 開始秒, 終了秒|null, 値?]…]}, building: {n, total}|null, notes, any,
 //!   ver〈索引の版。変わったら前の答えは古い〉, checking〈裏で確かめている途中〉, after〈読み直しの続き: 次の問い合わせにそのまま添える〉}`
+//! - `POST /api/quality/samples {inputs: [[項目の名前の候補…]…]}` → 変換表が読む値の組と件数（手元の写しだけを見る。共有は待たない）
+//!   `{samples: [[[値…], 件数]…]〈多い順〉, columns: [全部の元の列], sources: 見たファイルの数, cut: 途中でやめたか}`
 //! - `POST /api/history/columns {equip}` → その設備の実績の列 `{columns}`
 
 pub mod history;
@@ -46,6 +48,9 @@ const SCAN_TTL: Duration = Duration::from_secs(10);
 const UNSURE_TTL: Duration = Duration::from_secs(60);
 /// 共有から同時に写す数
 const COPIES: usize = 4;
+/// 変換表の値を集める長さの上限（超えたら、そこまでの分で答える）・値の組の上限
+const SAMPLE_TIME: Duration = Duration::from_millis(2500);
+const SAMPLE_MAX: usize = 2000;
 
 /// 設定の既定（LotScope の lot_list・work_log と同じ元・同じ間）
 pub fn default_settings() -> Value {
@@ -476,6 +481,7 @@ impl Quality {
                 }
                 Reply::json(&v)
             }),
+            ("POST", "/api/quality/samples") => Ok(self.samples(&list, body)),
             ("GET", "/api/sources") => {
                 let l: Vec<Value> = list.iter().map(|s| self.listed(s, false)).collect();
                 Ok(Reply::json(&json!({"sources": l, "custom": custom})))
@@ -682,6 +688,83 @@ impl Quality {
             "any": true, "groups": groups, "lots": out, "apart": apart, "notes": notes, "ver": ver, "checking": checking, "after": after,
             "building": building.map(|(n, total)| json!({"n": n, "total": total})),
         })))
+    }
+
+    /// 変換表が読む値の組と件数（どのデータ元でも。1 つ目の項目がある元だけ・ほかの項目が無ければ空の字）
+    fn samples(&self, list: &[Source], body: &Value) -> Reply {
+        let inputs: Vec<Vec<String>> = body["inputs"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|c| c.as_array().into_iter().flatten().filter_map(|x| x.as_str().map(String::from)).collect())
+            .collect();
+        let mut jobs: Vec<(&Source, String)> = vec![];
+        for s in list.iter().filter(|s| !s.place.is_empty()) {
+            match s.folder() {
+                true => jobs.extend(self.0.known(s).unwrap_or_default().into_iter().map(|x| (s, x.1))),
+                false => jobs.push((s, s.place.clone())),
+            }
+        }
+        let end = Instant::now() + SAMPLE_TIME;
+        let (next, seen, cut) = (AtomicUsize::new(0), AtomicUsize::new(0), std::sync::atomic::AtomicBool::new(false));
+        // 値の組ごとの件数と、見つけた項目の名前
+        type Found = (HashMap<Vec<String>, u64>, Vec<String>);
+        let found: Mutex<Found> = Mutex::default();
+        let one = |s: &Source, path: &str| -> Result<(), String> {
+            let Some(copy) = self.0.mirror(path).local() else { return Ok(()) };
+            let sh = history::shape(&copy, s)?;
+            {
+                let mut f = found.hold();
+                for c in &sh.columns {
+                    if !f.1.contains(c) {
+                        f.1.push(c.clone())
+                    }
+                }
+            }
+            let at: Vec<Option<&String>> = inputs.iter().map(|c| crate::conversions::match_column(c, &sh.columns)).collect();
+            let want: Vec<String> = at.iter().flatten().map(|c| c.to_string()).collect();
+            if !matches!(at.first(), Some(Some(_))) {
+                return Ok(());
+            }
+            let mut mine: HashMap<Vec<String>, u64> = HashMap::new();
+            // 時間切れは、そこまでの分を使う
+            let _ = history::read(&copy, &sh.table, &want, |row, v| {
+                if row % 1024 == 0 && Instant::now() > end {
+                    cut.store(true, Ordering::Relaxed);
+                    return Err(String::new());
+                }
+                let mut v = v.iter();
+                let key: Vec<String> = at.iter().map(|c| c.and_then(|_| v.next()).map(history::text_of).unwrap_or_default()).collect();
+                *mine.entry(key).or_default() += 1;
+                Ok(())
+            });
+            seen.fetch_add(1, Ordering::Relaxed);
+            let mut f = found.hold();
+            for (k, n) in mine {
+                *f.0.entry(k).or_default() += n;
+            }
+            Ok(())
+        };
+        std::thread::scope(|sc| {
+            for _ in 0..COPIES.min(jobs.len()) {
+                sc.spawn(|| {
+                    while let Some((s, p)) = jobs.get(next.fetch_add(1, Ordering::Relaxed)) {
+                        if Instant::now() > end {
+                            cut.store(true, Ordering::Relaxed);
+                            return;
+                        }
+                        // 読めない元は飛ばす（ここは実例を見せるだけ。読めない理由は、その元の一覧で出る）
+                        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| one(s, p)));
+                    }
+                });
+            }
+        });
+        let (rows, mut columns) = found.into_inner().unwrap_or_else(|e| e.into_inner());
+        let mut rows: Vec<(Vec<String>, u64)> = rows.into_iter().collect();
+        rows.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        rows.truncate(SAMPLE_MAX);
+        columns.sort();
+        Reply::json(&json!({"samples": rows, "columns": columns, "sources": seen.into_inner(), "cut": cut.into_inner()}))
     }
 
     fn work_columns(&self, list: &[Source], eq: &str) -> Result<Reply, Reply> {

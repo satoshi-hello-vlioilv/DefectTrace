@@ -8,6 +8,7 @@
 //!
 //! 頁ごとの中身は下位のファイル: fleet（使用状況・使用の履歴）・release（配布の頁と、この PC の版・更新・ショートカット）。
 
+mod convs;
 mod fleet;
 mod housekeep;
 mod release;
@@ -17,13 +18,15 @@ mod sources;
 use crate::api::{api, Res};
 use crate::model::model;
 use crate::theme::{fs, mono_font, pal, u};
+use crate::views::desktop::desk;
 use crate::views::{views, Overlay, Scene};
-use crate::widgets::{btn, btn_primary, close_x, tip};
+use crate::widgets::{btn, btn_primary, tip};
+pub use convs::{bind_keys, demo as demo_convs, open_convs};
 use dt_core::text::text_of as s;
 use gpui::prelude::*;
 use gpui::{
-    div, px, rgb, rgba, AnyElement, App, AppContext, Context, Div, Entity, FontWeight, Global, PromptLevel, ScrollHandle, SharedString,
-    Stateful, Task, Window,
+    div, linear_color_stop, linear_gradient, px, rgb, rgba, AnyElement, App, AppContext, Context, Div, Entity, FontWeight, Global,
+    PromptLevel, ScrollHandle, SharedString, Stateful, Task, Window,
 };
 use gpui_component::input::{Input, InputState};
 use serde_json::{json, Value};
@@ -46,6 +49,8 @@ pub enum Page {
     Pc,
     /// 読み込むデータの登録（だれでも）
     Sources,
+    /// 変換表（だれでも。全員で共有）
+    Convs,
     Fleet,
     Release,
     History,
@@ -69,16 +74,16 @@ pub struct SettingsWindow {
     pc_filter: String,
     /// この PC の使用の記録
     mine: Option<Value>,
-    /// 窓の答え: 更新（/__desktop/update）・この PC へ写したか・ショートカット（/__desktop/install）
-    upd: Value,
-    inst: Value,
-    /// 配布の置き場（/__desktop/release）。読み直している間は loading
+    /// 配布の置き場（/__desktop/release）と、その答えがいつの物か。読み直している間も前の答えを出しておく
     rel: Option<Value>,
-    rel_loading: bool,
+    rel_age: release::Age,
+    /// 置き場に尋ねた番号（後から尋ねた答えが先に届いたら、古い答えは捨てる）
+    rel_turn: usize,
     /// ショートカットを作った結果（None: 作っている）
     sc_msg: Option<(Option<bool>, String)>,
-    /// ZIP を置いている進み具合（済んだ・全部）
-    prog: Option<(f64, f64)>,
+    /// ZIP を置いている進み具合と、置いた結果（できたか・言葉）
+    prog: Option<release::Prog>,
+    put: Option<(bool, String)>,
     /// 推奨の札の理由を書いている版と入力欄
     rec: Option<(String, Entity<InputState>)>,
     /// 記録を残す日数
@@ -90,6 +95,8 @@ pub struct SettingsWindow {
     role_input: Entity<InputState>,
     /// データ元の頁
     src: sources::Srcs,
+    /// 変換表の頁
+    conv: convs::Page,
     scroll: ScrollHandle,
     _fleet_poll: Task<()>,
     /// 作業場所の片付けの様子（/api/housekeep）と、片付けている間
@@ -201,7 +208,17 @@ fn tag(kind: Tag, text: impl Into<SharedString>) -> Div {
 
 /// 枠の札（.set-card）。
 fn card() -> Div {
-    div().flex().flex_col().gap(u(6.)).min_w_0().px(u(16.)).py(u(14.)).border_1().border_color(rgb(pal::LINE)).rounded(u(10.))
+    div()
+        .flex()
+        .flex_col()
+        .gap(u(6.))
+        .min_w_0()
+        .px(u(16.))
+        .py(u(14.))
+        .border_1()
+        .border_color(rgb(pal::LINE))
+        .rounded(u(10.))
+        .bg(rgb(pal::PANE))
 }
 /// 札の見出し（太字・右に控えの字）。
 fn sec(title: impl Into<SharedString>) -> Div {
@@ -209,11 +226,15 @@ fn sec(title: impl Into<SharedString>) -> Div {
 }
 /// 控えの字。
 fn sub(t: impl Into<SharedString>) -> Div {
-    div().text_color(rgb(pal::SUB)).font_weight(FontWeight::NORMAL).text_size(u(13.)).child(t.into())
+    div().max_w_full().text_color(rgb(pal::SUB)).font_weight(FontWeight::NORMAL).text_size(u(13.)).child(t.into())
 }
 /// 版の番号（等幅・太字）。
 fn ver(t: impl Into<SharedString>) -> Div {
     div().flex_none().font_family(mono_font()).font_weight(FontWeight::BOLD).child(t.into())
+}
+/// 窓が狭いか（左の頁の一覧の分だけ中身が狭くなるので、表の列を詰め、横の並びを縦にする）
+fn narrow(window: &Window) -> bool {
+    f32::from(window.viewport_size().width) < 1500.
 }
 /// 名前と値の行（.set-dl）。
 fn dl_row(k: &str, v: impl IntoElement) -> Div {
@@ -222,7 +243,7 @@ fn dl_row(k: &str, v: impl IntoElement) -> Div {
         .items_center()
         .gap(u(18.))
         .child(div().flex_none().w(u(96.)).text_color(rgb(pal::SUB)).whitespace_nowrap().child(k.to_string()))
-        .child(div().flex().flex_wrap().items_center().gap(u(4.)).min_w_0().child(v))
+        .child(div().flex().flex_1().flex_wrap().items_center().gap(u(4.)).min_w_0().child(v))
 }
 /// 2 つ並べる（.set-two）。
 fn two(a: impl IntoElement, b: impl IntoElement) -> Div {
@@ -241,7 +262,7 @@ fn trow(cells: Vec<(Option<f32>, bool, AnyElement)>, head: bool) -> Div {
         .min_w_0()
         .border_b_1()
         .border_color(rgb(if head { pal::LINE } else { pal::LINE2 }))
-        .when(head, |d| d.text_color(rgb(pal::SUB)).text_size(u(12.5)))
+        .when(head, |d| d.text_color(rgb(pal::META)).text_size(u(12.5)))
         .children(cells.into_iter().map(|(w, right, c)| {
             let d = div().flex().items_center().gap(u(4.)).px(u(10.)).py(u(if head { 6. } else { 8. })).min_w_0().whitespace_nowrap();
             // 伸びる欄は、入りきらない字を隣の欄へはみ出させない（末尾を … で切る）
@@ -283,12 +304,16 @@ fn op_btn(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>, primar
 }
 /// 使っているか（緑の点・灰の点と字）。
 fn state(active: bool) -> Div {
+    dot(active, if active { "使用中" } else { "使っていない" })
+}
+fn dot(active: bool, t: impl Into<SharedString>) -> Div {
     div()
         .flex()
         .items_center()
         .gap(u(5.))
-        .child(div().size(u(8.)).rounded(u(4.)).bg(rgb(if active { pal::OK } else { 0xb9c1ca })))
-        .child(if active { "使用中" } else { "使っていない" })
+        .whitespace_nowrap()
+        .child(div().flex_none().size(u(8.)).rounded(u(4.)).bg(rgb(if active { pal::OK } else { 0xb9c1ca })))
+        .child(t.into())
 }
 /// 誤り（赤字）。
 fn err_text(t: impl Into<SharedString>) -> Div {
@@ -297,6 +322,7 @@ fn err_text(t: impl Into<SharedString>) -> Div {
 
 impl SettingsWindow {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        cx.observe(&desk(cx), |_, _, cx| cx.notify()).detach();
         let badge = cx.new(|_| SettingsBadge { n: 0 });
         cx.set_global(BadgeHandle(badge));
         let days = cx.new(|cx| InputState::new(window, cx).default_value("365"));
@@ -328,18 +354,19 @@ impl SettingsWindow {
             hist: None,
             pc_filter: String::new(),
             mine: None,
-            upd: json!({}),
-            inst: json!({}),
             rel: None,
-            rel_loading: false,
+            rel_age: release::Age::Checking,
+            rel_turn: 0,
             sc_msg: None,
             prog: None,
+            put: None,
             rec: None,
             days,
             days_pending: None,
             roles: None,
             role_input,
             src: Default::default(),
+            conv: Default::default(),
             scroll: ScrollHandle::new(),
             _fleet_poll: poll,
             hk: None,
@@ -395,36 +422,22 @@ impl SettingsWindow {
         .detach();
     }
 
-    /// 窓の答え（更新・この PC へ写したか・ショートカット）を読み直す。
-    fn load_desk(&mut self, cx: &mut Context<Self>) {
-        let a = api(cx);
-        let t = cx.background_spawn(async move {
-            let g = |p: &str| a.call_json("GET", p, "", None).unwrap_or_else(|_| json!({}));
-            (g("/__desktop/update"), g("/__desktop/install"))
-        });
-        cx.spawn(async move |this, cx| {
-            let (upd, inst) = t.await;
-            let _ = this.update(cx, |me, cx| {
-                me.upd = upd;
-                me.inst = inst;
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
     /// 頁を出す（開発者でなければ「この PC」「データ元」だけ）。中身を読み直す。
     pub fn show(&mut self, page: Page, cx: &mut Context<Self>) {
-        let page = if self.developer() || page == Page::Sources { page } else { Page::Pc };
+        let page = if self.developer() || matches!(page, Page::Sources | Page::Convs) { page } else { Page::Pc };
         self.page = page;
         self.rec = None;
         self.scroll.set_offset(gpui::point(px(0.), px(0.)));
         if self.developer() {
             self.load_fleet(cx, |_, _| {});
+            // 配布の頁は、開く前に置き場をたどっておく（開いた瞬間に中身が出る）
+            if self.rel.is_none() && page != Page::Release {
+                self.load_release(cx);
+            }
         }
         match page {
             Page::Pc => {
-                self.load_desk(cx);
+                desk(cx).update(cx, |d, cx| d.refresh(cx));
                 self.load_hk(cx);
                 model(cx).update(cx, |m, cx| m.load_pins_first(cx));
                 let key = s(&self.me["key"]);
@@ -442,11 +455,11 @@ impl SettingsWindow {
             }
             Page::History => self.load_hist(cx),
             Page::Release => {
-                self.load_desk(cx);
-                self.load_release(true, cx);
+                self.load_release(cx);
             }
             Page::Fleet => {}
             Page::Sources => self.load_sources(cx),
+            Page::Convs => self.conv_load(cx),
             Page::Roles => self.load_roles(cx),
         }
         cx.notify();
@@ -514,78 +527,123 @@ impl SettingsWindow {
     }
 
     // ------------------------------------------------------------ 見出しと頁の切り替え
+    /// 見出し帯（紺 → 青緑）: 窓の名前・だれのどの PC か・閉じる。
     fn head(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let me = &self.me;
-        let mut right: Vec<AnyElement> = vec![];
-        if me["version"].is_string() {
-            let login = me["login"].as_str().filter(|x| !x.is_empty()).unwrap_or("（ログイン名なし）");
-            let pc = me["pc"].as_str().filter(|x| !x.is_empty()).unwrap_or("（PC 名なし）");
-            right.push(tag(Tag::Me, format!("{login} @ {pc}・版 {}", s(&me["version"]))).into_any_element());
-            if self.developer() {
-                right.push(tag(Tag::Dev, "開発者").into_any_element());
-            }
-        }
+        let who = me["version"].is_string().then(|| {
+            let or = |k: &str, none: &str| me[k].as_str().filter(|x| !x.is_empty()).unwrap_or(none).to_string();
+            format!("{} ＠ {}・版 {}", or("login", "（ログイン名なし）"), or("pc", "（PC 名なし）"), s(&me["version"]))
+        });
+        let on = |a: u32| rgba(0xffffff00 | a);
         div()
             .flex()
             .flex_none()
             .items_center()
-            .gap(u(8.))
-            .px(u(20.))
-            .py(u(10.))
-            .border_b_1()
-            .border_color(rgb(pal::LINE))
+            .gap(u(10.))
+            .h(u(48.))
+            .pl(u(20.))
+            .pr(u(12.))
+            .rounded_t(u(12.))
+            .bg(linear_gradient(100., linear_color_stop(rgb(0x1d3350), 0.), linear_color_stop(rgb(0x2a6076), 1.)))
+            .text_color(rgb(pal::PANE))
             .child(div().text_size(u(17.)).font_weight(FontWeight::BOLD).child("設定"))
             .child(div().flex_1())
-            .children(right)
-            .child(close_x("setClose").ml(u(6.)).on_click(cx.listener(|me, _, w, cx| me.close(w, cx))))
-    }
-
-    fn tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let dev = self.developer();
-        let behind = self.fleet.as_ref().and_then(|f| f["counts"]["behind"].as_u64()).unwrap_or(0);
-        let tab = |id: &'static str, label: &'static str, p: Page, extra: Option<AnyElement>| {
-            let on = self.page == p;
-            div()
-                .id(id)
-                .flex()
-                .items_center()
-                .px(u(14.))
-                .py(u(10.))
-                .border_b_3()
-                .border_color(if on { rgb(pal::ACC) } else { gpui::transparent_black().into() })
-                .when(on, |d| d.text_color(rgb(pal::ACC)).font_weight(FontWeight::BOLD))
-                .cursor_pointer()
-                .hover(|s| s.text_color(rgb(pal::ACC)))
-                .on_click(cx.listener(move |me, _, _, cx| me.show(p, cx)))
-                .child(label)
-                .children(extra)
-        };
-        div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(u(4.))
-            .px(u(20.))
-            .border_b_1()
-            .border_color(rgb(pal::LINE))
-            .child(tab("tab-pc", "この PC", Page::Pc, None))
-            .child(tab("tab-sources", "データ元", Page::Sources, None))
-            .when(dev, |d| {
+            .children(who.map(|t| div().text_size(u(12.5)).text_color(rgb(0xdfe9f2)).child(t)))
+            .when(self.developer(), |d| {
                 d.child(
                     div()
-                        .ml(u(10.))
-                        .pl(u(12.))
-                        .border_l_1()
-                        .border_color(rgb(pal::LINE))
-                        .text_size(u(fs::SM))
-                        .text_color(rgb(pal::SUB))
-                        .child("管理（開発者）"),
+                        .px(u(8.))
+                        .rounded(u(10.))
+                        .border_1()
+                        .border_color(on(0x59))
+                        .bg(on(0x1a))
+                        .text_size(u(fs::XS))
+                        .line_height(u(19.))
+                        .child("開発者"),
                 )
-                .child(tab("tab-fleet", "使用状況", Page::Fleet, (behind > 0).then(|| count_pill(behind.to_string()).into_any_element())))
-                .child(tab("tab-release", "配布", Page::Release, None))
-                .child(tab("tab-history", "使用の履歴", Page::History, None))
-                .child(tab("tab-roles", "権限", Page::Roles, None))
             })
+            .child(
+                div()
+                    .id("setClose")
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .justify_center()
+                    .ml(u(6.))
+                    .size(u(28.))
+                    .rounded(u(14.))
+                    .border_1()
+                    .border_color(on(0x80))
+                    .bg(on(0x14))
+                    .text_size(u(16.))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgba(0xffffff38)))
+                    .tooltip(tip("閉じる（Esc）"))
+                    .on_click(cx.listener(|me, _, w, cx| me.close(w, cx)))
+                    .child("×"),
+            )
+    }
+
+    /// 頁の並び（区分ごと）。区分は「だれのための物か」で分ける。
+    fn pages(&self) -> Vec<(&'static str, Vec<(Page, &'static str)>)> {
+        let mut out =
+            vec![("自分の PC", vec![(Page::Pc, "この PC")]), ("データ", vec![(Page::Sources, "データ元"), (Page::Convs, "変換表")])];
+        if self.developer() {
+            out.push((
+                "管理（開発者）",
+                vec![(Page::Release, "アプリの配布"), (Page::Fleet, "使用状況"), (Page::History, "使用の履歴"), (Page::Roles, "権限")],
+            ));
+        }
+        out
+    }
+
+    fn tabs(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let behind = self.fleet.as_ref().and_then(|f| f["counts"]["behind"].as_u64()).unwrap_or(0);
+        let tab = |p: Page, label: &'static str| {
+            let on = self.page == p;
+            // 書きかけの数・要更新の数
+            let pill = match p {
+                Page::Fleet if behind > 0 => Some(count_pill(behind.to_string())),
+                Page::Convs if self.conv.unsaved() > 0 => {
+                    Some(count_pill(self.conv.unsaved().to_string()).bg(rgb(pal::PINBG)).text_color(rgb(pal::PIN)))
+                }
+                _ => None,
+            };
+            let d = div()
+                .id(SharedString::from(format!("tab-{p:?}").to_lowercase()))
+                .relative()
+                .flex()
+                .items_center()
+                .text_size(u(14.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(if on { pal::ACC } else { pal::TXT }))
+                .cursor_pointer()
+                .on_click(cx.listener(move |me, _, _, cx| me.show(p, cx)))
+                .child(label)
+                .children(pill);
+            d.h(u(36.))
+                .pl(u(14.))
+                .pr(u(8.))
+                .rounded_r(u(7.))
+                .when(on, |d| d.bg(rgb(pal::ACCBG)).child(div().absolute().left_0().top_0().bottom_0().w(u(3.)).bg(rgb(pal::ACC))))
+                .when(!on, |d| d.hover(|s| s.bg(rgb(pal::SURFACE_4))))
+        };
+        let head = |t: &'static str| div().text_size(u(fs::XS)).text_color(rgb(pal::SUB)).font_weight(FontWeight::BOLD).child(t);
+        let groups = self.pages();
+        div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .w(u(if narrow(window) { 156. } else { 176. }))
+            .py(u(14.))
+            .px(u(8.))
+            .gap(u(2.))
+            .border_r_1()
+            .border_color(rgb(pal::LINE))
+            .children(groups.into_iter().enumerate().flat_map(|(i, (g, ps))| {
+                let h = head(g).pl(u(10.)).pb(u(4.)).when(i > 0, |d| d.pt(u(14.))).into_any_element();
+                std::iter::once(h).chain(ps.into_iter().map(|(p, l)| tab(p, l).into_any_element())).collect::<Vec<_>>()
+            }))
     }
 
     // ------------------------------------------------------------ この PC
@@ -618,10 +676,12 @@ impl SettingsWindow {
                         if self.developer() {
                             div()
                                 .flex()
+                                .flex_wrap()
+                                .max_w_full()
                                 .items_center()
                                 .gap(u(4.))
                                 .child(tag(Tag::Dev, "開発者"))
-                                .child(sub("版を置く・配る・使用状況の記録を消す・表示の初期値を決める"))
+                                .child(sub("版を配る・使用の記録を消す・初期値を決める"))
                         } else {
                             div().child("利用者")
                         },
@@ -713,7 +773,7 @@ impl SettingsWindow {
         card()
             .id("setIni")
             .child(sec("表示の初期値").when(developer, |d| d.child(tag(Tag::Dev, "開発者"))))
-            .child(sub("新しい PC と「表示設定を初期化」が使う表示項目です。各 PC で変えた表示はそのまま残ります。"))
+            .child(sub("新しい PC と「表示設定を初期化」が使います。各 PC で変えた表示は残ります。"))
             .child(
                 div()
                     .flex()
@@ -736,7 +796,8 @@ impl SettingsWindow {
                     div()
                         .flex()
                         .flex_wrap()
-                        .child(sub("決めた初期値は配布の置き場に置かれ、どの PC の「表示設定を初期化」にも使われます。"))
+                        .min_w_0()
+                        .child(sub("決めた初期値は配布の置き場に置き、どの PC の初期化にも使います。"))
                         .when(!shared, |d| {
                             d.child(div().font_weight(FontWeight::BOLD).text_size(u(13.)).child("いまは配布の置き場に届きません。"))
                         }),
@@ -814,13 +875,18 @@ impl Render for SettingsWindow {
         let body = match self.page {
             Page::Pc => self.pc_page(window, cx),
             Page::Sources => self.sources_page(window, cx),
+            Page::Convs => self.convs_page(window, cx),
             Page::Fleet => self.fleet_page(window, cx),
             Page::Release => self.release_page(window, cx),
             Page::History => self.hist_page(window, cx),
             Page::Roles => self.roles_page(window, cx),
         };
         // 保存の帯（変えてから保存する頁だけ。頁を送っても隠れない）
-        let foot = (self.page == Page::Sources).then(|| self.src_foot(cx));
+        let foot = match self.page {
+            Page::Sources => Some(self.src_foot(cx)),
+            Page::Convs => self.conv_foot(cx),
+            _ => None,
+        };
         let vw = f32::from(window.viewport_size().width);
         let vh = f32::from(window.viewport_size().height);
         // 大きさは決め打ち（頁を替えても変わらず、中だけが送られる）
@@ -847,54 +913,83 @@ impl Render for SettingsWindow {
                     .flex_col()
                     .w(u(w))
                     .h(u(h))
-                    .bg(rgb(pal::PANE))
+                    .bg(rgb(pal::SURFACE_2))
                     .rounded(u(12.))
                     .shadow_lg()
                     .overflow_hidden()
                     .text_size(u(13.5))
                     .occlude()
                     .child(self.head(cx))
-                    .child(self.tabs(cx))
                     .child(
-                        div()
-                            .relative()
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .min_h_0()
-                            .child(
-                                div()
-                                    .id("setBody")
-                                    .flex_1()
-                                    .min_h_0()
-                                    .overflow_y_scroll()
-                                    .track_scroll(&self.scroll)
-                                    .px(u(22.))
-                                    .pt(u(18.))
-                                    // 下に保存の帯がある頁は、帯が余白の代わりになる
-                                    .pb(u(if foot.is_some() { 4. } else { 18. }))
-                                    .child(div().flex().flex_col().gap(u(14.)).child(body)),
-                            )
-                            // 下に続きがあると分かるように（ほかの一覧と同じ棒）
-                            .children(crate::widgets::vbar_auto(&self.scroll).1),
-                    )
-                    .children(foot),
+                        div().flex().flex_1().min_h_0().child(self.tabs(window, cx)).child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .flex_1()
+                                .min_w_0()
+                                .min_h_0()
+                                .child(
+                                    div()
+                                        .relative()
+                                        .flex()
+                                        .flex_col()
+                                        .flex_1()
+                                        .min_h_0()
+                                        .child(
+                                            div()
+                                                .id("setBody")
+                                                .flex_1()
+                                                .min_h_0()
+                                                .overflow_y_scroll()
+                                                .track_scroll(&self.scroll)
+                                                .px(u(18.))
+                                                .pt(u(16.))
+                                                // 下に保存の帯がある頁は、帯が余白の代わりになる
+                                                .pb(u(if foot.is_some() { 8. } else { 18. }))
+                                                .child(div().flex().flex_col().gap(u(14.)).child(body)),
+                                        )
+                                        // 下に続きがあると分かるように（ほかの一覧と同じ棒）
+                                        .children(crate::widgets::vbar_auto(&self.scroll).1),
+                                )
+                                .children(foot),
+                        ),
+                    ),
             )
             .into_any_element()
     }
 }
 
+/// 測る道具（examples/flashbench.rs）が、手で押すのと同じ道で頁を動かす: 設定を開く・配布の頁を出す・ZIP を置く・読み直す・閉じる。
+pub fn drive(step: &str, zip: &std::path::Path, cx: &mut App) {
+    views(cx).settings.update(cx, |s, cx| match step {
+        "open" => {
+            s.open = true;
+            cx.notify();
+        }
+        "release" => s.show(Page::Release, cx),
+        "fleet" => s.show(Page::Fleet, cx),
+        "place" => s.place_file(zip.to_path_buf(), cx),
+        "reload" => s.load_release(cx),
+        _ => {
+            s.open = false;
+            cx.notify();
+        }
+    });
+}
+
+/// 頁 page を開く（撮影の場面）。
+fn open_at(page: Page, cx: &mut App) {
+    let s = views(cx).settings;
+    s.update(cx, |s, cx| {
+        s.open = true;
+        s.shown = true;
+        s.load_me(cx);
+        s.show(page, cx);
+    });
+}
+
 /// 撮影の場面（examples/shoot.rs が撮る）。
 pub fn scenes() -> Vec<Scene> {
-    fn open_at(page: Page, cx: &mut App) {
-        let s = views(cx).settings;
-        s.update(cx, |s, cx| {
-            s.open = true;
-            s.shown = true;
-            s.load_me(cx);
-            s.show(page, cx);
-        });
-    }
     fn sources(lot: bool, cx: &mut App) {
         open_at(Page::Sources, cx);
         views(cx).settings.update(cx, |_, cx| {
@@ -914,7 +1009,7 @@ pub fn scenes() -> Vec<Scene> {
             .detach()
         });
     }
-    vec![
+    let mut out = vec![
         Scene { name: "settings", run: |_, cx| open_at(Page::Pc, cx), settle_ms: 900 },
         Scene {
             name: "settings-housekeep",
@@ -929,6 +1024,11 @@ pub fn scenes() -> Vec<Scene> {
         Scene { name: "settings-sources-lot", run: |_, cx| sources(true, cx), settle_ms: 2200 },
         Scene { name: "fleet", run: |_, cx| open_at(Page::Fleet, cx), settle_ms: 900 },
         Scene { name: "release", run: |_, cx| open_at(Page::Release, cx), settle_ms: 1200 },
+        // ZIP を置いている所・置いた後・まだたどっている所・届かない所
+        Scene { name: "release-place", run: |_, cx| release::demo("place", cx), settle_ms: 1400 },
+        Scene { name: "release-placed", run: |_, cx| release::demo("placed", cx), settle_ms: 1400 },
+        Scene { name: "release-wait", run: |_, cx| release::demo("wait", cx), settle_ms: 1400 },
+        Scene { name: "release-lost", run: |_, cx| release::demo("lost", cx), settle_ms: 1400 },
         Scene { name: "settings-history", run: |_, cx| open_at(Page::History, cx), settle_ms: 900 },
         Scene { name: "settings-roles", run: |_, cx| open_at(Page::Roles, cx), settle_ms: 1200 },
         // 共有の名簿が消え、この PC の写しで決めている
@@ -950,7 +1050,9 @@ pub fn scenes() -> Vec<Scene> {
             },
             settle_ms: 1200,
         },
-    ]
+    ];
+    out.extend(convs::scenes());
+    out
 }
 
 #[cfg(test)]

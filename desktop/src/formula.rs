@@ -24,7 +24,7 @@
 
 use regex::Regex;
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 /// 長すぎる式は読めないので入口で断る（2000 字。表示ルールを式へ変換すると 400 字を超えることがある）。
@@ -216,7 +216,7 @@ pub fn truthy(v: &V) -> bool {
 }
 
 /// 表示ルールの比べ方の数の読み方（緩い: 前後の空白・3 桁区切り・先頭のゼロ・「+」を許す）。
-fn loose_num(v: &V) -> Option<f64> {
+pub fn loose_num(v: &V) -> Option<f64> {
     let t = js_trim(&text_of(v)).replace(',', "");
     if t.is_empty() {
         return None;
@@ -677,7 +677,7 @@ pub const SIGS: &[(&str, &str, &str)] = &[
     ("cmp", "a, b", "比べる（数に読めれば数で・-1／0／1）"),
     ("startswith", "x, 字", "字で始まるか"),
     ("endswith", "x, 字", "字で終わるか"),
-    ("conv", "'変換表', 値…", "変換表で読み替える（マスタ「変換表」）"),
+    ("conv", "'変換表', 値…", "変換表で読み替える（設定の「変換表」）"),
     ("count", "x, 字", "字が何回出てくるか"),
     ("regcount", "x, 正規表現", "正規表現に合う所の数"),
     ("lenb", "x", "バイト数（全角 2・半角 1）"),
@@ -1049,7 +1049,7 @@ fn too_long() -> String {
 }
 
 /// 全角の英数記号・空白を半角へ（NFKC の決まりのうち、検査の値に出る物: 全角の英数記号・全角の空白は半角へ、半角カナは全角カナへ）。
-fn hankaku(s: &str) -> String {
+pub fn hankaku(s: &str) -> String {
     const KANA: &str =
         "。「」、・ヲァィゥェォャュョッーアイウエオカキクケコサシスセソタチツテトナニヌネノハヒフヘホマミムメモヤユヨラリルレロワン";
     let kana: Vec<char> = KANA.chars().collect();
@@ -1117,6 +1117,7 @@ fn call(name: &str, a: &[V]) -> Result<V, String> {
         "upper" => V::Str(t0().to_uppercase()),
         "lower" => V::Str(t0().to_lowercase()),
         "concat" => V::Str(a.iter().map(text_of).collect()),
+        "conv" => crate::conversions::conv(a),
         "coalesce" => a.iter().find(|v| !matches!(v, V::Null) && **v != V::s("")).cloned().unwrap_or(V::s("")),
         "mid" => {
             let t = u16s(&t0());
@@ -1180,7 +1181,6 @@ fn call(name: &str, a: &[V]) -> Result<V, String> {
         "endswith" => bool_v(u16s(&t0()).ends_with(&u16s(&text_of(&a[1])))),
         "hankaku" => V::Str(hankaku(&t0())),
         // 変換表（マスタ）は DefectTrace には無い（LotScope だけ）。表が無いときは空（その行だけ空にする決まりと同じ）
-        "conv" => V::Null,
         "padleft" => {
             let t = u16s(&t0());
             let n = num_of(&a[1]).unwrap_or(0.0).clamp(0.0, 64.0).trunc() as usize;
@@ -1599,10 +1599,12 @@ pub const SELF_KEY: &str = "この列";
 /// 品質データの SQL の関数（並べ替え・絞り込みを計算列でする。quality::sql）が、この 1 か所を通る（同じ行は同じ答え）。
 /// - [名前] は 元の列 → 表示名 → 式を持つ列（その式を元の値で 1 段だけ計算。輪にならないように）の順に引く
 /// - 式を持つ列そのもの（selfc）は元の値のまま: 元の列を作り替える式の [その列] と [この列] は、作り替える前の値
+/// - 変換表が自動で読み替えた列（veiled）は、見せる値だけが変わる: ほかの式の [その列] は元の値
 #[derive(Clone, Debug, Default)]
 pub struct Calc {
     formulas: HashMap<String, String>,
     by_name: HashMap<String, String>,
+    veiled: HashSet<String>,
 }
 
 /// 行の値を引く口（その列が行に無ければ None。無い列は表示名として引き直す）。
@@ -1617,7 +1619,18 @@ impl Calc {
         Calc {
             formulas: formulas.into_iter().map(|(c, f)| (c.clone(), f.clone())).collect(),
             by_name: names.into_iter().map(|(c, n)| (n.clone(), c.clone())).collect(),
+            veiled: HashSet::new(),
         }
+    }
+    /// 変換表が自動で当たる列を足す。
+    pub fn dress(mut self, auto: &[crate::conversions::Dress]) -> Calc {
+        for d in auto {
+            self.formulas.insert(d.column.clone(), d.formula.clone());
+            if d.add.is_none() {
+                self.veiled.insert(d.column.clone());
+            }
+        }
+        self
     }
     pub fn formula(&self, c: &str) -> &str {
         self.formulas.get(c).map(String::as_str).unwrap_or("")
@@ -1642,7 +1655,7 @@ impl Calc {
             if Some(key) == selfc {
                 return get(key).unwrap_or(V::Null);
             }
-            if self.has(key) {
+            if self.has(key) && !self.veiled.contains(key) {
                 if let Some(c) = compiled(self.formula(key)) {
                     return c.run(&|k2: &str| get(k2).unwrap_or(V::Null));
                 }
@@ -1680,7 +1693,7 @@ impl Calc {
                 continue;
             }
             let k = resolve(&name);
-            if src.contains(&k) && (!self.has(&k) || k == c) {
+            if src.contains(&k) && (!self.has(&k) || k == c || self.veiled.contains(&k)) {
                 push(&mut out, k);
                 continue;
             }

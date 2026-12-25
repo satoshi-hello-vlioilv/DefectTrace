@@ -10,6 +10,7 @@ pub mod classify;
 pub mod clipboard;
 pub mod compare;
 pub mod config;
+pub mod conversions;
 pub mod dat;
 pub mod distribute;
 pub mod filters;
