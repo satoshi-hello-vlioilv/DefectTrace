@@ -78,6 +78,8 @@ pub struct PosView {
     failed: usize,
     err: Option<String>,
     asked: usize,
+    /// 読んだときの、通った設備での絞り込みと並び
+    sig: String,
     again: bool,
     side: Option<i64>,
     kind: Option<String>,
@@ -107,6 +109,7 @@ impl PosView {
             failed: 0,
             err: None,
             asked: 0,
+            sig: String::new(),
             again: false,
             side: None,
             kind: None,
@@ -131,12 +134,14 @@ impl PosView {
     }
 
     /// 表の範囲のロットを読む（同じ範囲を読んであれば何もしない）。
-    pub(super) fn show(&mut self, scope: &Scope, lots: &[LotRef], cx: &mut Context<Self>) {
-        if self.scope == scope.path && self.asked == lots.len() && self.err.is_none() {
+    /// lots … 新しい順（通った設備で絞っていれば、その作業の順）・sig … 絞り込みの印
+    pub(super) fn show(&mut self, scope: &Scope, lots: &[LotRef], sig: &str, cx: &mut Context<Self>) {
+        if self.scope == scope.path && self.asked == lots.len() && self.sig == sig && self.err.is_none() {
             return;
         }
         (self.scope, self.eq) = (scope.path.clone(), scope.eq.clone());
         self.asked = lots.len();
+        self.sig = sig.into();
         self.gen += 1;
         let gen = self.gen;
         self.lots.clear();
@@ -146,7 +151,9 @@ impl PosView {
         self.rebuild();
         // 新しい方から読む（開いてすぐ、いまの様子が見える）
         let mut all: Vec<(String, String)> = lots.iter().map(|l| (l.name.clone(), l.path.clone())).collect();
-        all.sort_by(|a, b| b.0.cmp(&a.0));
+        if sig.is_empty() {
+            all.sort_by(|a, b| b.0.cmp(&a.0));
+        }
         let a = api(cx);
         let cols = json!([{"file": "@pos", "key": "*"}, super::trend::lot_no_col(cx)]);
         let again = std::mem::take(&mut self.again);

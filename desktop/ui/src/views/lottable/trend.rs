@@ -4,6 +4,7 @@
 //! 棒を押すと、1 ロットならそのロットを開き、まとまりならその中のロットを並べる（上の道で戻る）。
 //! 分類の色は検査計の設定の色（画面のどこでも同じ）。設備・材質は、隣り合う色を見分けられる決まった順の色。
 
+use super::work::Work;
 use super::{LotRef, Scope};
 use crate::api::{api, q};
 use crate::model::{fmt_n, model, Lot, Mode};
@@ -12,12 +13,12 @@ use crate::theme::{css_color, fs, mono_font, pal, u};
 use crate::views::map::data::shape_of;
 use crate::views::map::draw::{paint_mark, text};
 use crate::views::{pins, views};
-use crate::widgets::{btn_link, empty, hbar, hint, seg, seg_btn, tip, BAR_GUTTER};
-use dt_core::trend::{build, kinds_of, Bin, By, Lot as TLot, Metric, Part, Split, Trend, REST};
+use crate::widgets::{btn_link, empty, hbar, hint, seg, seg_btn, select_box, select_field, select_opt, tip, BAR_GUTTER};
+use dt_core::trend::{build, classes, kinds_of, Bin, By, Lot as TLot, Metric, Part, Split, Trend, REST};
 use gpui::prelude::*;
 use gpui::{
-    canvas, div, fill, point, px, rgb, size, AnyElement, App, Bounds, ClickEvent, Context, FontWeight, Hsla, MouseMoveEvent, PathBuilder,
-    Pixels, Point, ScrollHandle, SharedString, Task, TextAlign, Window,
+    canvas, div, fill, point, px, rgb, size, AnyElement, App, Bounds, ClickEvent, Context, Div, Entity, FontWeight, Hsla, MouseMoveEvent,
+    PathBuilder, Pixels, Point, ScrollHandle, SharedString, Stateful, Subscription, Task, TextAlign, Window,
 };
 use serde_json::{json, Value};
 use std::cell::{Cell, RefCell};
@@ -37,12 +38,22 @@ const AVG_W: f32 = 48.0;
 const BAR_MAX: f32 = 24.0;
 const SLOT_MIN: f32 = 9.0;
 const SLOT_MAX: f32 = 110.0;
+/// 名前を 2 段に互い違いに置けば、全部の名前が入る幅
+const SLOT_NAME: f32 = 19.0;
+/// 横に並べる棒 1 本の最小の太さ
+const BAR_MIN: f32 = 5.0;
 /// 棒がこの数までなら、全部の棒に値を添える
 const LABEL_ALL: usize = 8;
 
-const BYS: [(&str, &str, By); 4] =
-    [("lot", "ロット", By::Lot), ("day", "日", By::Day), ("week", "週", By::Week), ("month", "月", By::Month)];
-const SPLITS: [(&str, &str, Split); 3] = [("kind", "分類", Split::Kind), ("eq", "設備", Split::Eq), ("mat", "材質", Split::Material)];
+const BYS: [(&str, &str, By); 5] = [
+    ("lot", "ロット", By::Lot),
+    ("day", "日", By::Day),
+    ("week", "週", By::Week),
+    ("month", "月", By::Month),
+    ("machine", "設備ごと", By::Machine),
+];
+const SPLITS: [(&str, &str, Split); 4] =
+    [("kind", "分類", Split::Kind), ("eq", "検査した設備", Split::Eq), ("mat", "材質", Split::Material), ("own", "工程・実績", Split::Own)];
 const METRICS: [(&str, &str, Metric); 3] =
     [("count", "件数", Metric::Count), ("lot", "1 ロットあたり", Metric::PerLot), ("km", "1 km あたり", Metric::PerKm)];
 
@@ -91,10 +102,25 @@ pub struct TrendView {
     /// 作り直した後の最初の描画で、新しい側（右の端）を出す
     to_end: Rc<Cell<bool>>,
     task: Option<Task<()>>,
+    /// 設備の履歴（通った設備での絞り込み・並び・分け方）
+    work: Entity<Work>,
+    /// 図を作った履歴の版（Work::ver）
+    work_ver: u64,
+    /// 「通った設備」で分けるときの工程（None: 選んだ設備か、2 台以上に分かれる最初の工程）
+    group: Option<String>,
+    menu: bool,
+    _sub: Subscription,
 }
 
 impl TrendView {
-    pub fn new(cx: &mut Context<Self>) -> Self {
+    pub fn new(work: Entity<Work>, cx: &mut Context<Self>) -> Self {
+        let sub = cx.observe(&work, |me: &mut Self, w, cx| {
+            // 索引作りの進みだけなら作り直さない（見ている所・指している棒を動かさない）
+            if me.work_ver != w.read(cx).ver {
+                me.rebuild(cx);
+            }
+            cx.notify();
+        });
         let find = |k: &str| pref::<String>(cx, k).unwrap_or_default();
         let split = SPLITS.iter().find(|s| s.0 == find("trendSplit")).map_or(Split::Kind, |s| s.2);
         let metric = METRICS.iter().find(|s| s.0 == find("trendMetric")).map_or(Metric::Count, |s| s.2);
@@ -119,6 +145,11 @@ impl TrendView {
             scroll: ScrollHandle::new(),
             to_end: Rc::new(Cell::new(true)),
             task: None,
+            work_ver: 0,
+            work,
+            group: None,
+            menu: false,
+            _sub: sub,
         }
     }
 
@@ -166,7 +197,7 @@ impl TrendView {
             let n = all.len();
             let _ = this.update(cx, |me, cx| {
                 me.total = n;
-                me.rebuild();
+                me.rebuild(cx);
                 cx.notify();
             });
             for chunk in all.chunks(BATCH) {
@@ -191,7 +222,9 @@ impl TrendView {
                             }
                         }
                     }
-                    me.rebuild();
+                    let nos: Vec<(String, String)> = me.lots.iter().map(|l| (l.path.clone(), l.lot_no.clone())).collect();
+                    me.work.clone().update(cx, |w, cx| w.ask(nos, cx));
+                    me.rebuild(cx);
                     cx.notify();
                     true
                 });
@@ -241,14 +274,31 @@ impl TrendView {
                 material: "A5182".into(),
                 len_m: Some(2000.0 + r(3) as f64 * 150.0),
                 kinds: ks.collect(),
+                ..Default::default()
             });
         }
+        self.asked = self.lots.len();
+        // 前の工程（冷間圧延）の CM3 を通ったロットは、汚れが多い（設備で比べると目に入るか）
+        for (i, l) in self.lots.iter_mut().enumerate() {
+            if dt_core::quality::sample::passed(i as u64, 3) == "CM3" {
+                l.kinds[0].n = l.kinds[0].n * 5 / 2;
+            }
+        }
+        let nos: Vec<(String, String)> = self.lots.iter().map(|l| (l.path.clone(), l.lot_no.clone())).collect();
+        self.work.clone().update(cx, |w, cx| w.ask(nos, cx));
         (self.total, self.failed, self.by) = (self.lots.len(), 0, Some(By::Day));
-        self.rebuild();
+        self.rebuild(cx);
         // 61 本目の棒の上（縦軸の字 38.5px と右の余白 AVG_W を除いた幅に 86 本）
         let b = self.scroll.bounds();
         let x = b.left() + px(38.5) + (b.size.width - px(38.5 + AVG_W)) * (60.5 / 86.0);
         self.hover = Some((60, point(x, b.center().y)));
+        cx.notify();
+    }
+
+    /// 撮影: 横の区切りと分け方を決める
+    pub(super) fn demo(&mut self, by: By, split: Split, metric: Metric, cx: &mut Context<Self>) {
+        (self.by, self.split, self.metric) = (Some(by), split, metric);
+        self.rebuild(cx);
         cx.notify();
     }
 
@@ -260,22 +310,58 @@ impl TrendView {
         }
     }
 
-    fn picked(&self) -> Vec<TLot> {
-        match &self.drill {
-            Some((_, ps)) => self.lots.iter().filter(|l| ps.contains(&l.path)).cloned().collect(),
-            None => self.lots.clone(),
+    /// 出すロット（棒から降りた物・通った設備で絞った物）。時刻は並び（作業の順なら選んだ設備の作業開始）に合わせる
+    fn picked(&self, cx: &App) -> Vec<TLot> {
+        let w = self.work.read(cx);
+        let mut ls: Vec<TLot> = self
+            .lots
+            .iter()
+            .filter(|l| w.passes(&l.path))
+            .map(|l| TLot { name: w.time_name(&l.path, &l.name), via: w.via(&l.path), ..l.clone() })
+            .collect();
+        if self.split == Split::Own {
+            let own: Vec<String> = match (&w.value, self.group_now(cx)) {
+                (Some(_), _) => {
+                    classes(&ls.iter().map(|l| w.key_op(&l.path).map(|o| o.val.clone()).unwrap_or_default()).collect::<Vec<_>>())
+                }
+                (None, Some(g)) => ls.iter().map(|l| w.eq_in(&l.path, g)).collect(),
+                _ => vec![],
+            };
+            for (l, o) in ls.iter_mut().zip(own) {
+                l.own = o;
+            }
         }
+        // 棒から降りるのは、値の段（200〜300 など）を決めた後（降りる前と段が変わらないように）
+        if let Some(d) = &self.drill {
+            ls.retain(|l| d.1.contains(&l.path));
+        }
+        ls
     }
 
-    fn rebuild(&mut self) {
+    /// 「通った設備」で分ける工程の番号（決めた物 → いま選んでいる設備の工程 → 2 台以上に分かれる最初の工程）
+    fn group_now(&self, cx: &App) -> Option<usize> {
+        let w = self.work.read(cx);
+        let mine = self.group.as_ref().and_then(|g| w.groups.iter().position(|x| x.0 == *g));
+        let on = || w.on.last().and_then(|e| w.group_at(e));
+        let varied = || {
+            (0..w.groups.len()).find(|&g| {
+                let kinds: HashSet<String> = self.lots.iter().map(|l| w.eq_in(&l.path, g)).filter(|e| !e.is_empty()).collect();
+                kinds.len() > 1
+            })
+        };
+        mine.or_else(on).or_else(varied).or((!w.groups.is_empty()).then_some(0))
+    }
+
+    fn rebuild(&mut self, cx: &App) {
         self.hover = None;
         self.to_end.set(true);
-        self.trend = (!self.lots.is_empty()).then(|| Arc::new(build(&self.picked(), self.by_now(), self.split)));
+        self.work_ver = self.work.read(cx).ver;
+        self.trend = (!self.lots.is_empty()).then(|| Arc::new(build(&self.picked(cx), self.by_now(), self.split)));
     }
 
     fn click(&mut self, i: usize, cx: &mut Context<Self>) {
         let Some(t) = self.trend.clone() else { return };
-        let ls = self.picked();
+        let ls = self.picked(cx);
         let Some(b) = t.bins.get(i) else { return };
         match &b.lots[..] {
             [] => {}
@@ -288,29 +374,112 @@ impl TrendView {
             }
             many => {
                 self.drill = Some((b.label.clone(), many.iter().map(|&k| ls[k].path.clone()).collect()));
-                self.rebuild();
+                self.rebuild(cx);
                 cx.notify();
             }
         }
     }
 
+    /// 「通った設備」で分けるときの、分ける物の欄（工程ごとの設備・選んだ設備の実績の項目）
+    fn own_box(&self, window: &Window, cx: &mut Context<Self>) -> Div {
+        let (groups, columns, value, eq) = {
+            let w = self.work.read(cx);
+            (w.groups.clone(), w.columns.clone(), w.value.clone(), w.on.last().cloned())
+        };
+        let g = self.group_now(cx);
+        let label = match (&value, g.and_then(|g| groups.get(g))) {
+            (Some(v), _) => format!("{} の {v}", eq.clone().unwrap_or_default()),
+            (None, Some(x)) => format!("{}の設備", x.0),
+            _ => "—".into(),
+        };
+        let head = |t: String| {
+            div()
+                .id(SharedString::from(format!("tr-own-h:{t}")))
+                .px(u(8.))
+                .pt(u(6.))
+                .pb(u(2.))
+                .text_size(u(fs::XS))
+                .font_weight(FontWeight::BOLD)
+                .text_color(rgb(pal::SUB))
+                .child(t)
+        };
+        let mut opts: Vec<Stateful<Div>> = vec![head("工程ごとの設備".into())];
+        for (i, x) in groups.iter().enumerate() {
+            let name = x.0.clone();
+            opts.push(select_opt(("tr-own-g", i), x.0.clone(), value.is_none() && g == Some(i)).on_click(cx.listener(
+                move |me, _, _, cx| {
+                    me.group = Some(name.clone());
+                    me.menu = false;
+                    me.off.clear();
+                    me.work.clone().update(cx, |w, cx| w.pick_value(None, cx));
+                    me.rebuild(cx);
+                    cx.notify();
+                },
+            )));
+        }
+        match eq {
+            Some(eq) => {
+                opts.push(head(format!("{eq} の実績の項目")));
+                for (i, c) in columns.iter().enumerate() {
+                    let k = c.clone();
+                    opts.push(select_opt(("tr-own-c", i), c.clone(), value.as_ref() == Some(c)).on_click(cx.listener(
+                        move |me, _, _, cx| {
+                            me.menu = false;
+                            me.off.clear();
+                            me.work.clone().update(cx, |w, cx| w.pick_value(Some(k.clone()), cx));
+                            cx.notify();
+                        },
+                    )));
+                }
+            }
+            None => opts.push(head("（通った設備を選ぶと、その実績の項目でも分けられます）".into())),
+        }
+        let me = cx.entity();
+        select_field(
+            window,
+            select_box("trOwn", label, 170., self.menu).on_click(cx.listener(|me, _, _, cx| {
+                me.menu = !me.menu;
+                cx.notify();
+            })),
+            self.menu,
+            "trOwnList",
+            220.,
+            opts,
+            move |_, cx| {
+                me.update(cx, |me, cx| {
+                    me.menu = false;
+                    cx.notify();
+                })
+            },
+        )
+    }
+
     // ------------------------------------------------------------ 描く
-    fn bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn bar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // 狭いときは言葉を詰めて、1 段に収める
+        let short = window.viewport_size().width < u(1400.);
         let lab = |t: &'static str| div().text_size(u(fs::SM)).text_color(rgb(pal::SUB)).whitespace_nowrap().child(t);
         let grp = || div().flex().flex_none().items_center().gap(u(6.));
         let now = self.by_now();
         let drilled = self.drill.is_some();
-        let by = seg().children(BYS.iter().enumerate().map(|(i, &(k, name, v))| {
+        // 作業実績のデータ元が無い間は、履歴を使う選びを出さない
+        let any = self.work.read(cx).any == Some(true);
+        let by_work = self.work.read(cx).by_work && self.work.read(cx).picked();
+        let by = seg().children(BYS.iter().filter(|b| any || b.2 != By::Machine).enumerate().map(|(i, &(k, name, v))| {
             seg_btn(SharedString::from(format!("tr-by-{k}")), name, now == v).when(i == 0, |d| d.border_l_0()).on_click(cx.listener(
                 move |me, _, _, cx| {
                     me.drill = None;
                     me.by = Some(v);
-                    me.rebuild();
+                    // 通るロットの数は設備で違うので、件数のままでは比べられない
+                    if v == By::Machine && me.metric == Metric::Count {
+                        me.metric = Metric::PerLot;
+                    }
+                    me.rebuild(cx);
                     cx.notify();
                 },
             ))
         }));
-        let split = seg().children(SPLITS.iter().enumerate().map(|(i, &(k, name, v))| {
+        let split = seg().children(SPLITS.iter().filter(|s| any || s.2 != Split::Own).enumerate().map(|(i, &(k, name, v))| {
             seg_btn(SharedString::from(format!("tr-sp-{k}")), name, self.split == v)
                 .when(i == 0, |d| d.border_l_0())
                 .when(v == Split::Eq, |d| d.tooltip(tip("ほかの設備の、同じ年・月・日のロットも読んで比べる")))
@@ -318,11 +487,12 @@ impl TrendView {
                     me.split = v;
                     me.off.clear();
                     set_pref(cx, "trendSplit", k);
-                    me.rebuild();
+                    me.rebuild(cx);
                     cx.notify();
                 }))
         }));
         let metric = seg().children(METRICS.iter().enumerate().map(|(i, &(k, name, v))| {
+            let name = if short && v != Metric::Count { unit(v) } else { name };
             seg_btn(SharedString::from(format!("tr-me-{k}")), name, self.metric == v)
                 .when(i == 0, |d| d.border_l_0())
                 .when(v == Metric::PerKm, |d| d.tooltip(tip("検査長 1 km あたりの欠陥数（検査長の分からないロットは除く）")))
@@ -338,13 +508,27 @@ impl TrendView {
             .flex_none()
             .flex_wrap()
             .items_center()
-            .gap_x(u(16.))
+            .gap_x(u(if short { 10. } else { 16. }))
             .gap_y(u(6.))
             .px(u(12.))
             .py(u(8.))
-            .child(grp().child(lab("横の区切り")).child(by))
-            .child(grp().child(lab("縦の数")).child(metric))
-            .child(grp().child(lab("色で分ける")).child(split))
+            .child(
+                grp()
+                    .child(lab(match (short, by_work) {
+                        (true, true) => "作業順",
+                        (true, _) => "横",
+                        (_, true) => "横の区切り（作業の順）",
+                        _ => "横の区切り",
+                    }))
+                    .child(by),
+            )
+            .child(grp().child(lab(if short { "縦" } else { "縦の数" })).child(metric))
+            .child(
+                grp()
+                    .child(lab(if short { "色" } else { "色で分ける" }))
+                    .child(split)
+                    .when(any && self.split == Split::Own, |d| d.child(self.own_box(window, cx))),
+            )
             .child(div().flex_1())
             .when(done < self.total, |d| {
                 d.child(div().text_color(rgb(pal::ACC)).font_weight(FontWeight::BOLD).whitespace_nowrap().child(format!(
@@ -371,7 +555,7 @@ impl TrendView {
                         .gap(u(8.))
                         .child(btn_link("tr-back", "‹ 範囲の全体へ戻る").text_color(rgb(pal::ACC)).on_click(cx.listener(|me, _, _, cx| {
                             me.drill = None;
-                            me.rebuild();
+                            me.rebuild(cx);
                             cx.notify();
                         })))
                         .child(div().font_weight(FontWeight::BOLD).child(format!("{name} のロット"))),
@@ -420,7 +604,10 @@ impl TrendView {
         let (hit, h2, h3) = (self.hit.clone(), self.hit.clone(), self.hit.clone());
         let (shown, metric, hover) = (self.shown(&t), self.metric, self.hover.map(|h| h.0));
         // 多いときは横に送る（棒を細くしすぎて、指せない・読めない にしない）。初めは新しい側を出し、縦軸と平均の字は送っても残す
-        let min_w = 70.0 + t.bins.len() as f32 * SLOT_MIN;
+        // 設備ごとの棒は、名前を間引かずに全部出せる幅を取る
+        let slot = if self.by_now() == By::Machine { SLOT_NAME } else { SLOT_MIN };
+        let slot = if t.apart(metric) { slot.max(shown.len() as f32 * BAR_MIN + 6.0) } else { slot };
+        let min_w = 70.0 + t.bins.len() as f32 * slot;
         if self.to_end.get() {
             let (s, to_end) = (self.scroll.clone(), self.to_end.clone());
             window.on_next_frame(move |w, _| {
@@ -469,7 +656,8 @@ impl TrendView {
         let (i, at) = self.hover?;
         let b = t.bins.get(i)?;
         let shown = self.shown(t);
-        let mut rows: Vec<(usize, f64)> = shown.iter().filter_map(|&k| Some((k, b.value(k, self.metric)?))).filter(|x| x.1 > 0.0).collect();
+        let mut rows: Vec<(usize, f64)> =
+            shown.iter().filter_map(|&k| Some((k, b.value(k, self.metric)?))).filter(|x| x.1 > 0.0 || t.apart(self.metric)).collect();
         rows.sort_by(|a, b| b.1.total_cmp(&a.1));
         let act = match b.lots.len() {
             0 => "ロットはありません",
@@ -500,8 +688,12 @@ impl TrendView {
             .shadow_lg()
             .text_size(u(fs::SM))
             .child(div().font_weight(FontWeight::BOLD).text_size(u(fs::MD)).child(b.label.clone()))
-            .child(line(None, format!("合計（{}）", unit(self.metric)), total, true))
-            .children(rows.into_iter().map(|(k, v)| line(Some(k), t.series[k].name.clone(), num(v), false)))
+            .child(line(None, format!("{}（{}）", if t.apart(self.metric) { "全体" } else { "合計" }, unit(self.metric)), total, true))
+            .children(rows.into_iter().map(|(k, v)| {
+                let name = &t.series[k].name;
+                // 割る数が物ごとに違うので、ロットの数も添える（少ないロットの高い数に惑わされないように）
+                line(Some(k), if t.apart(self.metric) { format!("{name}（{} ロット）", b.lots_by[k]) } else { name.clone() }, num(v), false)
+            }))
             .child(div().text_color(rgb(pal::SUB)).child(foot(b)))
             .child(div().text_color(rgb(pal::SUB)).text_size(u(fs::XS)).child(act));
         let left = at.x > self.scroll.bounds().center().x;
@@ -586,11 +778,37 @@ fn step(max: f64) -> f64 {
     [1.0, 2.0, 5.0, 10.0].iter().map(|k| k * p).find(|s| *s >= raw - 1e-12).unwrap_or(raw)
 }
 
+/// 名前を重ねずに置く段（0・1）: 設備は、1 つでも隣と重なるなら全部を互い違いに（まばらに段が落ちると、違いがあるように見えるため）
+fn turns(at: &[(f32, f32)]) -> Vec<usize> {
+    let hit = at.windows(2).any(|p| p[0].0 + p[0].1 / 2.0 > p[1].0 - p[1].1 / 2.0);
+    (0..at.len()).map(|i| if hit { i % 2 } else { 0 }).collect()
+}
+
+/// 名前を重ねずに置く段（0・1）: 工程は、前の名前と重なるときだけ下の段へ。at: 真ん中の位置と幅
+fn lanes(at: impl Iterator<Item = (f32, f32)>) -> Vec<usize> {
+    let mut end = [f32::MIN; 2];
+    at.map(|(mid, w)| {
+        let row = usize::from(end[0] > mid - w / 2.0 && end[1] <= end[0]);
+        end[row] = mid + w / 2.0;
+        row
+    })
+    .collect()
+}
+
+/// 棒の上の値（目盛りの線に字が重ならないよう、字の地を敷く）
+fn value_label(window: &mut Window, cx: &mut App, v: f64, top: Point<Pixels>) {
+    let t = num(v);
+    let half = px(t.chars().count() as f32 * 4.0 + 2.0);
+    window.paint_quad(fill(Bounds::new(point(top.x - half, top.y - px(17.)), size(half * 2., px(15.))), rgb(pal::PANE)));
+    text(window, cx, &t, point(top.x, top.y - px(5.)), rgb(pal::TXT).into(), true, TextAlign::Center)
+}
+
 fn paint(b: Bounds<Pixels>, t: &Trend, shown: &[usize], metric: Metric, hover: Option<usize>, window: &mut Window, cx: &mut App) -> Hit {
     const TOP: f32 = 26.0;
-    // ロットごとの棒は、名前（時刻）の下に日付の段を足す
-    let days = t.bins.first().is_some_and(|b| b.short.contains(':'));
-    let bot = if days { 40.0 } else { 24.0 };
+    // ロットごとの棒は日付、設備ごとの棒は工程の名前を、下の段にまとめて出す
+    let days = t.bins.first().is_some_and(|b| !b.group.is_empty());
+    // 工程の名前は 1 台だけの幅より長いことがあるので、区切りの線は設備の名前の段まで
+    let by_day = t.bins.first().is_some_and(|b| b.short.contains(':'));
     let (w, h) = (f32::from(b.size.width), f32::from(b.size.height));
     let n = t.bins.len();
     if n == 0 || w < 80.0 || h < 80.0 {
@@ -601,7 +819,9 @@ fn paint(b: Bounds<Pixels>, t: &Trend, shown: &[usize], metric: Metric, hover: O
     let sub: Hsla = rgb(pal::SUB).into();
     let txt: Hsla = rgb(pal::TXT).into();
     let vals: Vec<Option<f64>> = t.bins.iter().map(|b| b.total(shown, metric)).collect();
-    let top = vals.iter().flatten().copied().fold(0.0, f64::max);
+    let apart = t.apart(metric);
+    let each = t.bins.iter().flat_map(|b| shown.iter().filter_map(|&k| b.value(k, metric)));
+    let top = if apart { each.fold(0.0, f64::max) } else { vals.iter().flatten().copied().fold(0.0, f64::max) };
     let st = step(top.max(1.0));
     let max = (top / st).ceil().max(1.0) * st;
     // 縦軸の字の幅に合わせて左を空ける
@@ -610,6 +830,43 @@ fn paint(b: Bounds<Pixels>, t: &Trend, shown: &[usize], metric: Metric, hover: O
     let have: Vec<f64> = vals.iter().zip(&t.bins).filter(|(_, b)| !b.lots.is_empty()).filter_map(|(v, _)| *v).collect();
     let avg = (have.len() >= 3).then(|| have.iter().sum::<f64>() / have.len() as f64);
     let right = if avg.is_some() { AVG_W } else { 12.0 };
+    // 少ないときは左に寄せる（間が空きすぎて、見比べにくくならないように）
+    let slot = ((w - left - right) / n as f32).min(if apart { SLOT_MAX.max(shown.len() as f32 * BAR_MAX) } else { SLOT_MAX });
+    // 名前の置き方: 設備と工程の名前は間引かず、隣と重なる所だけ 2 段に互い違いに置く。日付などは重ならない間隔で間引く
+    let wide = |s: &str| {
+        let one = |c: char| match c {
+            _ if c.is_ascii() => 7.8,
+            '\u{3040}'..='\u{30ff}' => 10.5, // かな・カナは漢字より狭い
+            _ => 12.0,
+        };
+        s.chars().map(one).sum::<f32>()
+    };
+    let widest = t.bins.iter().map(|b| wide(&b.short)).fold(0.0, f32::max) + 10.0;
+    let names_all = days && !by_day;
+    let every = if names_all { 1 } else { (widest / slot).ceil().max(1.0) as usize };
+    let mid_of = |i: f32| left + i * slot;
+    let name_row = turns(
+        &t.bins
+            .iter()
+            .enumerate()
+            .map(|(i, b)| (mid_of(i as f32 + 0.5), if names_all { wide(&b.short) + 5.0 } else { 0.0 }))
+            .collect::<Vec<_>>(),
+    );
+    // まとめる名前（日付・工程）: 始まりの番号と本数
+    let mut groups: Vec<(usize, usize)> = vec![];
+    for (i, b) in t.bins.iter().enumerate().filter(|_| days) {
+        match groups.last_mut().filter(|g| t.bins[g.0].group == b.group) {
+            Some(g) => g.1 += 1,
+            None => groups.push((i, 1)),
+        }
+    }
+    let g_mid = |g: &(usize, usize)| mid_of(g.0 as f32 + g.1 as f32 / 2.0);
+    let group_row = lanes(groups.iter().map(|g| (g_mid(g), wide(&t.bins[g.0].group) + 2.0)));
+    const LINE: f32 = 13.0;
+    let rows = |v: &[usize]| v.iter().max().map_or(0.0, |m| *m as f32 * LINE);
+    // 下の空き: 名前の段（互い違いなら 2 段）と、まとめる名前の段
+    let names_h = 24.0 + rows(&name_row);
+    let bot = names_h + if days { 18.0 + rows(&group_row) } else { 0.0 };
     let ph = h - TOP - bot;
     let y = |v: f64| TOP + ph - (v / max) as f32 * ph;
     // 横に送っているときに見えている左と右（縦軸の字と平均の字は、いつも見える所に置く）
@@ -621,30 +878,33 @@ fn paint(b: Bounds<Pixels>, t: &Trend, shown: &[usize], metric: Metric, hover: O
         window.paint_quad(fill(r, rgb(if v == 0.0 { pal::FAINT } else { pal::LINE2 })));
         v += st;
     }
-    // 少ないときは左に寄せる（間が空きすぎて、見比べにくくならないように）
-    let slot = ((w - left - right) / n as f32).min(SLOT_MAX);
-    let bw = (slot * 0.72).clamp(2.0, BAR_MAX);
+    // 横に並べるときは、1 本の場所を物の数で分ける
+    let many = if apart { shown.len().max(1) as f32 } else { 1.0 };
+    let bw = (slot * if apart { 0.82 } else { 0.72 } / many).clamp(2.0, BAR_MAX);
     if let Some(i) = hover {
         window.paint_quad(fill(Bounds::new(at(left + i as f32 * slot, TOP), size(px(slot), px(ph))), rgb(pal::ACCBG)));
     }
     // いちばん高い棒（値を添える。棒が少なければ全部に添える）
+    // 横に並べたときは、1 本ごとに
+    let all = n * if apart { shown.len() } else { 1 } <= LABEL_ALL;
+    let highest = |v: f64| apart && (all && bw >= 22.0 || v == top) && v > 0.0;
     let peak = vals.iter().enumerate().filter_map(|(i, v)| Some((i, (*v)?))).max_by(|a, b| a.1.total_cmp(&b.1).then(b.0.cmp(&a.0)));
-    // 名前は、重ならない間隔で間引く
-    let widest =
-        t.bins.iter().map(|b| b.short.chars().map(|c| if c.is_ascii() { 6.6 } else { 12.0 }).sum::<f32>()).fold(0.0, f32::max) + 10.0;
-    let every = (widest / slot).ceil().max(1.0) as usize;
     for (i, bin) in t.bins.iter().enumerate() {
-        let x = left + i as f32 * slot + (slot - bw) / 2.0;
+        let x = left + i as f32 * slot + (slot - bw * many) / 2.0;
         let mid = left + (i as f32 + 0.5) * slot;
         let mut base = 0.0;
         let parts: Vec<(usize, f64)> = shown.iter().filter_map(|&k| Some((k, bin.value(k, metric)?))).filter(|p| p.1 > 0.0).collect();
         for (j, &(k, v)) in parts.iter().enumerate() {
+            // 並べるときは、同じ物はどの区切りでも同じ位置（無い物の場所は空けておく）
+            let seat = if apart { shown.iter().position(|s| *s == k).unwrap_or(0) } else { 0 };
+            let (x, mid) = if apart { (x + seat as f32 * bw, x + (seat as f32 + 0.5) * bw) } else { (x, mid) };
+            let bw = if apart { (bw - 1.0).max(2.0) } else { bw };
             let (y0, y1) = (y(base), y(base + v));
             // 積んだ物の間は地の色で 2px 空ける（細すぎる物は空けない）
-            let gap = if j > 0 && y0 - y1 > 4.0 { 2.0 } else { 0.0 };
+            let gap = if !apart && j > 0 && y0 - y1 > 4.0 { 2.0 } else { 0.0 };
             let r = Bounds::new(at(x, y1), size(px(bw), px((y0 - y1 - gap).max(1.0))));
             let mut q = fill(r, color_of(t, k));
-            if j + 1 == parts.len() {
+            if apart || j + 1 == parts.len() {
                 q = q.corner_radii(gpui::Corners { top_left: px(3.), top_right: px(3.), ..Default::default() });
             }
             window.paint_quad(q);
@@ -654,32 +914,33 @@ fn paint(b: Bounds<Pixels>, t: &Trend, shown: &[usize], metric: Metric, hover: O
                 let (my, white) = ((y0 + y1 - gap) / 2.0, rgb(pal::PANE).into());
                 paint_mark(window, shape_of(mark_of(t, k)), mid, my, r, white, 1.0, "fill", 0.0, o, None);
             }
-            base += v;
+            if highest(v) {
+                value_label(window, cx, v, at(mid, y(v)));
+            }
+            if !apart {
+                base += v;
+            }
         }
         match vals[i] {
-            Some(v) if (n <= LABEL_ALL || peak.is_some_and(|p| p.0 == i)) && v > 0.0 => {
-                // 目盛りの線に字が重ならないよう、字の地を敷く
-                let t = num(v);
-                let half = t.chars().count() as f32 * 4.0 + 2.0;
-                window.paint_quad(fill(Bounds::new(at(mid - half, y(v) - 17.0), size(px(half * 2.0), px(15.0))), rgb(pal::PANE)));
-                text(window, cx, &t, at(mid, y(v) - 5.0), txt, true, TextAlign::Center)
-            }
+            Some(v) if !apart && (all || peak.is_some_and(|p| p.0 == i)) && v > 0.0 => value_label(window, cx, v, at(mid, y(v))),
             // ロットはあるのに比べられない（検査長が分からない）
             None if !bin.lots.is_empty() => text(window, cx, "—", at(mid, TOP + ph - 5.0), sub, false, TextAlign::Center),
             _ => {}
         }
         if i % every == 0 {
-            text(window, cx, &bin.short, at(mid, h - bot + 16.0), sub, false, TextAlign::Center);
+            text(window, cx, &bin.short, at(mid, h - bot + 16.0 + name_row[i] as f32 * LINE), sub, false, TextAlign::Center);
         }
-        let day = |b: &Bin| b.label.get(5..10).unwrap_or("").to_string();
-        if days && (i == 0 || day(&t.bins[i - 1]) != day(bin)) {
-            // 日付は、その日の棒の並びの真ん中に
-            let len = t.bins[i..].iter().take_while(|b| day(b) == day(bin)).count();
-            text(window, cx, &day(bin), at(left + (i as f32 + len as f32 / 2.0) * slot, h - 6.0), txt, true, TextAlign::Center);
-            if i > 0 {
-                let r = Bounds::new(at(left + i as f32 * slot, TOP + ph), size(px(1.), px(bot - 2.0)));
-                window.paint_quad(fill(r, rgb(pal::FAINT)));
-            }
+    }
+    for (g, row) in groups.iter().zip(&group_row) {
+        // まとめる名前は、その棒の並びの真ん中に
+        text(window, cx, &t.bins[g.0].group, at(g_mid(g), h - bot + names_h + 12.0 + *row as f32 * LINE), txt, true, TextAlign::Center);
+        let (x0, x1) = (mid_of(g.0 as f32), mid_of((g.0 + g.1) as f32));
+        if !by_day {
+            // 工程の幅は、設備の名前の下の線で示す（縦の線は、互い違いに置いた名前に重なる）
+            let r = Bounds::new(at(x0 + 2.0, h - bot + names_h - 2.0), size(px(x1 - x0 - 4.0), px(1.5)));
+            window.paint_quad(fill(r, rgb(pal::FAINT)));
+        } else if g.0 > 0 {
+            window.paint_quad(fill(Bounds::new(at(x0, TOP + ph), size(px(1.), px(bot - 2.0))), rgb(pal::FAINT)));
         }
     }
     if let Some(avg) = avg {
@@ -700,7 +961,7 @@ fn paint(b: Bounds<Pixels>, t: &Trend, shown: &[usize], metric: Metric, hover: O
     if v0 > 0.0 {
         window.paint_quad(fill(Bounds::new(at(v0, 0.0), size(px(left - 2.0), px(h))), rgb(pal::PANE)));
     }
-    text(window, cx, unit(metric), at(v0 + left - 6.0, 12.0), sub, false, TextAlign::Right);
+    text(window, cx, unit(metric), at(v0, 12.0), sub, false, TextAlign::Left);
     let mut v = 0.0;
     while v <= max + st * 0.01 {
         text(window, cx, &num(v), at(v0 + left - 6.0, y(v) + 4.0), sub, false, TextAlign::Right);
@@ -741,12 +1002,13 @@ fn lot_of(eq: &str, path: &str, v: &Value) -> Option<TLot> {
         material: s(3),
         len_m: s(1).parse().ok(),
         kinds: kinds_of(&s(0)),
+        ..Default::default()
     })
 }
 
 impl Render for TrendView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let root = div().id("trend").flex().flex_col().flex_1().min_h_0().bg(rgb(pal::PANE)).child(self.bar(cx));
+        let root = div().id("trend").flex().flex_col().flex_1().min_h_0().bg(rgb(pal::PANE)).child(self.bar(window, cx));
         let done = self.lots.len() + self.failed >= self.total;
         let Some(t) = self.trend.clone() else {
             let msg = match &self.err {
@@ -756,7 +1018,7 @@ impl Render for TrendView {
             };
             return root.child(empty(msg));
         };
-        let none = t.series.is_empty();
+        let none = t.series.iter().all(|s| s.total == 0);
         root.child(self.legend(&t, cx))
             .when(none, |d| d.child(empty("この範囲のロットに、欠陥はありません")))
             .when(!none, |d| d.child(div().flex().flex_1().min_h_0().px(u(8.)).child(self.chart(t.clone(), window, cx))))
@@ -783,6 +1045,14 @@ mod tests {
     }
 
     #[test]
+    fn names_go_to_the_second_row_only_when_they_touch() {
+        assert_eq!(lanes([(10.0, 10.0), (40.0, 10.0)].into_iter()), [0, 0]);
+        assert_eq!(turns(&[(10.0, 10.0), (40.0, 10.0), (70.0, 10.0)]), [0, 0, 0]);
+        assert_eq!(turns(&[(10.0, 10.0), (40.0, 30.0), (60.0, 30.0)]), [0, 1, 0], "1 つでも重なれば、全部を互い違い");
+        assert_eq!(lanes([(10.0, 30.0), (30.0, 30.0), (50.0, 30.0), (70.0, 30.0)].into_iter()), [0, 1, 0, 1]);
+    }
+
+    #[test]
     fn a_row_of_the_table_becomes_a_lot() {
         let v = json!(["[[\"1\",\"穴\",\"#f00\",3]]", 3021.5, "L1", null]);
         let l = lot_of("LS3", "/x/2026_10_25_22_03_53", &v).unwrap();
@@ -793,8 +1063,8 @@ mod tests {
     #[test]
     fn colors_follow_the_name_not_the_rank() {
         let s = |k: &str, n| dt_core::trend::Series { key: k.into(), name: k.into(), color: String::new(), mark: String::new(), total: n };
-        let a = Trend { series: vec![s("A5182", 9), s("A3104", 1)], bins: vec![] };
-        let b = Trend { series: vec![s("A3104", 9), s("A5182", 1)], bins: vec![] };
+        let a = Trend { series: vec![s("A5182", 9), s("A3104", 1)], bins: vec![], whole: true };
+        let b = Trend { series: vec![s("A3104", 9), s("A5182", 1)], bins: vec![], whole: true };
         assert_eq!(color_of(&a, 0), color_of(&b, 1));
     }
 }

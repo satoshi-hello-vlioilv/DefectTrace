@@ -43,6 +43,51 @@ fn on_quality(cx: &mut App, f: fn(&mut LotTable, &mut Context<LotTable>)) {
     .detach();
 }
 
+/// 作り物の 150 ロットを範囲にし、見方 look で、履歴が届いた頃に f を呼ぶ（設備の履歴の場面）。
+fn on_history(cx: &mut App, look: LookAs, f: fn(&mut LotTable, &mut Context<LotTable>)) {
+    // 前に選んだ設備（使い続けた PC の様子）
+    set_pref(cx, "workRecent", ["CM3", "CAL", "DC2"]);
+    to_table(cx);
+    cx.spawn(async move |cx| {
+        let wait = |ms| cx.background_executor().timer(std::time::Duration::from_millis(ms));
+        wait(1500).await;
+        cx.update(|cx| {
+            table(cx).update(cx, |t, cx| {
+                t.pretend(cx);
+                t.look_as = look;
+                cx.notify();
+            })
+        });
+        wait(1200).await;
+        cx.update(|cx| {
+            let t = table(cx);
+            if look == LookAs::Trend {
+                if let Some(tr) = t.read(cx).trend.clone() {
+                    tr.update(cx, |t, cx| t.pretend(cx));
+                }
+            }
+            t.update(cx, f)
+        });
+    })
+    .detach();
+}
+
+/// 作業実績の窓に替え、読み終えた頃に f を呼ぶ。
+fn on_work(cx: &mut App, f: fn(&mut LotTable, &mut Context<LotTable>)) {
+    model(cx).update(cx, |m, cx| m.set_mode(Mode::Work, cx));
+    cx.spawn(async move |cx| {
+        cx.background_executor().timer(std::time::Duration::from_millis(1200)).await;
+        cx.update(|cx| crate::views::views(cx).work.update(cx, f));
+    })
+    .detach();
+}
+
+fn demo_trend(t: &mut LotTable, by: dt_core::trend::By, split: dt_core::trend::Split, cx: &mut Context<LotTable>) {
+    if let Some(v) = &t.trend {
+        v.update(cx, |v, cx| v.demo(by, split, dt_core::trend::Metric::PerLot, cx));
+    }
+}
+
 /// 撮影の場面（examples/shoot.rs が撮る）。
 pub fn scenes() -> Vec<Scene> {
     vec![
@@ -137,6 +182,74 @@ pub fn scenes() -> Vec<Scene> {
                 .detach();
             },
             settle_ms: 4000,
+        },
+        // 作業実績（設備ごとの実績）: 開いた所・設備を選ぶ所・別の設備に替えた所
+        Scene { name: "work", run: |_, cx| on_work(cx, |_, _| {}), settle_ms: 2200 },
+        Scene { name: "work-pick", run: |_, cx| on_work(cx, |t, cx| t.mach_demo_open(cx)), settle_ms: 2200 },
+        Scene {
+            name: "work-cm3",
+            run: |_, cx| {
+                on_work(cx, |t, cx| {
+                    let id = t.mach_nodes(cx).iter().flat_map(|n| n.items.clone()).find(|i| i.label == "CM3").map(|i| i.id);
+                    t.mach_pick(&id.unwrap_or_default(), cx);
+                })
+            },
+            settle_ms: 2600,
+        },
+        // 設備の履歴（ロット表の見方で共通の「通った設備」）
+        Scene { name: "hist-flow", run: |_, cx| on_history(cx, LookAs::Flow, |_, _| {}), settle_ms: 4200 },
+        Scene { name: "hist-flow-on", run: |_, cx| on_history(cx, LookAs::Flow, |t, cx| t.mach_pick("CM3", cx)), settle_ms: 4200 },
+        Scene {
+            name: "hist-table",
+            run: |_, cx| {
+                on_history(cx, LookAs::Table, |t, cx| {
+                    for e in ["CM3", "CAL"] {
+                        t.mach_pick(e, cx);
+                    }
+                })
+            },
+            settle_ms: 4200,
+        },
+        Scene {
+            name: "hist-pick-on",
+            run: |_, cx| {
+                on_history(cx, LookAs::Table, |t, cx| {
+                    t.mach_pick("CM3", cx);
+                    t.mach_demo_open(cx);
+                })
+            },
+            settle_ms: 4200,
+        },
+        Scene {
+            name: "hist-pick-find",
+            run: |_, cx| {
+                on_history(cx, LookAs::Table, |t, cx| {
+                    t.mach.find = "an".into();
+                    t.mach_demo_open(cx);
+                })
+            },
+            settle_ms: 4200,
+        },
+        Scene { name: "hist-pick", run: |_, cx| on_history(cx, LookAs::Table, |t, cx| t.mach_demo_open(cx)), settle_ms: 4200 },
+        Scene {
+            name: "hist-trend-machine",
+            run: |_, cx| on_history(cx, LookAs::Trend, |t, cx| demo_trend(t, dt_core::trend::By::Machine, dt_core::trend::Split::Kind, cx)),
+            settle_ms: 4200,
+        },
+        Scene {
+            name: "hist-trend-own",
+            run: |_, cx| on_history(cx, LookAs::Trend, |t, cx| demo_trend(t, dt_core::trend::By::Week, dt_core::trend::Split::Own, cx)),
+            settle_ms: 4200,
+        },
+        Scene {
+            name: "hist-trend-on",
+            run: |_, cx| {
+                on_history(cx, LookAs::Trend, |t, cx| {
+                    t.mach_pick("CM3", cx);
+                    demo_trend(t, dt_core::trend::By::Day, dt_core::trend::Split::Kind, cx);
+                })
+            },
+            settle_ms: 4400,
         },
         Scene { name: "quality", run: |_, cx| on_quality(cx, |_, _| {}), settle_ms: 1800 },
         Scene { name: "quality-look", run: |_, cx| on_quality(cx, |t, cx| t.toggle_look(cx)), settle_ms: 2000 },

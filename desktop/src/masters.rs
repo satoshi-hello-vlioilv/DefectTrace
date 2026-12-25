@@ -56,7 +56,7 @@ pub fn norm(s: &str) -> String {
 }
 
 /// 「ANF, ANI*」→ ["ANF", "ANI*"]（区切りは カンマ・読点・空白。同じ物は 1 つ）
-fn patterns(v: Option<&Value>) -> Vec<String> {
+pub(crate) fn patterns(v: Option<&Value>) -> Vec<String> {
     let mut out: Vec<String> = vec![];
     for p in text(v).split(|c: char| c == ',' || c == '、' || c == '，' || is_space(c)) {
         let p = norm(p);
@@ -72,7 +72,7 @@ fn is_wild(p: &str) -> bool {
 }
 
 /// * は何文字でも・? は 1 文字（改行には当たらない）
-fn wild_match(p: &[char], s: &[char]) -> bool {
+pub(crate) fn wild_match(p: &[char], s: &[char]) -> bool {
     let (mut pi, mut si, mut star, mut mark) = (0usize, 0usize, None::<usize>, 0usize);
     while si < s.len() {
         if pi < p.len() && (p[pi] == '?' && s[si] != '\n' || p[pi] == s[si] && p[pi] != '*' && p[pi] != '?') {

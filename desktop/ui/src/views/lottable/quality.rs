@@ -45,7 +45,10 @@ fn rel_picks(op: &str) -> &'static [u32] {
     }
 }
 
+pub use dt_core::quality::source::Role;
+
 const P_TABLE: &str = "quality.table";
+const P_PART: &str = "quality.part";
 const P_ACTIVE: &str = "quality.active";
 const P_SORTS: &str = "quality.sorts";
 const P_PRESETS: &str = "quality.presets";
@@ -269,6 +272,14 @@ pub struct VfState {
 
 /// 品質異常の状態（LotTable の qs）。
 pub struct QState {
+    /// 扱い（品質異常・作業実績）と、見ているデータ元・設備
+    role: Role,
+    src: String,
+    part: String,
+    /// 選べる設備（この扱いのデータ元の全部のファイル。工程のまとまりごと）
+    pub(super) nodes: Vec<super::machines::Node>,
+    /// 表（既定の品質のデータ元では表の名前だけ・ほかは `<データ元>/<表>`。条件・並び・表示列の覚えの鍵。
+    /// 設備ごとのファイルは同じ表なので、設備を替えても条件と表示列はそのまま）
     pub table: String,
     tables: Vec<String>,
     pub rows: Vec<Arc<Row>>,
@@ -279,6 +290,8 @@ pub struct QState {
     /// 効いている条件（固定の物も）
     pub filters: Vec<Filt>,
     pub sorts: Vec<Sort>,
+    /// 並びを決めていないときの、中身が付けた並び（実績は作業の新しい順）
+    base: Vec<Sort>,
     /// 並び・まとめ（表の覚えの写し。保存した見方に入れる・比べる）
     pub arr: super::arrange::Arrange,
     presets: Vec<Preset>,
@@ -313,9 +326,14 @@ pub struct QState {
 }
 
 impl QState {
-    pub fn load(cx: &App) -> QState {
+    pub fn load(role: Role, cx: &App) -> QState {
+        let at: (String, String) = pref(cx, &pkey(role, P_PART)).unwrap_or_default();
         QState {
-            table: pref(cx, P_TABLE).unwrap_or_default(),
+            role,
+            src: at.0,
+            part: at.1,
+            nodes: vec![],
+            table: pref(cx, &pkey(role, P_TABLE)).unwrap_or_default(),
             tables: vec![],
             rows: vec![],
             count: None,
@@ -323,6 +341,7 @@ impl QState {
             loading: false,
             search: String::new(),
             filters: vec![],
+            base: vec![],
             sorts: vec![],
             arr: Default::default(),
             presets: pref(cx, P_PRESETS).unwrap_or_default(),
@@ -359,6 +378,66 @@ impl QState {
             Some(x) => x.off = false,
             None => self.filters.push(f.plain()),
         }
+    }
+
+    /// いま効いている並び（決めていなければ、中身が付けた並び）
+    fn sorts_now(&self) -> &Vec<Sort> {
+        if self.sorts.is_empty() {
+            &self.base
+        } else {
+            &self.sorts
+        }
+    }
+
+    /// 窓を開いたことがあるか
+    pub fn started(&self) -> bool {
+        self.started
+    }
+
+    /// 窓の名前（書き出しの題・知らせの言葉）
+    pub fn title(&self) -> &'static str {
+        match self.role {
+            Role::Quality => "品質異常",
+            Role::Work => "作業実績",
+        }
+    }
+
+    /// 元のデータの呼び名
+    pub fn data_name(&self) -> &'static str {
+        match self.role {
+            Role::Quality => "品質データ",
+            Role::Work => "作業実績",
+        }
+    }
+
+    pub fn mode(&self) -> Mode {
+        match self.role {
+            Role::Quality => Mode::Quality,
+            Role::Work => Mode::Work,
+        }
+    }
+
+    /// 見ている設備の鍵（Node の Item::id と同じ形）
+    pub fn node_id(&self) -> String {
+        node_id(&self.src, &self.part)
+    }
+
+    /// 見出し帯に出す道（工程 › 設備。設備に分かれていなければ表）
+    pub fn crumbs(&self) -> Vec<String> {
+        let id = self.node_id();
+        match self.nodes.iter().find_map(|n| n.items.iter().find(|i| i.id == id).map(|i| (n, i))) {
+            Some((n, i)) if self.nodes.iter().map(|n| n.items.len()).sum::<usize>() > 1 => vec![n.name.clone(), i.label.clone()],
+            _ => vec![self.raw_table(&self.table).to_string()],
+        }
+    }
+
+    /// 覚えの鍵（table）→ 元の表の名前
+    pub fn raw_table<'a>(&self, key: &'a str) -> &'a str {
+        // 既定の品質データの表は、元の名前を付けずに覚えている（表の名前に / があることもある）
+        if self.src == dt_core::quality::source::QUALITY {
+            return key;
+        }
+        key.split_once('/').map_or(key, |x| x.1)
     }
 
     /// 表示列の設定の名前（表ごと）
@@ -558,6 +637,44 @@ impl QState {
     }
 }
 
+/// 設備の鍵（データ元と設備）
+const SEP: char = '\u{1f}';
+fn node_id(src: &str, part: &str) -> String {
+    format!("{src}{SEP}{part}")
+}
+
+/// 覚えの名前（扱いごと）
+fn pkey(role: Role, name: &str) -> String {
+    match role {
+        Role::Quality => name.to_string(),
+        Role::Work => name.replace("quality.", "work."),
+    }
+}
+
+/// /api/sources の答え → この扱いの設備の並び（データ元が 2 つ以上あれば、まとまりの頭にデータ元の名前）
+fn nodes_of(sources: &Value, role: Role) -> Vec<super::machines::Node> {
+    use super::machines::{Item, Node};
+    let s = |v: &Value| v.as_str().unwrap_or("").to_string();
+    let mine: Vec<&Value> = sources.as_array().into_iter().flatten().filter(|x| Role::of(&s(&x["role"])) == role).collect();
+    let mut out = vec![];
+    for x in &mine {
+        for g in x["found"].as_array().into_iter().flatten() {
+            let items = g["equips"].as_array().into_iter().flatten().map(|e| {
+                let n = s(&e["name"]);
+                Item { id: node_id(&s(&x["key"]), &n), label: n, n: None }
+            });
+            let name = match (mine.len() > 1, s(&g["name"])) {
+                (_, n) if n.is_empty() => s(&x["name"]),
+                (true, n) => format!("{} {n}", s(&x["name"])),
+                (_, n) => n,
+            };
+            out.push(Node { name, items: items.collect() });
+        }
+    }
+    out.retain(|n| !n.items.is_empty());
+    out
+}
+
 /// 新しい名前（登録した条件・見方の id）
 fn new_id(head: &str) -> String {
     let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
@@ -600,12 +717,14 @@ impl LotTable {
         // 並べ替え: まとめる段の列を先頭に、見出しで決めた並べ替えを続ける（並び・まとめ）
         let sorts = self.effective_sorts();
         let q = self.qs_ref();
-        json!({ "table": q.table, "page": page, "page_size": size, "search": q.search, "filters": filters, "sorts": sorts, "calc": calc })
+        let table = q.raw_table(&q.table);
+        json!({ "role": q.role, "src": q.src, "part": q.part, "table": table, "page": page, "page_size": size, "search": q.search, "filters": filters, "sorts": sorts, "calc": calc })
     }
 
     /// 窓を開いた: 初めてなら覚えている表の条件を戻して 1 頁目を読む
     pub(super) fn q_activate(&mut self, cx: &mut Context<Self>) {
         if !self.qs_ref().started {
+            self.q_load_nodes(cx);
             let t = self.qs_ref().table.clone();
             if !t.is_empty() {
                 self.q_sync_context(&t, cx);
@@ -614,8 +733,43 @@ impl LotTable {
         }
     }
 
+    /// この扱いのデータ元の、設備の並びを読む
+    pub(super) fn q_load_nodes(&mut self, cx: &mut Context<Self>) {
+        let t = api(cx).send_long(cx, "GET", "/api/sources", Value::Null);
+        cx.spawn(async move |this, cx| {
+            let v = t.await.unwrap_or_default();
+            let _ = this.update(cx, |me, cx| {
+                let q = me.qs_mut();
+                q.nodes = nodes_of(&v["sources"], q.role);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// 設備（ファイル）を選んだ: 条件・並び・表示列はそのまま、その設備の 1 頁目を読む
+    pub(super) fn q_pick_node(&mut self, id: &str, cx: &mut Context<Self>) {
+        let q = self.qs_mut();
+        if q.node_id() == id {
+            return;
+        }
+        let (src, part) = id.split_once(SEP).unwrap_or((id, ""));
+        // データ元が替われば、表は中身が選ぶ
+        if q.src != src {
+            q.table.clear();
+        }
+        (q.src, q.part) = (src.into(), part.into());
+        q.count = None;
+        q.auto_w.clear();
+        let at = (q.src.clone(), q.part.clone());
+        let k = pkey(q.role, P_PART);
+        set_pref(cx, &k, &at);
+        self.view = None;
+        self.q_reset(cx);
+    }
+
     /// 1 頁目から読み直す（検索・条件・並べ替え・表を変えた）
-    fn q_reset(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn q_reset(&mut self, cx: &mut Context<Self>) {
         let q = self.qs_mut();
         q.started = true;
         q.gen += 1;
@@ -641,7 +795,7 @@ impl LotTable {
         let (gen, sig) = (self.qs_ref().gen, body["calc"].to_string());
         self.qs_mut().loading = true;
         let t0 = Instant::now();
-        let t = api(cx).send(cx, "POST", "/api/quality", body);
+        let t = api(cx).send_long(cx, "POST", "/api/quality", body);
         cx.spawn(async move |this, cx| {
             let r = t.await;
             let _ = this.update(cx, |me, cx| {
@@ -675,7 +829,11 @@ impl LotTable {
             x.as_array().map(|a| a.iter().filter_map(|s| s.as_str().map(String::from)).collect()).unwrap_or_default()
         };
         let cols = strs(&v["columns"]);
-        let table = v["table"].as_str().unwrap_or("").to_string();
+        let src = v["src"].as_str().unwrap_or("").to_string();
+        // 既定の品質のデータ元は、表の名前だけで覚える（版 5.9 までの条件・表示列がそのまま使える）
+        let key = |t: &str| if src == dt_core::quality::source::QUALITY { t.to_string() } else { format!("{src}/{t}") };
+        let table = key(v["table"].as_str().unwrap_or(""));
+        let data = self.qs_ref().data_name();
         if page == 1 {
             if cols != self.cols || self.qs_ref().table != table {
                 self.cols = cols.clone();
@@ -684,13 +842,7 @@ impl LotTable {
                     .map(|c| {
                         (
                             c.clone(),
-                            ColSpec {
-                                id: c.clone(),
-                                label: c.clone(),
-                                group: "品質データ".into(),
-                                file: "@quality".into(),
-                                key: c.clone(),
-                            },
+                            ColSpec { id: c.clone(), label: c.clone(), group: data.into(), file: "@quality".into(), key: c.clone() },
                         )
                     })
                     .collect();
@@ -698,11 +850,13 @@ impl LotTable {
             }
             self.lot_col = v["lotColumn"].as_str().unwrap_or("").to_string();
             let q = self.qs_mut();
+            (q.src, q.part) = (src.clone(), v["part"].as_str().unwrap_or("").to_string());
             if q.table != table {
                 q.table = table.clone();
-                set_pref(cx, P_TABLE, &table);
+                set_pref(cx, &pkey(q.role, P_TABLE), &table);
             }
-            q.tables = strs(&v["tables"]);
+            q.base = serde_json::from_value(v["sorts"].clone()).unwrap_or_default();
+            q.tables = strs(&v["tables"]).iter().map(|t| key(t)).collect();
             q.dates = strs(&v["dateColumns"]);
             q.hints = v["dateHints"].as_array().cloned().unwrap_or_default();
             q.calc_sig = sig;
@@ -782,7 +936,7 @@ impl LotTable {
             return;
         }
         self.q_sync_context(t, cx);
-        set_pref(cx, P_TABLE, t);
+        set_pref(cx, &pkey(self.qs_ref().role, P_TABLE), t);
         self.tgt = self.qs_ref().target();
         self.view = None;
         self.qs_mut().auto_w.clear();
@@ -799,7 +953,9 @@ impl LotTable {
 
     /// 元データの札を押した: 元をすぐ確かめて（変わっていれば写し直し）、1 頁目から
     pub(super) fn q_refresh(&mut self, cx: &mut Context<Self>) {
-        let t = api(cx).send(cx, "POST", "/api/quality/refresh", json!({}));
+        self.q_load_nodes(cx);
+        let q = self.qs_ref();
+        let t = api(cx).send_long(cx, "POST", "/api/quality/refresh", json!({"role": q.role, "src": q.src, "part": q.part}));
         cx.spawn(async move |this, cx| {
             let r = t.await;
             let _ = this.update(cx, |me, cx| {
@@ -853,7 +1009,7 @@ impl LotTable {
 
     /// 列 c の並べ替えの印（何番目・向き 1／-1・いくつあるか）
     pub(super) fn q_sort_mark(&self, c: &str) -> Option<(usize, i8, usize)> {
-        let s = &self.qs_ref().sorts;
+        let s = self.qs_ref().sorts_now();
         s.iter().position(|x| x.column == c).map(|i| (i, if s[i].dir == "desc" { -1 } else { 1 }, s.len()))
     }
 
@@ -1597,7 +1753,7 @@ impl LotTable {
         let s = self.qs_mut().vf.as_mut().expect("vf");
         s.gen += 1;
         let g = s.gen;
-        let t = api(cx).send(cx, "POST", "/api/quality/values", body);
+        let t = api(cx).send_long(cx, "POST", "/api/quality/values", body);
         cx.spawn(async move |this, cx| {
             let r = t.await;
             let _ = this.update(cx, |me, cx| {
@@ -1670,19 +1826,16 @@ impl LotTable {
         self.qs_mut().exporting = true;
         model(cx).update(cx, |m, cx| m.set_status(format!("書き出す {} 行を読んでいます", fmt_n(total as u64)), false, cx));
         let pages = total.div_ceil(EXPORT_PAGE as usize) as i64;
-        let tasks: Vec<_> = (1..=pages)
-            .map(|p| {
-                let b = self.q_body(p, EXPORT_PAGE);
-                api(cx).send(cx, "POST", "/api/quality", b)
-            })
-            .collect();
+        let bodies: Vec<Value> = (1..=pages).map(|p| self.q_body(p, EXPORT_PAGE)).collect();
+        let a = api(cx);
         let kind = kind.to_string();
         let wh = window.window_handle();
         cx.spawn(async move |this, cx| {
             let mut rows: Vec<Arc<Row>> = vec![];
             let mut err = None;
-            for t in tasks {
-                match t.await {
+            // 1 頁ずつ（一度に頼むと、写し直しに当たったときに裏の糸を塞ぐ）
+            for b in bodies {
+                match cx.update(|cx| a.send_long(cx, "POST", "/api/quality", b)).await {
                     Ok(v) if v["error"].is_null() => {
                         let cols: Vec<String> = v["columns"]
                             .as_array()
@@ -1693,6 +1846,9 @@ impl LotTable {
                     }
                     Ok(v) => err = Some(v["error"].as_str().unwrap_or("").to_string()),
                     Err(e) => err = Some(e),
+                }
+                if err.is_some() {
+                    break;
                 }
             }
             let _ = cx.update_window(wh, |_, window, cx| {
@@ -1714,18 +1870,19 @@ impl LotTable {
         let fl: Vec<String> = self.q_filters().iter().map(cond_label).collect();
         let q = self.qs_ref();
         let cond = vec![
-            vec!["表".into(), q.table.clone()],
+            vec!["データ".into(), q.crumbs().join(" › ")],
             vec!["検索".into(), if q.search.is_empty() { "（なし）".into() } else { q.search.clone() }],
             vec!["条件".into(), if fl.is_empty() { "（なし）".into() } else { fl.join(" かつ ") }],
             vec!["並び".into(), self.sort_text(&t)],
         ];
-        let tag = q.table.clone();
-        self.write_export(kind, "品質異常", &tag, rows, cond, window, cx);
+        let tag = q.crumbs().join("_");
+        let title = q.title();
+        self.write_export(kind, title, &tag, rows, cond, window, cx);
     }
 
     /// 並べ替えの字（書き出しの「並び」）
     pub(super) fn q_sort_text(&self, t: &Table) -> String {
-        let s = &self.qs_ref().sorts;
+        let s = self.qs_ref().sorts_now();
         if s.is_empty() {
             return "（元の順）".into();
         }
@@ -1854,6 +2011,11 @@ mod tests {
 
     fn st() -> QState {
         let mut q = QState {
+            role: Role::Quality,
+            src: String::new(),
+            part: String::new(),
+            nodes: vec![],
+            base: vec![],
             table: "仕掛".into(),
             tables: vec![],
             rows: vec![],

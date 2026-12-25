@@ -83,12 +83,14 @@ pub enum Mode {
     Calc,
     /// 品質異常（品質データの一覧。LotScope の「品質異常」。views/lottable/quality.rs）
     Quality,
+    /// 作業実績（設備ごとの実績の一覧。同じ部品）
+    Work,
 }
 
 impl Mode {
     /// 窓いっぱいに自分の中身を出す窓か（左右の欄〈木・ブロック〉を出さない）
     pub fn full(self) -> bool {
-        matches!(self, Mode::Calc | Mode::Quality)
+        matches!(self, Mode::Calc | Mode::Quality | Mode::Work)
     }
 }
 

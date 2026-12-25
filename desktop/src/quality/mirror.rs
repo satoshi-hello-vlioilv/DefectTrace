@@ -1,14 +1,18 @@
-//! 共有上の品質データ（SQLite）を手元へ写してから読む係（LotScope の desktop/src/mirror.rs と同じ作法を、1 つの元に絞って写した物）。
+//! 共有上のデータ（Parquet・SQLite）を手元へ写してから読む係（LotScope の desktop/src/mirror.rs と同じ作法を、1 つのファイルに絞って写した物）。
+//! 係は元のファイル 1 つにつき 1 つ（束ねるのは mod.rs）。
 //!
 //! - 写し方: 書き手（DataRelay）と干渉しない。書き手の作業中の印（.incoming・-journal・-wal）があれば写さない →
-//!   SQLite として開かず、ファイルを丸ごと写す → 写す前後の (大きさ, 更新時刻) が同じか → quick_check。どれかで見送れば前の写しを使う
-//! - 世代名: 毎回 `quality.g<世代>.sqlite3` で作り、台帳 `quality.json` が今の世代を指す（読んでいるファイルを上書きしない）
+//!   中を開かず、ファイルを丸ごと写す → 写す前後の (大きさ, 更新時刻) が同じか → 読めるか（SQLite は quick_check・Parquet は末尾の情報）。
+//!   どれかで見送れば前の写しを使う
+//! - 世代名: 毎回 `<幹>.g<世代>.sqlite3`（か .parquet）で作り、台帳 `<幹>.json` が今の世代を指す（読んでいるファイルを上書きしない）
+//! - Parquet は写したまま持ち、一覧に出すときに初めて SQLite へ変える（db）。横断履歴だけに使う設備は変えない
 //! - いつ: 問い合わせのたびに、前に確かめてから間（refresh_seconds）が過ぎていれば元の (大きさ, 更新時刻) を見る。変わっていれば写す。
 //!   「再読込」（force）は今すぐ確かめる（元が変わっていなければ写さない）
 //! - 共有に届かないときは、前の写しを出す（何時の写しかを答えに書く。画面が「元データ」の札で知らせる）
 //!
-//! 移していない物: 背景の糸での周回・作業実績とデータ元の写し・写す進みの数（大きな元の最初の写しは、写し終えるまで答えを待つ）。
+//! 移していない物: 写す進みの数（大きな元の最初の写しは、写し終えるまで答えを待つ）。
 
+use super::parquet;
 use super::sql::sql_err;
 use crate::guard::Hold;
 use crate::housekeep::now_secs;
@@ -17,9 +21,6 @@ use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant, UNIX_EPOCH};
-
-const LEDGER: &str = "quality.json";
-const STEM: &str = "quality.g";
 
 /// 元の (大きさ, 更新時刻 ns)
 type Stat = (u64, u128);
@@ -32,12 +33,16 @@ struct St {
     stat: Option<Stat>,
     file: Option<PathBuf>,
     copied: Option<u64>,
+    /// 前の世代が残っていないか（true: もう片付けた）
+    tidy: bool,
     /// 直近の確かめで写せなかった・届かなかった理由（前の写しを出しているとき）
     note: String,
 }
 
 pub struct Mirror {
     dir: PathBuf,
+    /// 写しと台帳の名前の幹
+    stem: String,
     st: Mutex<St>,
 }
 
@@ -87,6 +92,9 @@ fn copy_shared(remote: &str, to: &Path) -> std::io::Result<()> {
 
 /// 写しが SQLite として読めるか（読めなければ理由）
 fn verify(p: &Path) -> Option<String> {
+    if parquet::is_parquet(p) {
+        return parquet::check(p);
+    }
     let c = match Connection::open_with_flags(p, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX) {
         Ok(c) => c,
         Err(e) => return Some(format!("開けません: {}", sql_err(e))),
@@ -103,16 +111,42 @@ fn verify(p: &Path) -> Option<String> {
     }
 }
 
+/// 前の版の写し（幹 from。元が remote の物）を、この版の名前 to で引き継ぐ（更新の直後に共有へ届かなくても、前の写しを出せる）
+pub fn adopt(dir: &Path, from: &str, to: &str, remote: &str) {
+    let (old, new) = (dir.join(format!("{from}.json")), dir.join(format!("{to}.json")));
+    if new.exists() {
+        return;
+    }
+    let Some(mut v) = crate::keep::read_json(&old).filter(|v| v["source"] == remote) else { return };
+    let Some(name) = v["file"].as_str().and_then(|f| f.strip_prefix(from)).map(|t| format!("{to}{t}")) else { return };
+    if std::fs::rename(dir.join(v["file"].as_str().unwrap_or("")), dir.join(&name)).is_ok() {
+        v["file"] = json!(name);
+        if crate::keep::write_json(&new, &v).is_ok() {
+            let _ = std::fs::remove_file(old);
+        }
+    }
+}
+
 impl Mirror {
-    pub fn new(dir: PathBuf) -> Mirror {
-        let m = Mirror { dir, st: Mutex::default() };
+    pub fn new(dir: PathBuf, stem: &str) -> Mirror {
+        let m = Mirror { dir, stem: stem.into(), st: Mutex::default() };
         m.load_ledger();
         m
     }
 
+    fn ledger(&self) -> PathBuf {
+        self.dir.join(format!("{}.json", self.stem))
+    }
+
+    /// 名前が、この係の世代のファイルなら (世代, 世代の後ろ〈拡張子〉)
+    fn gen_of<'a>(&self, name: &'a str) -> Option<(u64, &'a str)> {
+        let (n, ext) = name.strip_prefix(self.stem.as_str())?.strip_prefix(".g")?.split_once('.')?;
+        Some((n.parse().ok()?, ext))
+    }
+
     /// 台帳（前に写した物）を読む。写しが消えていれば読まない
     fn load_ledger(&self) {
-        let Ok(b) = std::fs::read(self.dir.join(LEDGER)) else { return };
+        let Ok(b) = std::fs::read(self.ledger()) else { return };
         let Ok(v) = serde_json::from_slice::<Value>(&b) else { return };
         let file = self.dir.join(v["file"].as_str().unwrap_or(""));
         if !file.is_file() {
@@ -131,9 +165,9 @@ impl Mirror {
             "source": st.remote, "size": size, "mtime_ns": ns.to_string(), "copied": st.copied,
             "file": st.file.as_ref().and_then(|f| f.file_name()).map(|n| n.to_string_lossy().into_owned()),
         });
-        let tmp = self.dir.join(format!(".{LEDGER}.tmp"));
+        let tmp = self.dir.join(format!(".{}.json.tmp", self.stem));
         if std::fs::write(&tmp, serde_json::to_vec_pretty(&v).unwrap_or_default()).is_ok() {
-            let _ = std::fs::rename(&tmp, self.dir.join(LEDGER));
+            let _ = std::fs::rename(&tmp, self.ledger());
         }
     }
 
@@ -143,23 +177,28 @@ impl Mirror {
             .into_iter()
             .flatten()
             .flatten()
-            .filter_map(|e| {
-                let n = e.file_name().to_string_lossy().into_owned();
-                n.strip_prefix(STEM)?.strip_suffix(".sqlite3")?.parse::<u64>().ok()
-            })
+            .filter_map(|e| self.gen_of(&e.file_name().to_string_lossy()).map(|g| g.0))
             .max()
             .unwrap_or(0)
             + 1
     }
 
-    /// 今の写し以外の世代を消す（読んでいる最中で消せない物は次の回）
-    fn sweep(&self, keep: &Path) {
+    /// 今の写しと used（履歴の索引が指している写し）以外の世代を消す。読んでいる最中で消せない物は次の回
+    pub fn tidy(&self, used: &Path) {
+        let mut st = self.st.hold();
+        if st.tidy {
+            return;
+        }
+        let gen = |p: &Path| p.file_name().and_then(|n| self.gen_of(&n.to_string_lossy()).map(|g| g.0));
+        let keep = [gen(used), st.file.as_deref().and_then(gen)];
+        let mut clean = keep[0] == keep[1];
         for e in std::fs::read_dir(&self.dir).into_iter().flatten().flatten() {
             let n = e.file_name().to_string_lossy().into_owned();
-            if n.starts_with(STEM) && Some(e.file_name().as_os_str()) != keep.file_name() {
-                let _ = std::fs::remove_file(e.path());
+            if self.gen_of(&n).is_some_and(|g| !keep.contains(&Some(g.0))) {
+                clean &= std::fs::remove_file(e.path()).is_ok();
             }
         }
+        st.tidy = clean;
     }
 
     /// 読む写し（要れば写し直す）と、元の様子。remote … 設定の元ファイル。interval … 確かめる間。force … 今すぐ確かめる
@@ -181,7 +220,7 @@ impl Mirror {
         };
         let s = match stat_of(remote) {
             Ok(s) => s,
-            Err(e) => return keep_or(&mut st, format!("品質データの元ファイルに届きません: {remote}（{}）", os_text(&e))),
+            Err(e) => return keep_or(&mut st, format!("元ファイルに届きません: {remote}（{}）", os_text(&e))),
         };
         if have && st.stat == Some(s) {
             st.note.clear();
@@ -195,8 +234,10 @@ impl Mirror {
             );
         }
         std::fs::create_dir_all(&self.dir).map_err(|e| format!("写しの置き場を作れません: {}（{}）", self.dir.display(), os_text(&e)))?;
-        let file = self.dir.join(format!("{STEM}{}.sqlite3", self.next_gen()));
-        let tmp = file.with_extension("tmp");
+        let ext = if parquet::is_parquet(Path::new(remote)) { "parquet" } else { "sqlite3" };
+        let gen = self.next_gen();
+        let file = self.dir.join(format!("{}.g{gen}.{ext}", self.stem));
+        let tmp = self.dir.join(format!("{}.g{gen}.tmp.{ext}", self.stem));
         let r = copy_shared(remote, &tmp);
         let after = stat_of(remote).ok();
         let why = match r {
@@ -204,7 +245,7 @@ impl Mirror {
             Ok(()) if after != Some(s) || !writer_marks(remote).is_empty() => {
                 Some("写している間に元ファイルが変わりました。少し待って「再読込」を押してください".into())
             }
-            Ok(()) => verify(&tmp).map(|w| format!("写した品質データが読めません: {w}")),
+            Ok(()) => verify(&tmp).map(|w| format!("写したデータが読めません: {w}")),
         };
         if let Some(w) = why {
             let _ = std::fs::remove_file(&tmp);
@@ -216,8 +257,27 @@ impl Mirror {
         st.file = Some(file.clone());
         st.copied = Some(now_secs());
         st.note.clear();
+        st.tidy = false;
         self.save_ledger(&st);
-        self.sweep(&file);
+        Ok(file)
+    }
+
+    /// SQL で引く写し（ensure の写しが Parquet なら、SQLite に変えた物。初めて引くときに 1 度だけ変える）。table … 変えた物の表の名前
+    pub fn db(&self, copy: &Path, table: &str) -> Result<PathBuf, String> {
+        if !parquet::is_parquet(copy) {
+            return Ok(copy.to_path_buf());
+        }
+        let _one = self.st.hold();
+        let file = copy.with_extension("sqlite3");
+        if !file.is_file() {
+            let tmp = copy.with_extension("tmp.sqlite3");
+            let made = parquet::to_sqlite(copy, &tmp, table)
+                .and_then(|_| std::fs::rename(&tmp, &file).map_err(|e| format!("写しを置けません（{}）", os_text(&e))));
+            if let Err(e) = made {
+                let _ = std::fs::remove_file(&tmp);
+                return Err(format!("Parquet を一覧の形に変えられません: {e}"));
+            }
+        }
         Ok(file)
     }
 

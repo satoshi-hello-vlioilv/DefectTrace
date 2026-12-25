@@ -133,16 +133,23 @@ impl MainView {
             }))
         });
         // 品質異常は開いているロットと関わらない（見ている表を出す）
-        let q_crumb = (m.read(cx).mode == Mode::Quality).then(|| {
-            let t = self.views.quality.read(cx).quality_table().unwrap_or_default();
+        let data = match m.read(cx).mode {
+            Mode::Quality => Some((&self.views.quality, "品質異常")),
+            Mode::Work => Some((&self.views.work, "作業実績")),
+            _ => None,
+        };
+        let q_crumb = data.map(|(v, name)| {
+            let mut path = v.read(cx).data_crumbs();
+            let last = path.pop().unwrap_or_default();
             div()
                 .flex()
                 .gap(u(8.))
                 .text_color(rgb(pal::HEAD_TXT))
                 .whitespace_nowrap()
-                .child("品質異常")
+                .child(name)
+                .children(path.into_iter().flat_map(|p| ["›".to_string(), p]))
                 .child("›")
-                .child(div().text_color(rgb(pal::PANE)).font_weight(FontWeight::BOLD).child(t))
+                .child(div().text_color(rgb(pal::PANE)).font_weight(FontWeight::BOLD).child(last))
         });
         let crumb = m.read(cx).lot.clone().filter(|_| calc_crumb.is_none() && q_crumb.is_none()).map(|l| {
             div()
@@ -294,6 +301,15 @@ impl MainView {
                 qn,
                 Mode::Quality,
                 "品質データ（共有の品質の台帳を手元へ写した物）を一覧にし、条件で絞って書き出す。ロット番号をダブルクリックで計算へ",
+            ))
+            .child(tab(
+                "mode-work",
+                "▥",
+                "作業実績",
+                mode == Mode::Work,
+                None,
+                Mode::Work,
+                "設備ごとの作業実績を一覧にする。ロットごとの設備の履歴は、ロット表の「履歴」と「通った設備」で使う",
             ))
             .child(
                 tab(
@@ -539,6 +555,9 @@ impl MainView {
         if mode == Mode::Quality {
             return div().flex().flex_col().flex_1().min_w_0().min_h_0().child(v.quality.clone());
         }
+        if mode == Mode::Work {
+            return div().flex().flex_col().flex_1().min_w_0().min_h_0().child(v.work.clone());
+        }
         let body: AnyElement = match view {
             View::Grid => v.grid.clone().into_any_element(),
             View::Map => v.big_map.clone().into_any_element(),
@@ -608,10 +627,14 @@ impl MainView {
             .child(div().flex_1())
             .child(div().text_color(rgb(pal::SUB)).whitespace_nowrap().overflow_hidden().child(SharedString::from(if m.mode == Mode::Calc {
                 "Ctrl+K 画像を見るへ / 黄色の欄は押すと直せます（Enter で下の行へ）/ 直すと少し待って計算し直します / 列は「列表示」・書き出しは「CSV 出力」".to_string()
-            } else if m.mode == Mode::Quality {
+            } else if matches!(m.mode, Mode::Quality | Mode::Work) {
                 "見出しを押す 並べ替え / 見出しを右押し 値で絞る・条件を作る・列の操作 / ダブルクリック そのロットの計算へ / Esc 閉じる".to_string()
             } else if m.mode == Mode::Table && self.views.lot_table.read(cx).look_as != crate::views::lottable::LookAs::Table {
-                "左の木で範囲を選ぶ / 図を押す そのロットを開く / Ctrl+K 計算".to_string()
+                match self.views.lot_table.read(cx).look_as {
+                    crate::views::lottable::LookAs::Flow => "設備の札を押す その設備を通ったロットに絞る / 行をダブルクリック そのロットを開く / Ctrl+K 計算",
+                    _ => "左の木で範囲を選ぶ / 図を押す そのロットを開く / Ctrl+K 計算",
+                }
+                .to_string()
             } else if m.mode == Mode::Table {
                 "左の木で範囲を選ぶ / 行をダブルクリック そのロットを開く / 見出しを押す 並べ替え / Ctrl+K 計算".to_string()
             } else {

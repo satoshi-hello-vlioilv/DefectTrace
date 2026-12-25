@@ -50,6 +50,8 @@ pub struct Views {
     pub lot_table: Entity<lottable::LotTable>,
     /// 品質異常（ロット表と同じ部品。出どころが品質データ）
     pub quality: Entity<lottable::LotTable>,
+    /// 作業実績（設備ごとの実績の一覧。同じ部品）
+    pub work: Entity<lottable::LotTable>,
     pub filter_bar: Entity<filters::FilterBar>,
     pub filter_window: Entity<filters::FilterWindow>,
     pub settings: Entity<settings::SettingsWindow>,
@@ -88,7 +90,8 @@ impl Views {
             lot_info: cx.new(|cx| info::LotInfo::new(window, cx)),
             data_items: cx.new(|cx| pins::DataItems::new(window, cx)),
             lot_table: cx.new(|cx| lottable::LotTable::new(window, cx)),
-            quality: cx.new(|cx| lottable::LotTable::new_quality(window, cx)),
+            quality: cx.new(|cx| lottable::LotTable::new_data(lottable::quality::Role::Quality, window, cx)),
+            work: cx.new(|cx| lottable::LotTable::new_data(lottable::quality::Role::Work, window, cx)),
             filter_bar: cx.new(|cx| filters::FilterBar::new(window, cx)),
             filter_window: cx.new(|cx| filters::FilterWindow::new(window, cx)),
             settings: cx.new(|cx| settings::SettingsWindow::new(window, cx)),
