@@ -148,6 +148,44 @@ fn sources_changed_while_indexing_are_not_missed() {
 }
 
 #[test]
+fn the_table_goes_first_and_the_works_are_read_behind() {
+    // 表が先の間（hold）は、設備の並びを答えるだけで、共有の実績は写し始めない
+    let t = T::new("hold");
+    let copies = || {
+        let l = std::fs::read_dir(t.dir.join("home").join("quality")).into_iter().flatten().flatten();
+        l.filter(|e| e.path().extension().is_some_and(|x| x == "parquet")).count()
+    };
+    let v = t.ask("POST", "/api/history", json!({"lots": [], "hold": true}));
+    assert_eq!((v["any"].as_bool(), v["checking"].as_bool(), v["building"].is_null()), (Some(true), Some(false), false), "{v}");
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(copies(), 0);
+    t.history(json!({"lots": []}));
+    assert_eq!(copies(), 38);
+
+    // 画面が待っている読みがある間、裏の写しは 1 本ずつ
+    let front: Arc<Front> = Arc::default();
+    let (now, most) = (AtomicUsize::new(0), AtomicUsize::new(0));
+    let run = || {
+        std::thread::scope(|s| {
+            for _ in 0..4 {
+                s.spawn(|| {
+                    front.behind(|| {
+                        most.fetch_max(now.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+                        std::thread::sleep(Duration::from_millis(30));
+                        now.fetch_sub(1, Ordering::SeqCst);
+                    })
+                });
+            }
+        });
+        most.swap(0, Ordering::SeqCst)
+    };
+    let waiting = front.enter();
+    assert_eq!(run(), 1);
+    drop(waiting);
+    assert!(run() > 1, "待たせている読みが無ければ、並べて写す");
+}
+
+#[test]
 fn the_copies_are_served_when_the_share_is_gone() {
     let t = T::new("gone");
     let ask = json!({"lots": [{"id": "a", "no": "L26-0010", "at": "2026_08_06_11_00_00"}]});

@@ -729,6 +729,8 @@ impl App {
             let b: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
             return self.quality.handle(method, path, &b, &self.cfg, &|| self.shared_dir(), &|| self.who().developer);
         }
+        // ここから先は画面が待っている読み: 答え終わるまで、裏の実績の写しは譲る
+        let _front = self.quality.front();
         let a = Args(parse_query(query));
         let b: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
         let r: R = match (method, path) {

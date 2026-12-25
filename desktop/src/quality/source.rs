@@ -152,6 +152,22 @@ impl Source {
     }
 }
 
+/// 工程のまとまりの既定（通る順。利用者が決めた分け方）。並びに無い設備は、頭の字が同じ物どうしか「その他」に入る
+pub const GROUPS: [(&str, &str); 8] = [
+    ("鋳造", "CAS、SCA、SSW"),
+    ("熱延", "HOT、2HI、PSW、ST2、TUP、TUR"),
+    ("冷延", "L-1、L-2、L-3"),
+    ("仕上", "TLV、LS3、LS4、FS4、ANF、ANI、CAF、CAI、CAL、DL2"),
+    ("焼入梱包", "AIM、KEN、LL7、QF、TUK、TUL、VC"),
+    ("外注", "GCO、GCT、GFS、GPA、GSS、GVC"),
+    ("撤去済み", "CL、FS3"),
+    ("稼働停止中", "NS1、CTL、CTS、RSW"),
+];
+
+pub fn default_groups() -> Vec<Group> {
+    GROUPS.iter().map(|(n, e)| Group { name: n.to_string(), equips: e.to_string() }).collect()
+}
+
 /// 組み込みの既定（LotScope の lot_list・work_log と同じ場所）。品質は `quality` の設定を引き継ぐ
 pub fn defaults(quality: &Value) -> Vec<Source> {
     let s = |k: &str| quality[k].as_str().unwrap_or("").to_string();
@@ -172,6 +188,7 @@ pub fn defaults(quality: &Value) -> Vec<Source> {
             role: Role::Work,
             place: s("work_folder"),
             pattern: "実績_*".into(),
+            groups: default_groups(),
             ..Default::default()
         },
     ]
@@ -413,6 +430,21 @@ mod tests {
         assert!(got.parts[0].path.ends_with("実績_CR2.parquet"));
         assert_eq!(got.others, ["台帳.sqlite3"]);
         let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn the_default_groups_hold_every_machine_in_the_order_of_the_plant() {
+        let all: Vec<String> = GROUPS.iter().flat_map(|g| g.1.split('、')).map(String::from).collect();
+        let mut shuffled = all.clone();
+        shuffled.sort();
+        shuffled.dedup();
+        assert_eq!((all.len(), shuffled.len()), (41, 41), "同じ設備が 2 つのまとまりに入っていない");
+        let got = grouped(&shuffled, &default_groups());
+        assert_eq!(got.iter().map(|g| g.0.as_str()).collect::<Vec<_>>(), GROUPS.map(|g| g.0));
+        assert_eq!(got.into_iter().flat_map(|g| g.1).collect::<Vec<_>>(), all, "書いた順に並ぶ");
+        assert_eq!(defaults(&json!({}))[1].groups.len(), 8);
+        // 知らない設備も落とさない
+        assert_eq!(grouped(&names(&["CAS", "NEW"]), &default_groups()).last().unwrap().1, ["NEW"]);
     }
 
     #[test]

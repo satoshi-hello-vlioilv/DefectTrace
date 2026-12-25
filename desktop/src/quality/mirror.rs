@@ -18,6 +18,7 @@ use crate::guard::Hold;
 use crate::housekeep::now_secs;
 use rusqlite::{Connection, OpenFlags};
 use serde_json::{json, Value};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant, UNIX_EPOCH};
@@ -75,6 +76,9 @@ pub fn writer_marks(remote: &str) -> Vec<String> {
     v
 }
 
+/// 写すときに 1 度に読む大きさ
+const CHUNK: usize = 1 << 20;
+
 /// 元をファイルとして丸ごと写す（Windows では、写している間も書き手が置き換えられる開き方）
 fn copy_shared(remote: &str, to: &Path) -> std::io::Result<()> {
     let mut o = std::fs::OpenOptions::new();
@@ -85,9 +89,10 @@ fn copy_shared(remote: &str, to: &Path) -> std::io::Result<()> {
         o.share_mode(0x1 | 0x2 | 0x4).custom_flags(0x0800_0000);
     }
     let mut src = o.open(remote)?;
-    let mut dst = std::fs::File::create(to)?;
+    // 大きい塊で読む（既定の 8 KB では、共有との行き来が何百倍にもなる）
+    let mut dst = std::io::BufWriter::with_capacity(CHUNK, std::fs::File::create(to)?);
     std::io::copy(&mut src, &mut dst)?;
-    Ok(())
+    dst.flush()
 }
 
 /// 写しが SQLite として読めるか（読めなければ理由）

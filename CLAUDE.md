@@ -16,7 +16,7 @@
 | 場所 | 中身 |
 |---|---|
 | `desktop/` | 窓に依らない中身（Rust。`src/lib.rs` の下: 検査データ・画像・解析・品質と作業実績のデータ元・設備の履歴 `quality/`・画面の問い合わせ `app.rs`・更新と配布 `update.rs`・`distribute.rs`） |
-| `desktop/ui/` | exe（Rust・GPUI）。画面（`src/`: 問い合わせ `api.rs`・状態 `model.rs`・枠組み `shell.rs`・各部 `views/`・色と部品 `theme.rs`・`widgets.rs`）と、窓・起動・更新と配布・自己診断（`src/exe/`）・画面の撮影 `examples/shoot.rs` |
+| `desktop/ui/` | exe（Rust・GPUI）。画面（`src/`: 問い合わせ `api.rs`・状態 `model.rs`・枠組み `shell.rs`・各部 `views/`・色と部品 `theme.rs`・`widgets.rs`）と、窓・起動・更新と配布・自己診断（`src/exe/`）・画面の撮影 `examples/shoot.rs`・ロット表が出るまでを本物の窓で測る `examples/tablebench.rs` |
 | `desktop/examples/` | 測る道具 `imgbench.rs`・`openbench.rs`・`classbench.rs`（仕分けの当たり具合）・`listbench.rs`・`cachebench.rs`（縮小画像の掃除）・`faultbench.rs`（壊れたファイル・異常終了への強さ）・`histbench.rs`（設備の履歴の索引と引く速さ） |
 | `desktop/xtask/` | 作る・配る・試すための作業用の道具（Rust。`cd desktop && cargo xtask` で一覧）: アイコンを描く `icon.rs`（作るとき ui/build.rs が呼ぶ）・試験のロット `fixture.rs`・版の管理 `version.rs`・配る ZIP `bundle.rs`・自己診断 `selftest.rs`・本物の窓での更新の通し `verify.rs`・採点の合計と判定 `score.rs`・実データの確かめ `realdata.rs` |
 | `program/app/` | 配る物: 配る形の目印（`static/index.html`。版 4.x の窓が配る形を見分ける。消さない）・名前（`brand.json`）・版と更新履歴（`version.json`） |
