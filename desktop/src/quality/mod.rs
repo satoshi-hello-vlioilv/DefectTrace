@@ -250,7 +250,9 @@ impl Inner {
         });
         // 登録から外した・元から消えたファイルの分を片付ける
         if !stale() {
-            if let Err(e) = self.index.keep_only(|path| jobs.iter().any(|j| j.1.path == path) || held.iter().any(|h| path.starts_with(h))) {
+            if let Err(e) =
+                self.index.keep_only(|path| jobs.iter().any(|j| j.1.path == path) || held.iter().any(|h| Path::new(path).starts_with(h)))
+            {
                 notes.push(e);
             }
             if sure {

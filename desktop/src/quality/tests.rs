@@ -120,7 +120,7 @@ fn a_changed_file_is_indexed_again() {
     let n = t.history(ask.clone())["lots"]["a"].as_array().unwrap().len();
     assert!(n > 5);
     // 1 台のファイルが消えたら、その設備の作業は履歴から消える
-    std::fs::remove_file(t.dir.join("work/実績_HOT.parquet")).unwrap();
+    std::fs::remove_file(t.dir.join("work").join("実績_HOT.parquet")).unwrap();
     // 「読み直す」は、元を確かめ直すまで待ってもらう（済んだことを聞きに来た問い合わせで、また始めはしない）
     let mut again = ask.clone();
     again["fresh"] = json!(true);
@@ -173,7 +173,7 @@ fn values_stay_readable_while_a_newer_copy_waits_for_the_index() {
     let val = |v: &Value| v["lots"]["a"].as_array().unwrap().iter().find(|o| o[0] == "LS3").unwrap()[3].clone();
     assert_eq!(val(&t.history(ask.clone())), "甲");
     // 元が書き換わり、一覧の側が先に新しい写しを作った
-    let f = t.dir.join("work/実績_LS3.parquet");
+    let f = t.dir.join("work").join("実績_LS3.parquet");
     let b = std::fs::read(&f).unwrap();
     std::thread::sleep(Duration::from_millis(20));
     std::fs::write(&f, b).unwrap();
@@ -227,14 +227,18 @@ fn what_left_the_list_leaves_the_history_even_if_the_quality_file_is_out_of_reac
     l[1]["place"] = json!(t.dir.join("moved"));
     assert_eq!(t.ask("POST", "/api/sources", json!({"sources": l}))["ok"], true);
     assert_eq!(t.history(ask)["lots"]["a"].as_array().unwrap().len(), n, "古い場所の分が重ならない");
-    assert!(t.dir.join("home/quality").join(format!("{}.json", stem_of(&t.dir.join("moved/実績_HOT.parquet").to_string_lossy()))).exists());
-    assert!(!t.dir.join("home/quality").join(format!("{}.json", stem_of(&t.dir.join("work/実績_HOT.parquet").to_string_lossy()))).exists());
+    // 道は 1 段ずつつなぐ（"a/b" と書くと、Windows では製品の道と字が違い、写しの名前が合わない）
+    let copied = |dir: &str| {
+        let src = t.dir.join(dir).join("実績_HOT.parquet");
+        t.dir.join("home/quality").join(format!("{}.json", stem_of(&src.to_string_lossy()))).exists()
+    };
+    assert_eq!((copied("moved"), copied("work")), (true, false), "古い場所の写しも残らない");
 }
 
 #[test]
 fn a_file_that_cannot_be_indexed_does_not_pile_up_copies() {
     let t = T::new("pile");
-    let f = t.dir.join("work/実績_X1.sqlite3");
+    let f = t.dir.join("work").join("実績_X1.sqlite3");
     let again = json!({"lots": [], "fresh": true});
     for i in 0..4 {
         let _ = std::fs::remove_file(&f);
@@ -247,7 +251,7 @@ fn a_file_that_cannot_be_indexed_does_not_pile_up_copies() {
     let stem = format!("{}.g", stem_of(&f.to_string_lossy()));
     let left = std::fs::read_dir(t.dir.join("home/quality")).unwrap().flatten();
     let n = left.filter(|e| e.file_name().to_string_lossy().starts_with(&stem)).count();
-    assert!(n <= 2, "残すのは、索引が指す写しと今の写しだけ: {n}");
+    assert!((1..=2).contains(&n), "残すのは、索引が指す写しと今の写しだけ: {n}");
 }
 
 #[test]
