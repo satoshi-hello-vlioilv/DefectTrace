@@ -1,12 +1,12 @@
-//! 開いているロットの情報: 中央の上のサマリ・画像表示の項目の欄（ツールバー）・画像情報（右のブロック）・ロット情報（右のブロック）
+//! 開いているロットの情報: サマリの項目（出す所は topbar.rs の LotCard）・画像情報（右のブロック）・ロット情報（右のブロック）
 //! （版 4.14 の app.js の renderLot・renderImgInfo・index.html の #summary・.cardzone を移した物）。
 //!
 //! どの欄も表示項目（ピン）の置き場で、札・行の形とドラッグ・外す・名前と書式は pins.rs の物を使う（同じ物は同じ形）。
 
-use crate::model::{model, ModelEvent, View};
+use crate::model::{model, ModelEvent};
 use crate::theme::{css_color, fs, mono_font, pal, u};
 use crate::views::layout::block;
-use crate::views::pins::{self, chip, drop_target, grouped, kv, pin_row, pin_text, sep_chip, sep_row};
+use crate::views::pins::{self, drop_target, grouped, kv, pin_row, pin_text, sep_row};
 use crate::views::{views, Scene};
 use crate::widgets::Squeeze;
 use crate::widgets::{hint, tip};
@@ -48,122 +48,22 @@ fn redraw_on(e: &ModelEvent) -> bool {
 
 // ---------------------------------------------------------------- サマリ
 
-/// ロットサマリ（中央の上。ロット情報の項目をここへドラッグ）。
-pub struct SummaryBar {}
-
-impl SummaryBar {
-    pub fn new(_window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let m = model(cx);
-        cx.subscribe(&m, |_, _, e, cx| {
-            if redraw_on(e) {
-                cx.notify()
-            }
+/// サマリの項目（id・名前・値）。
+pub fn summary_items(cx: &App) -> Vec<(String, String, String)> {
+    let m = model(cx).read(cx);
+    if m.lot_info.is_none() {
+        return vec![];
+    }
+    let (a, b): (Vec<Value>, Vec<Value>) =
+        m.lot_pins("summary").into_iter().partition(|p| pins::is_ini(p["id"].as_str().unwrap_or(""), cx));
+    a.iter()
+        .chain(&b)
+        .map(|p| {
+            let (id, label, value, num) = item(p);
+            let v = pin_text(&id, &value, num, cx);
+            (id, label, if v.is_empty() { "—".into() } else { v })
         })
-        .detach();
-        SummaryBar {}
-    }
-}
-
-impl Render for SummaryBar {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let m = model(cx).read(cx);
-        let (has_lot, info) = (m.lot.is_some(), m.lot_info.is_some());
-        let items = m.lot_pins("summary");
-        let chips: Vec<AnyElement> = if !info {
-            if has_lot {
-                vec![]
-            } else {
-                vec![hint("ロットを選択").into_any_element()]
-            }
-        } else {
-            let cs = grouped(
-                items,
-                |p| p["id"].as_str().unwrap_or("").to_string(),
-                |p| {
-                    let (id, label, value, num) = item(&p);
-                    let v = pin_text(&id, &value, num, cx);
-                    chip(&id, &label, Some(v), "summary", true, cx)
-                },
-                sep_chip,
-                cx,
-            );
-            if cs.is_empty() {
-                vec![hint("ロット情報の項目をここへドラッグ").into_any_element()]
-            } else {
-                cs
-            }
-        };
-        let z = div()
-            .id("summary")
-            .flex()
-            .flex_none()
-            .flex_wrap()
-            .items_center()
-            .gap(u(4.))
-            .px(u(6.))
-            .py(u(2.))
-            .bg(rgb(pal::PANE))
-            .relative()
-            .border_1()
-            .border_color(gpui::transparent_black())
-            .rounded(u(4.))
-            .tooltip(tip("ロットサマリ（ロット情報をここへドラッグ）"))
-            .child(div().mr(u(2.)).text_size(u(fs::XS)).text_color(rgb(pal::SUB)).font_weight(FontWeight::BOLD).child("サマリ"))
-            .children(chips);
-        drop_target(z, "summary")
-    }
-}
-
-// ---------------------------------------------------------------- 画像表示の項目
-
-/// 画像表示の項目（ツールバーの右。各画像の下に出す項目の置き場）。画像一覧の見方のときだけ出す。
-pub struct CardZone {
-    /// ツールバーの段の幅（shell.rs が測る。置き方を決める）
-    pub row_w: std::rc::Rc<std::cell::Cell<f32>>,
-}
-
-/// ツールバーの段がこれより狭いときは、画像表示の枠を 2 段目の全幅に置く（横に置くと札の枠が細くなり、何段にも折れる）。
-/// 1 段目の切り替え・列（約 720）の横に、札が 3 段ほどで入る幅（400）が残るか。
-const ZONE_BESIDE: f32 = 1120.0;
-
-impl CardZone {
-    pub fn new(_window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let m = model(cx);
-        cx.subscribe(&m, |_, _, e, cx| {
-            if redraw_on(e) {
-                cx.notify()
-            }
-        })
-        .detach();
-        CardZone { row_w: Default::default() }
-    }
-    /// 中央の欄が狭いか（帯のボタンの字を短くする）。
-    pub fn slim(&self) -> bool {
-        (0.1..780.0).contains(&self.row_w.get())
-    }
-}
-
-impl Render for CardZone {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if model(cx).read(cx).view != View::Grid {
-            return div();
-        }
-        // 中央が狭いときは、画像表示の枠をいつも 2 段目の全幅に置く（1 段目の切り替え・列の位置が、数の出入りで動かない）。
-        // 窓の幅でなく、ツールバーの段の幅で決める（左右の欄の開き方で中央の幅が変わる）
-        let w = self.row_w.get();
-        let narrow = w > 0.0 && w < ZONE_BESIDE;
-        let z = pins::place_zone("card", cx);
-        let d = div().min_w_0().child(z);
-        if narrow {
-            d.w_full()
-        } else {
-            let mut d = d.max_w(gpui::relative(0.55));
-            d.style().flex_grow = Some(1.0);
-            d.style().flex_shrink = Some(1.0);
-            d.style().flex_basis = Some(px(220.).into());
-            d
-        }
-    }
+        .collect()
 }
 
 // ---------------------------------------------------------------- 画像情報

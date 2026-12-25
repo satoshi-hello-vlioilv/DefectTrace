@@ -1771,7 +1771,7 @@ impl LotTable {
             .gap(u(6.))
             .child(div().text_size(u(fs::SM)).text_color(rgb(pal::SUB)).child("フィルタの件数を列に出す"))
             .children(chips)
-            .when(none, |d| d.child(crate::widgets::hint("画像一覧の「⚲ 作る・管理…」で条件を保存すると、ここに出ます")))
+            .when(none, |d| d.child(crate::widgets::hint("画像の上の「⚲ 絞り込み」の「＋」で条件を保存すると、ここに出ます")))
     }
 
     /// 「フィルタの件数 ▾」: 登録したフィルタに当たる欠陥の数を、列に出す・しまう。
@@ -1801,7 +1801,7 @@ impl LotTable {
             check_label(("lvFcol", i), shown.contains(c), c.trim_end_matches("（件）").to_string())
                 .on_click(cx.listener(move |this, _, _, cx| this.toggle_filter_col(&k, cx)))
         });
-        let none = "登録したフィルタがありません。画像一覧の上の「⚲ 作る・管理…」で条件を保存すると、ここに出ます";
+        let none = "登録したフィルタがありません。画像の上の「⚲ 絞り込み」の「＋」で条件を保存すると、ここに出ます";
         let pop = div()
             .id("lvFiltersPop")
             .occlude()

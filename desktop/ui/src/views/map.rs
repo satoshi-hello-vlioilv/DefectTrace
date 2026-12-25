@@ -329,11 +329,9 @@ fn region_line(st: &Entity<MapState>, big: bool, cx: &App) -> Option<Div> {
 /// MAP の動かし方（図の下の 1 行・「＋」の説明）
 const HOW: &str = "ホイールで拡大・ドラッグで囲むと、その範囲の画像に絞る（右ボタンのドラッグで図を動かす）";
 
-/// フィルタの帯に出す、囲んだ範囲の札（絞っているときだけ。× で外す）。
-pub fn region_chip(slim: bool, cx: &App) -> Option<AnyElement> {
+/// 画像の上の段に出す、囲んだ範囲の札（絞っているときだけ。× で外す）。
+pub fn region_chip(cx: &App) -> Option<AnyElement> {
     let name = model(cx).read(cx).rk.as_ref().map(|_| model(cx).read(cx).rn.clone())?;
-    // 狭い帯では空きを詰め、範囲の数まで読めるようにする
-    let label = if slim { name.replace(' ', "").replace("長さ", "長") } else { name.clone() };
     Some(
         div()
             .id("map-chip")
@@ -352,7 +350,7 @@ pub fn region_chip(slim: bool, cx: &App) -> Option<AnyElement> {
             .whitespace_nowrap()
             .tooltip(tip(format!("MAP で囲んだ範囲で絞っています（{name}）")))
             .child(div().keep().text_color(rgb(pal::ACC)).child("◫"))
-            .child(div().squeeze_text().font_weight(FontWeight::SEMIBOLD).child(label))
+            .child(div().squeeze_text().font_weight(FontWeight::SEMIBOLD).child(name.clone()))
             .child(
                 div()
                     .id("map-chip-x")
@@ -369,7 +367,7 @@ pub fn region_chip(slim: bool, cx: &App) -> Option<AnyElement> {
     )
 }
 
-/// 囲みの絞り込みを外す（帯の「外す」・札の ×）。
+/// 囲みの絞り込みを外す（「全部外す」・札の ×）。
 pub fn clear_region(cx: &mut App) {
     if model(cx).read(cx).rk.is_some() {
         map_state(cx).update(cx, |s, cx| s.set_region(None, cx));

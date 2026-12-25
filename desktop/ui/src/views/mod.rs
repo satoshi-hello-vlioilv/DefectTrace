@@ -20,6 +20,7 @@ pub mod pitch;
 pub mod report;
 pub mod settings;
 pub mod splash;
+pub mod topbar;
 pub mod tree;
 pub mod viewer;
 
@@ -33,7 +34,9 @@ pub struct Views {
     pub tree: Entity<tree::TreeView>,
     pub classify: Entity<classify::ClassifyView>,
     pub grid: Entity<grid::GridView>,
-    pub grid_toolbar: Entity<grid::GridToolbar>,
+    pub top: Entity<topbar::TopBar>,
+    pub lot_card: Entity<topbar::LotCard>,
+    pub tune: Entity<topbar::Tune>,
     pub load_band: Entity<grid::LoadBand>,
     pub viewer: Entity<viewer::Viewer>,
     pub map: Entity<map::MapBlock>,
@@ -42,8 +45,6 @@ pub struct Views {
     pub pair_viewer: Entity<pairs::PairViewer>,
     pub pitch: Entity<pitch::PitchView>,
     pub compare: Entity<compare::CompareView>,
-    pub summary: Entity<info::SummaryBar>,
-    pub card_zone: Entity<info::CardZone>,
     pub image_info: Entity<info::ImageInfo>,
     pub lot_info: Entity<info::LotInfo>,
     pub data_items: Entity<pins::DataItems>,
@@ -52,7 +53,6 @@ pub struct Views {
     pub quality: Entity<lottable::LotTable>,
     /// 作業実績（設備ごとの実績の一覧。同じ部品）
     pub work: Entity<lottable::LotTable>,
-    pub filter_bar: Entity<filters::FilterBar>,
     pub filter_window: Entity<filters::FilterWindow>,
     pub settings: Entity<settings::SettingsWindow>,
     pub version_box: Entity<desktop::VersionBox>,
@@ -75,7 +75,9 @@ impl Views {
             tree: cx.new(|cx| tree::TreeView::new(window, cx)),
             classify: cx.new(|cx| classify::ClassifyView::new(window, cx)),
             grid: cx.new(|cx| grid::GridView::new(window, cx)),
-            grid_toolbar: cx.new(|cx| grid::GridToolbar::new(window, cx)),
+            top: cx.new(|cx| topbar::TopBar::new(window, cx)),
+            lot_card: cx.new(|cx| topbar::LotCard::new(window, cx)),
+            tune: cx.new(|cx| topbar::Tune::new(window, cx)),
             load_band: cx.new(|cx| grid::LoadBand::new(window, cx)),
             viewer: cx.new(|cx| viewer::Viewer::new(window, cx)),
             map: cx.new(|cx| map::MapBlock::new(window, cx)),
@@ -84,15 +86,12 @@ impl Views {
             pair_viewer: cx.new(|cx| pairs::PairViewer::new(window, cx)),
             pitch: cx.new(|cx| pitch::PitchView::new(window, cx)),
             compare: cx.new(|cx| compare::CompareView::new(window, cx)),
-            summary: cx.new(|cx| info::SummaryBar::new(window, cx)),
-            card_zone: cx.new(|cx| info::CardZone::new(window, cx)),
             image_info: cx.new(|cx| info::ImageInfo::new(window, cx)),
             lot_info: cx.new(|cx| info::LotInfo::new(window, cx)),
             data_items: cx.new(|cx| pins::DataItems::new(window, cx)),
             lot_table: cx.new(|cx| lottable::LotTable::new(window, cx)),
             quality: cx.new(|cx| lottable::LotTable::new_data(lottable::quality::Role::Quality, window, cx)),
             work: cx.new(|cx| lottable::LotTable::new_data(lottable::quality::Role::Work, window, cx)),
-            filter_bar: cx.new(|cx| filters::FilterBar::new(window, cx)),
             filter_window: cx.new(|cx| filters::FilterWindow::new(window, cx)),
             settings: cx.new(|cx| settings::SettingsWindow::new(window, cx)),
             version_box: cx.new(|cx| desktop::VersionBox::new(window, cx)),
@@ -120,6 +119,7 @@ pub fn all_scenes() -> Vec<Scene> {
         tree::scenes(),
         classify::scenes(),
         grid::scenes(),
+        topbar::scenes(),
         viewer::scenes(),
         map::scenes(),
         pairs::scenes(),
@@ -162,6 +162,9 @@ pub fn close_top(window: &mut Window, cx: &mut App) -> bool {
         };
     }
     try_close!(v.report);
+    if topbar::close(cx) {
+        return true;
+    }
     try_close!(v.layout_menu);
     try_close!(v.data_items);
     try_close!(v.settings);

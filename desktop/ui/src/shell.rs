@@ -5,7 +5,7 @@ use crate::model::{model, Mode, ModelEvent, View};
 use crate::theme::{fs, mono_font, pal, u};
 use crate::views::layout::{layout_state, LayoutState};
 use crate::views::{close_top, lotnav, Views};
-use crate::widgets::{btn_ghost, count_badge, seg, seg_btn, tip, DragEnd};
+use crate::widgets::{btn_ghost, count_badge, tip, DragEnd};
 use gpui::prelude::*;
 use gpui::{
     actions, div, px, rgb, AnyElement, App, Context, Entity, FocusHandle, FontWeight, KeyBinding, MouseButton, MouseMoveEvent,
@@ -13,6 +13,9 @@ use gpui::{
 };
 
 actions!(dt, [StepPrev, StepNext, OpenViewer, CloseTop, FindItems, ToggleCalc, OpenPrint, LotNewer, LotOlder, LotDone, CopyImages]);
+
+/// 窓の幅がこれより狭いときは、見出しの帯の補いの字（開いているロット・今の版・勧める訳）を畳み、窓の切り替えと操作に幅を譲る。
+pub const WIDE: f32 = 1600.0;
 
 /// Ctrl+P・Ctrl+K を受ける所: 画面全体（入力欄に字を打っているときは受けない。入力欄の中の Ctrl+K・Ctrl+P を奪わない）。
 pub const KEYS_OUTSIDE_INPUT: &str = "DtMain && !Input";
@@ -146,12 +149,17 @@ impl MainView {
                 .gap(u(8.))
                 .text_color(rgb(pal::HEAD_TXT))
                 .whitespace_nowrap()
+                .min_w_0()
+                .overflow_hidden()
                 .child(name)
                 .children(path.into_iter().flat_map(|p| ["›".to_string(), p]))
                 .child("›")
                 .child(div().text_color(rgb(pal::PANE)).font_weight(FontWeight::BOLD).child(last))
         });
-        let crumb = m.read(cx).lot.clone().filter(|_| calc_crumb.is_none() && q_crumb.is_none()).map(|l| {
+        let win_w = f32::from(window.viewport_size().width);
+        // 画像を見る画面では、ロットの札（topbar.rs の LotCard）が開いているロットを示す。狭い窓では切り替えに幅を譲る
+        let wide = win_w >= WIDE && m.read(cx).mode != Mode::Images;
+        let crumb = m.read(cx).lot.clone().filter(|_| wide && calc_crumb.is_none() && q_crumb.is_none()).map(|l| {
             div()
                 .flex()
                 .gap(u(8.))
@@ -183,12 +191,26 @@ impl MainView {
             .child(
                 div().font_weight(FontWeight::BOLD).text_size(u(fs::LG)).id("logo").tooltip(tip("検査計画像ビュワー")).child("DefectTrace"),
             )
+            .child(self.tabs(cx))
             .children(crumb)
             .children(q_crumb)
             .children(calc_crumb)
             .child(div().flex_1())
             .children(news)
             .child(v.version_box.clone())
+            .when(!m.read(cx).mode.full(), |d| {
+                let lm = self.views.layout_menu.clone();
+                d.child(
+                    btn_ghost("layBtn", "▥ 配置 ▾")
+                        .tooltip(tip("画面の配置: 欄の数・よく使う形を選ぶ（ブロックは見出しの ⠿ をつかんで移す）"))
+                        .on_click(move |_, _, cx| {
+                            lm.update(cx, |d, cx| {
+                                d.open = !d.open;
+                                cx.notify();
+                            })
+                        }),
+                )
+            })
             .child(btn_ghost("btnSources", "☰ データ項目").tooltip(tip("表示する項目を探して、表示先へ置く")).on_click(move |_, _, cx| {
                 v2.data_items.update(cx, |d, cx| {
                     d.open = true;
@@ -215,12 +237,12 @@ impl MainView {
             return None;
         }
         let (text, ink, why) = match self.views.calc.read(cx).ahead_state(cx)? {
-            AheadState::Asking(no) => ("取得中…", pal::SUB, format!("開いているロット {no} の工程を LotDsp から取っています")),
+            AheadState::Asking(no) => ("取得中…", pal::HEAD_TXT, format!("開いているロット {no} の工程を LotDsp から取っています")),
             AheadState::Ready(no, at) => {
-                ("✓ 取得済み", pal::OK_INK, format!("開いているロット {no} の工程を取ってあります（{at}）。切り替えるとすぐ使えます"))
+                ("✓ 取得済み", 0x8fd6a4, format!("開いているロット {no} の工程を取ってあります（{at}）。切り替えるとすぐ使えます"))
             }
             AheadState::Failed(why) => {
-                ("未取得", pal::SUB, format!("開いているロットの工程を先に取れませんでした: {why}。切り替えると次の操作が出ます"))
+                ("未取得", pal::HEAD_TXT, format!("開いているロットの工程を先に取れませんでした: {why}。切り替えると次の操作が出ます"))
             }
         };
         Some(
@@ -235,8 +257,8 @@ impl MainView {
         )
     }
 
-    // ------------------------------------------------------------ 窓の切り替え（画像を見る／ロット表）・画面の配置
-    fn mode_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    // ------------------------------------------------------------ 窓の切り替え（画像を見る／ロット表 など。見出しの帯の中）
+    fn tabs(&self, cx: &mut Context<Self>) -> gpui::Div {
         let m = model(cx);
         let mode = m.read(cx).mode;
         let n = self.views.lot_table.read(cx).tab_count();
@@ -249,32 +271,28 @@ impl MainView {
                     .flex()
                     .items_center()
                     .gap(u(6.))
-                    .px(u(14.))
+                    .px(u(9.))
                     .h_full()
                     .border_b_2()
-                    .border_color(if on { rgb(pal::ACC) } else { gpui::transparent_black().into() })
-                    .text_color(if on { rgb(pal::ACC) } else { rgb(pal::SUB) })
-                    .text_size(u(fs::LG))
+                    .border_color(if on { rgb(pal::PANE) } else { gpui::transparent_black().into() })
+                    .when(on, |d| d.bg(gpui::rgba(0xffffff22)))
+                    .text_color(rgb(if on { pal::PANE } else { pal::HEAD_TXT }))
+                    .whitespace_nowrap()
+                    .text_size(u(fs::MD))
                     .font_weight(FontWeight::BOLD)
                     .cursor_pointer()
-                    .hover(|s| s.text_color(rgb(pal::ACC)))
+                    .hover(|s| s.text_color(rgb(pal::PANE)))
                     .tooltip(tip(tipx))
                     .on_click(move |_, _, cx| m.update(cx, |m, cx| m.set_mode(to, cx)))
                     .child(icon)
                     .child(label)
                     .children(badge.map(|n| count_badge(n.to_string())))
             };
-        let lm = self.views.layout_menu.clone();
         div()
             .flex()
             .flex_none()
             .items_center()
-            .gap(u(4.))
-            .px(u(12.))
-            .h(u(40.))
-            .bg(rgb(pal::PANE))
-            .border_b_1()
-            .border_color(rgb(pal::LINE))
+            .h_full()
             .child(tab(
                 "mode-grid",
                 "▣",
@@ -323,20 +341,6 @@ impl MainView {
                 )
                 .children(self.ahead_mark(mode, cx)),
             )
-            .child(div().flex_1())
-            .when(!mode.full(), |d| {
-                d.child(
-                    crate::widgets::btn("layBtn", "▥ 画面の配置 ▾")
-                        .text_color(rgb(pal::ACC))
-                        .tooltip(tip("欄の数・よく使う形を選ぶ（ブロックは見出しの ⠿ をつかんで移す）"))
-                        .on_click(move |_, _, cx| {
-                            lm.update(cx, |d, cx| {
-                                d.open = !d.open;
-                                cx.notify();
-                            })
-                        }),
-                )
-            })
     }
 
     // ------------------------------------------------------------ 欄（ブロックを上から並べる）
@@ -380,7 +384,8 @@ impl MainView {
         // 減らした分は MAP の中を縦に送って見る）
         const HEAD: f32 = 32.0;
         const SPLIT: f32 = 8.0;
-        let tree_min = if weights.iter().any(|x| x.0 == "tree" && !x.2) { v.tree.read(cx).min_height() } else { 0.0 };
+        let card = v.lot_card.read(cx).height(cx);
+        let tree_min = if weights.iter().any(|x| x.0 == "tree" && !x.2) { v.tree.read(cx).min_height() + card } else { 0.0 };
         // ほかのブロック（木・MAP 以外）の見出しと境目。開いているブロックは中身にも最小の高さ（BODY_MIN）を残す
         // （0 まで潰すと、中身もスクロールバーも見えず、たたんだように見える。中身は block の枠が縦に送る）
         const BODY_MIN: f32 = 56.0;
@@ -389,6 +394,13 @@ impl MainView {
         let map_open = weights.iter().any(|x| x.0 == "map" && !x.2);
         let col_h = self.col_h.get();
         let want = v.map.read(cx).min_height(cx);
+        // ロットの札に回せる余り: 木・MAP の図・ほかのブロックの中身（BODY）が、送らずに見える高さを先に取る
+        const BODY: f32 = 165.0;
+        if tree_min > 0.0 && col_h > 0.0 {
+            let map = if map_open { want } else { 0.0 };
+            let spare = col_h - (tree_min - card) - heads - map - n_open * BODY;
+            v.lot_card.update(cx, |c, cx| c.set_room(spare, width, cx));
+        }
         let (body_min, map_min) = if col_h > 0.0 {
             let avail = (col_h - tree_min - heads).max(0.0);
             let n = n_open + if map_open { 1.0 } else { 0.0 };
@@ -418,9 +430,12 @@ impl MainView {
                 slot = slot.flex_none();
             } else {
                 // 開いているブロックの重みの和で割る（和が 1 未満だと、flex は空いた高さの一部しか配らず、下が空く）
-                slot.style().flex_grow = Some(w / open_sum);
+                let share = w / open_sum;
+                slot.style().flex_grow = Some(share);
                 slot.style().flex_shrink = Some(1.0);
-                slot.style().flex_basis = Some(px(0.).into());
+                // ロットの欄 = 重みの分 ＋ 札の分（card_room）になる元の高さ
+                let basis = if id == "tree" && share < 0.99 { crate::views::layout::card_room(cx) / (1.0 - share) } else { 0.0 };
+                slot.style().flex_basis = Some(px(basis).into());
                 // ロットの木は、置き場を開いても木の行が隠れない高さより低くしない（版 4.14 の .blk[data-blk=tree] の最小の高さ）
                 if id == "tree" {
                     slot = slot.min_h(px(tree_min));
@@ -497,55 +512,10 @@ impl MainView {
         }
     }
 
-    // ------------------------------------------------------------ 中央
-    fn view_seg(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let m = model(cx);
-        let view = m.read(cx).view;
-        let pc = self.views.pairs.read(cx).count();
-        let tc = self.views.pitch.read(cx).count();
-        // 段が狭いときは詰める（画像の種類・列と 1 段に収める）
-        let w = self.views.card_zone.read(cx).row_w.get();
-        let slim = w > 0.0 && w < 640.0;
-        let b = |id: &'static str, label: AnyElement, v: View, t: Option<&'static str>| {
-            let m = m.clone();
-            let mut e = seg_btn(id, label, view == v)
-                .when(slim, |d| d.px(u(5.)).text_size(u(fs::SM)))
-                .on_click(move |_, _, cx| m.update(cx, |m, cx| m.set_view(v, cx)));
-            if let Some(t) = t {
-                e = e.tooltip(tip(t));
-            }
-            e
-        };
-        // 件数の場所は、分かる前から取っておく（後から付くと並びが折り返し、下の一覧が動く）
-        let cnt = |n: Option<usize>| div().min_w(u(16.)).text_size(u(fs::XS)).children(n.map(|n| n.to_string())).into_any_element();
-        seg()
-            .child(b("v-grid", "画像一覧".into_any_element(), View::Grid, None).border_l_0())
-            .child(b("v-map", "◫ MAP".into_any_element(), View::Map, Some("MAP を中央に大きく出す（欠陥に指を乗せると画像が出ます）")))
-            .child(b(
-                "v-pairs",
-                div().flex().gap(u(4.)).child("転写候補").child(cnt(pc)).into_any_element(),
-                View::Pairs,
-                Some("表と裏で幅方向位置が近い欠陥の組"),
-            ))
-            .child(b(
-                "v-pitch",
-                div().flex().gap(u(4.)).child("ピッチ候補").child(cnt(tc)).into_any_element(),
-                View::Pitch,
-                Some("同一面・同一幅位置で等間隔に並ぶ欠陥"),
-            ))
-            .child(b(
-                "v-compare",
-                if slim { "ロット比較" } else { "⇄ ロット比較" }.into_any_element(),
-                View::Compare,
-                Some("ほかのロットと欠陥を重ね、同じ幅位置に続く欠陥を見つける"),
-            ))
-    }
-
     fn center(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let m = model(cx);
         let (mode, view) = (m.read(cx).mode, m.read(cx).view);
         let v = &self.views;
-        let slim = v.card_zone.read(cx).slim();
         if mode == Mode::Table {
             return div().flex().flex_col().flex_1().min_w_0().min_h_0().child(v.lot_table.clone());
         }
@@ -572,40 +542,7 @@ impl MainView {
             .min_w_0()
             .min_h_0()
             .bg(rgb(pal::BG))
-            .child(
-                // ロットのことを 1 枚に: 上に名前・送り・印・次へ、下に値
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_none()
-                    .mx(u(10.))
-                    .mt(u(4.))
-                    .rounded(u(6.))
-                    .border_1()
-                    .border_color(rgb(pal::LINE))
-                    .bg(rgb(pal::PANE))
-                    .overflow_hidden()
-                    .children(lotnav::lot_bar(slim, cx).map(|b| {
-                        div().flex().flex_none().px(u(8.)).py(u(2.)).bg(rgb(pal::ACCBG)).border_b_1().border_color(rgb(pal::LINE)).child(b)
-                    }))
-                    .child(v.summary.clone()),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(u(10.))
-                    .px(u(10.))
-                    .py(u(6.))
-                    .relative()
-                    .child(crate::widgets::measure(v.card_zone.read(cx).row_w.clone(), true, v.card_zone.entity_id()))
-                    .child(self.view_seg(cx))
-                    .child(v.grid_toolbar.clone())
-                    .child(v.card_zone.clone()),
-            )
-            .child(v.filter_bar.clone())
+            .child(v.top.clone())
             .child(v.load_band.clone())
             .child(div().flex().flex_col().flex_1().min_h_0().child(body))
     }
@@ -703,7 +640,6 @@ impl Render for MainView {
             .on_drag_end(cx.listener(Self::on_up))
             .child(self.header(window, cx))
             .child(v.desktop_bars.clone())
-            .child(self.mode_bar(cx))
             .child(
                 div()
                     .flex()

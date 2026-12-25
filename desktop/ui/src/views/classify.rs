@@ -4,7 +4,7 @@
 //! （画像の明るさ・欠陥の形と大きさ・欠陥データの項目）から振り分けの条件を割り出し、ロットの画像を振り分ける（desktop/src/classify.rs）。
 //! 形は 3 回の案出しと別のエージェントの採点で L に決めた（program/tools/proposals/2026-11-02-classify*）:
 //!   左の欄の木のすぐ下に、グループの行（カードのドロップ先・記号と色・見本 n/3・当てはまる枚数・条件 1 行）。行を押すと一覧をそのグループに絞り、
-//!   絞り込みはフィルタの帯にも札で出す（同じ「絞る」は同じ置き場・同じ形）。一覧の並び（グループ順）は画像一覧の頭の段。
+//!   絞り込みは画像の上の段にも札で出す（同じ「絞る」は同じ置き場・同じ形）。一覧の並び（グループ順）は画像一覧の見出しの行。
 //!   色は表裏（赤・青）・分類（赤・青・緑・橙）と重ならない色に記号を添える（色だけで区別しない）。札は 見本＝塗り・当てはまる＝枠。
 //! グループは この PC の作業場所の classes.json に残す。見本は特徴の値ごと残すので、ほかのロットにも使える。
 
@@ -549,7 +549,7 @@ impl ClassifyView {
         self.run(cx);
     }
 
-    /// 仕分けの絞り込みを外す（フィルタの帯の「外す」・札の ×）。
+    /// 仕分けの絞り込みを外す（画像の上の段の「全部外す」・札の ×）。
     pub fn clear(&mut self, cx: &mut Context<Self>) {
         self.on = None;
         self.apply_filter(cx);
@@ -908,7 +908,7 @@ fn base36(mut n: u128) -> String {
 fn refresh_cards(cx: &mut App) {
     if let Some(v) = cx.try_global::<Views>().cloned() {
         v.grid.update(cx, |_, cx| cx.notify());
-        v.filter_bar.update(cx, |_, cx| cx.notify());
+        v.top.update(cx, |_, cx| cx.notify());
     }
 }
 
@@ -1072,7 +1072,7 @@ pub fn group_head(i: usize, cx: &App) -> Option<(SharedString, Hsla, SharedStrin
     }
 }
 
-/// フィルタの帯に出す仕分けの札（絞っているときだけ。× で外す）。
+/// 画像の上の段に出す仕分けの札（絞っているときだけ。× で外す）。
 pub fn bar_chip(cx: &App) -> Option<AnyElement> {
     let v = cx.try_global::<Views>()?;
     v.classify.read(cx).chip()
