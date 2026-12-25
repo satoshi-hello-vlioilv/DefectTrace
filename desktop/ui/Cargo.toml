@@ -1,6 +1,6 @@
 [package]
 name = "defecttrace-ui"
-version = "5.10.1"
+version = "5.10.2"
 description = "DefectTrace（検査計画像ビュワー）の画面（GPUI）"
 edition = "2021"
 rust-version = "1.100"

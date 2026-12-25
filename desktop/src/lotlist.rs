@@ -23,23 +23,36 @@ use regex::Regex;
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Mutex;
 
-/// 木の節 `root` の下のロット（新しい順）。深さは `depth` 段まで（設備 > 年 > 年月 > 日 > ロット で 4 段）。
-pub fn lots_under(root: &Path, lot_re: &Regex, depth: usize) -> Vec<PathBuf> {
+/// ロット表の範囲の番号。範囲を替えると大きくなり、前の範囲の読みは途中でやめる
+/// （設備の全期間を読んでいる途中で 1 日を選び直したとき、もう要らない読みが、共有の線と読む手をふさがないように）
+#[derive(Default)]
+pub struct Turn(AtomicU64);
+
+impl Turn {
+    /// n 番目の範囲の問い合わせが来た → もう要らない問い合わせかを答える物。番号の無い問い合わせ（0）は、いつも要る
+    pub fn enter(&self, n: u64) -> impl Fn() -> bool + Sync + '_ {
+        self.0.fetch_max(n, Ordering::SeqCst);
+        move || n > 0 && n < self.0.load(Ordering::SeqCst)
+    }
+}
+
+/// 木の節 `root` の下のロット（新しい順）。深さは `depth` 段まで（設備 > 年 > 年月 > 日 > ロット で 4 段）。stop … true になったら途中でやめる
+pub fn lots_under(root: &Path, lot_re: &Regex, depth: usize, stop: &dyn Fn() -> bool) -> Vec<PathBuf> {
     let mut out = vec![];
-    walk(root, lot_re, depth, &mut out);
+    walk(root, lot_re, depth, stop, &mut out);
     out.sort_by(|a, b| natcmp(&name_of(b), &name_of(a)));
     out
 }
 
-fn walk(dir: &Path, lot_re: &Regex, depth: usize, out: &mut Vec<PathBuf>) {
+fn walk(dir: &Path, lot_re: &Regex, depth: usize, stop: &dyn Fn() -> bool, out: &mut Vec<PathBuf>) {
     if lot_re.is_match(&name_of(dir)) {
         out.push(dir.to_path_buf());
         return;
     }
-    if depth == 0 {
+    if depth == 0 || stop() {
         return;
     }
     let Ok(rd) = std::fs::read_dir(dir) else { return };
@@ -48,7 +61,7 @@ fn walk(dir: &Path, lot_re: &Regex, depth: usize, out: &mut Vec<PathBuf>) {
     subs.sort();
     for s in subs {
         if s.is_dir() {
-            walk(&s, lot_re, depth - 1, out);
+            walk(&s, lot_re, depth - 1, stop, out);
         }
     }
 }
@@ -294,7 +307,8 @@ fn workers(n: usize) -> usize {
 /// ロットごとの値（{path: [列の順の値]}。読めないロットは {error}）。cols は value_of の列（{file, key, scale?, fmt?}）。
 /// 1 度読んだ値は覚え（lotstore）から返し、覚えに無い列があるロットだけを読む。refresh なら、覚えを捨てて読み直す。
 /// cached_only なら、ロットを読まずに覚えている値だけを返す（無い所は null。画面が、読む前に覚えている分を一度に並べるため）。
-pub fn values(app: &App, paths: &[String], cols: &[Value], refresh: bool, cached_only: bool) -> Value {
+/// stop が true になったら、残りのロットは読まずに返す。
+pub fn values(app: &App, paths: &[String], cols: &[Value], refresh: bool, cached_only: bool, stop: &(dyn Fn() -> bool + Sync)) -> Value {
     if refresh {
         app.lotstore.forget(paths);
         app.lots.forget(paths);
@@ -309,7 +323,7 @@ pub fn values(app: &App, paths: &[String], cols: &[Value], refresh: bool, cached
         for _ in 0..n {
             s.spawn(|| loop {
                 let i = next.fetch_add(1, Ordering::SeqCst);
-                let Some(p) = paths.get(i) else { break };
+                let Some(p) = paths.get(i).filter(|_| !stop()) else { break };
                 let sig = lotstore::lot_sig(Path::new(p));
                 let mut got = app.lotstore.get(p, &sig, &keys);
                 for (j, c) in cols.iter().enumerate().filter(|(_, c)| c["file"] == "@mark") {

@@ -46,9 +46,13 @@ pub struct Progressed {
     pub work_done: bool,
 }
 
-/// ロット表の窓に替え、path（木の節）を範囲にする。
-pub fn open_scope(cx: &mut App, path: &str, eq: &str) {
+/// ロット表の窓に替える（何も選んでいなければ、木が先頭の設備の全部を範囲にする）。
+pub fn open_table(cx: &mut App) {
     model(cx).update(cx, |m, cx| m.set_mode(Mode::Table, cx));
+}
+
+/// ロット表の範囲を path（木の節）にする。
+pub fn open_scope(cx: &mut App, path: &str, eq: &str) {
     let s = Scope { path: path.into(), eq: eq.into(), crumbs: vec![(path.into(), eq.into())] };
     table(cx).update(cx, |t, cx| t.set_scope(Some(s), cx));
 }
@@ -258,6 +262,24 @@ pub fn scenes() -> Vec<Scene> {
                 on_history(cx, LookAs::Table, |t, cx| {
                     t.mach.find = "an".into();
                     t.mach_demo_open(cx);
+                })
+            },
+            settle_ms: 4200,
+        },
+        Scene {
+            // ロットNo は合うのに材質の書き方が違うロットが 3 つある
+            name: "hist-apart",
+            run: |_, cx| {
+                on_history(cx, LookAs::Table, |t, cx| {
+                    let nos: Vec<_> =
+                        t.lots.iter().take(3).filter_map(|l| Some((l.path.clone(), t.lot_nos.get(&l.path)?.clone()))).collect();
+                    let other = nos.into_iter().map(|(p, mut k)| {
+                        k.marks[1] = "5182".into();
+                        (p, k)
+                    });
+                    if let Some(w) = t.work.clone() {
+                        w.update(cx, |w, cx| w.ask(other.collect::<Vec<_>>(), cx));
+                    }
                 })
             },
             settle_ms: 4200,

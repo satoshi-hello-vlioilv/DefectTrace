@@ -4,12 +4,14 @@
 //! - 設備は幾つでも選べる。同じ工程の中は「どれか」、工程が違えば「どちらも」通ったロット
 //! - 選ぶと、その設備で作業した順に並ぶ（検査の順にも戻せる）
 //! - 索引を作っている間は、できた分から出し、終わるまで問い直す
-//! - 表を待たせない: 表が値を読み始めるまでは手元の索引だけで答えてもらい（hold）、共有の実績はその後に裏で確かめる。
+//! - 突き合わせの鍵は、ロットNo・検査番号・材質・調質（key_cols）。どれも同じ条件の XML にあるので、一緒に読んでも共有を読む回数は増えない
+//! - 表を待たせない: 表の値がそろうまでは手元の索引だけで答えてもらい（hold）、共有の実績はその後に裏で確かめる。
 //!   答えをほどくのは裏の糸で、画面に当てるのは AGAIN に 1 度まで
 
 use crate::api::api;
+use dt_core::quality::history::{Apart, Key, MATCH};
 use dt_core::trend::Via;
-use gpui::{Context, Task};
+use gpui::{App, Context, Task};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
@@ -38,6 +40,7 @@ struct Answer {
     any: bool,
     groups: Vec<(String, Vec<String>)>,
     lots: HashMap<String, Vec<Op>>,
+    apart: HashMap<String, Apart>,
     building: Option<(usize, usize)>,
     notes: Vec<String>,
     ver: u64,
@@ -69,6 +72,7 @@ impl Answer {
                 .flatten()
                 .map(|(p, ops)| (p.clone(), ops.as_array().into_iter().flatten().map(op).collect()))
                 .collect(),
+            apart: serde_json::from_value(v["apart"].clone()).unwrap_or_default(),
             building: v["building"].is_object().then(|| (n(&v["building"], "n"), n(&v["building"], "total"))),
             notes: strs(&v["notes"]),
             ver: v["ver"].as_u64().unwrap_or(0),
@@ -87,8 +91,10 @@ pub struct Work {
     place: HashMap<String, (usize, usize)>,
     /// ロット（道）→ 通った作業（開始の順）
     ops: HashMap<String, Vec<Op>>,
-    /// 履歴を聞くロット（道 → ロットNo）と、答えの決まったロット
-    lots: HashMap<String, String>,
+    /// ロットNo は同じでも、検査番号・材質・調質が違うので外した作業のあるロット
+    apart: HashMap<String, Apart>,
+    /// 履歴を聞くロット（道 → 突き合わせの鍵）と、答えの決まったロット
+    lots: HashMap<String, Key>,
     done: HashSet<String>,
     pub building: Option<(usize, usize)>,
     pub notes: Vec<String>,
@@ -120,6 +126,19 @@ pub struct Work {
     task: Option<Task<()>>,
 }
 
+/// 突き合わせの鍵を作る検査計の項目（ロットNo・検査番号・材質・調質。後ろの 3 つは MATCH の順）
+pub fn key_cols(cx: &App) -> Vec<Value> {
+    let ini = dt_core::pins::defaults();
+    let of = |id: &str| ini.iter().find(|p| p["id"] == id).map(|p| json!({"file": p["file"], "key": p["key"]})).unwrap_or_default();
+    vec![super::trend::lot_no_col(cx), of("d_l_ino"), of("d_s_mat"), of("d_s_tmp")]
+}
+
+/// key_cols の順の値から、突き合わせの鍵を作る
+pub fn key_of<'a>(vals: impl IntoIterator<Item = &'a str>) -> Key {
+    let mut v = vals.into_iter().map(|s| s.trim().to_string());
+    Key { no: v.next().unwrap_or_default(), marks: std::array::from_fn(|_| v.next().unwrap_or_default()) }
+}
+
 fn name_of(path: &str) -> &str {
     path.rsplit(['/', '\\']).next().unwrap_or("")
 }
@@ -132,7 +151,7 @@ impl Work {
         }
     }
 
-    /// 表を先に出す間は、手元の索引で答えてもらう（true）。表が値を読み始めたら、共有の実績を裏で確かめてもらう（false）
+    /// 表を先に出す間は、手元の索引で答えてもらう（true）。表の値がそろったら、共有の実績を裏で確かめてもらう（false）
     pub fn hold(&mut self, on: bool, cx: &mut Context<Self>) {
         let go = self.hold && !on;
         self.hold = on;
@@ -162,12 +181,12 @@ impl Work {
     }
 
     /// ロットの履歴を聞く（聞いたことのある物は聞かない）
-    pub fn ask(&mut self, lots: impl IntoIterator<Item = (String, String)>, cx: &mut Context<Self>) {
+    pub fn ask(&mut self, lots: impl IntoIterator<Item = (String, Key)>, cx: &mut Context<Self>) {
         let mut new = false;
-        for (p, no) in lots {
-            if !no.is_empty() && self.lots.get(&p) != Some(&no) {
+        for (p, key) in lots {
+            if !key.no.is_empty() && self.lots.get(&p) != Some(&key) {
                 self.done.remove(&p);
-                self.lots.insert(p, no);
+                self.lots.insert(p, key);
                 new = true;
             }
         }
@@ -187,7 +206,7 @@ impl Work {
             cx.background_executor().timer(pace).await;
             let Ok((sent, body)) = this.update(cx, |me, _| {
                 let sent = me.next();
-                let lots: Vec<Value> = sent.iter().map(|p| json!({"id": p, "no": me.lots[p], "at": name_of(p)})).collect();
+                let lots: Vec<Value> = sent.iter().map(|p| json!({"id": p, "key": me.lots[p], "at": name_of(p)})).collect();
                 let value = me.value.as_ref().map(|c| json!({"equips": me.on, "column": c}));
                 (sent, json!({"lots": lots, "value": value, "fresh": me.fresh, "after": me.after, "hold": me.hold}))
             }) else {
@@ -248,6 +267,10 @@ impl Work {
             // 初めて聞いたロットに実績が無かっただけなら、使う側は変わらない
             changed |= self.ops(p) != ops;
             self.ops.insert(p.clone(), ops);
+            match v.apart.remove(p) {
+                Some(a) => self.apart.insert(p.clone(), a),
+                None => self.apart.remove(p),
+            };
             if self.building.is_none() {
                 self.done.insert(p.clone());
             }
@@ -278,6 +301,19 @@ impl Work {
 
     pub fn ops(&self, path: &str) -> &[Op] {
         self.ops.get(path).map(Vec::as_slice).unwrap_or(&[])
+    }
+
+    /// ロットNo は同じでも、検査番号などが違うので外した作業のあるロットの数と、その説明（無ければ None）。
+    /// 別のロットなら正しい。書き方が違うだけなら、突き合わせの列を設定で直せるように、違った値をそのまま見せる
+    pub fn apart<'a>(&self, paths: impl Iterator<Item = &'a str>) -> Option<(usize, String)> {
+        let all: Vec<(&Key, &Apart)> = paths.filter_map(|p| Some((self.lots.get(p)?, self.apart.get(p)?))).collect();
+        let eg = all.iter().take(5).filter_map(|(k, a)| {
+            let (mine, theirs) = MATCH.get(a.at)?;
+            Some(format!("{}: 検査計の{mine}「{}」・実績の{theirs}「{}」（{}）", k.no, a.mine, a.theirs, a.eq))
+        });
+        let head = "近い日に同じロットNo の実績がありますが、検査番号・材質・調質が違うので、別のロットとして外しました。\n書き方が違うだけなら、設定の「データ元」で突き合わせる列を選び直せます。";
+        let lines: Vec<String> = std::iter::once(head.to_string()).chain(eg).collect();
+        (!all.is_empty()).then(|| (all.len(), lines.join("\n")))
     }
 
     /// 設備の工程（まとまり）の番号
@@ -470,7 +506,7 @@ mod tests {
     fn lots_are_asked_again_when_the_index_changes_behind() {
         let mut w = Work::default();
         for (p, no) in [("/a/x", "1"), ("/a/y", "2")] {
-            w.lots.insert(p.into(), no.into());
+            w.lots.insert(p.into(), key_of([no]));
         }
         let r = |ver: u64, checking: bool, lots: Value| {
             Ok(Answer::of(&json!({"any": true, "building": null, "notes": [], "groups": [{"name": "熱間", "equips": ["HOT"]}],
@@ -488,9 +524,22 @@ mod tests {
     }
 
     #[test]
+    fn works_left_out_by_the_key_are_told() {
+        let mut w = Work::default();
+        w.lots.insert("/a/x".into(), key_of([" L1 ", "88", "A5182", "H19"]));
+        assert_eq!(w.lots["/a/x"].marks, ["88", "A5182", "H19"]);
+        let v = json!({"any": true, "building": null, "notes": [], "groups": [], "ver": 1, "checking": false, "lots": {"/a/x": []},
+            "apart": {"/a/x": {"at": 1, "mine": "A5182", "theirs": "5182", "eq": "HOT"}}});
+        w.take(&["/a/x".into()], Ok(Answer::of(&v)));
+        let (n, why) = w.apart(["/a/x", "/a/y"].into_iter()).unwrap();
+        assert!(n == 1 && why.ends_with("L1: 検査計の材質「A5182」・実績の製造材質「5182」（HOT）"), "{why}");
+        assert!(w.apart(["/a/y"].into_iter()).is_none());
+    }
+
+    #[test]
     fn known_lots_are_not_asked_over_and_over_while_the_index_is_made() {
         let mut w = Work::default();
-        w.lots.insert("/a/x".into(), "1".into());
+        w.lots.insert("/a/x".into(), key_of(["1"]));
         let r = |building: Value, lots: Value| {
             Ok(Answer::of(&json!({"any": true, "building": building, "notes": [], "groups": [], "ver": 1, "checking": true, "lots": lots})))
         };
@@ -499,7 +548,7 @@ mod tests {
         assert_eq!(w.take(&x, r(json!({"n": 1, "total": 9}), json!({"/a/x": []}))), Some(AGAIN));
         let ver = w.ver;
         assert!(w.next().is_empty(), "聞いたばかりのロットは、進みだけを聞く");
-        w.lots.insert("/a/y".into(), "2".into());
+        w.lots.insert("/a/y".into(), key_of(["2"]));
         let y = ["/a/y".to_string()];
         assert_eq!(w.next(), y, "まだ聞いていないロットは、すぐ聞く");
         w.take(&y, r(json!({"n": 2, "total": 9}), json!({"/a/y": []})));

@@ -146,12 +146,29 @@ pub fn write_work(folder: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// 見本のロットの、検査番号・材質・調質（history::MATCH の順）。作り物のロット（`L26-…`・`N26-…`）は何番目かで決まり、
+/// ほかは試験のロット（xtask/src/fixture.rs の COMMENTS）と同じ
+pub fn marks(lot: &str, i: u64) -> [String; 3] {
+    if !lot.starts_with("L26-") && !lot.starts_with("N26-") {
+        return ["K-88", "A5182", "H19"].map(String::from);
+    }
+    let m = (i % 7 % 3) as usize;
+    [format!("K-{:02}", 10 + i % 90), ["A5182", "A3104", "A1050"][m].into(), ["H19", "H19", "O"][m].into()]
+}
+
+/// 傾向の作り物のロット i の、突き合わせの鍵
+pub fn key(i: u64) -> super::history::Key {
+    let no = format!("L26-{i:04}");
+    super::history::Key { marks: marks(&no, i), no }
+}
+
 /// 作業 1 件: ロット番号・作業開始・かかった分・何番目のロットか（材質などの値の元）
 pub type Work = (String, NaiveDateTime, i64, u64);
 
 /// 1 つの設備の実績（Parquet）を書く
 pub fn write_parquet(path: &Path, eq: &str, rows: &[Work]) -> Result<(), String> {
     let us = |t: NaiveDateTime| t.and_utc().timestamp_micros();
+    let mark = |k: usize| Arc::new(rows.iter().map(|r| Some(marks(&r.0, r.3)[k].clone())).collect::<StringArray>()) as ArrayRef;
     let text = |f: &dyn Fn(u64) -> &'static str| Arc::new(rows.iter().map(|r| Some(f(r.3))).collect::<StringArray>()) as ArrayRef;
     let num = |f: &dyn Fn(u64) -> f64| Arc::new(rows.iter().map(|r| Some(f(r.3))).collect::<Float64Array>()) as ArrayRef;
     let cols: Vec<(&str, ArrayRef)> = vec![
@@ -163,7 +180,9 @@ pub fn write_parquet(path: &Path, eq: &str, rows: &[Work]) -> Result<(), String>
             Arc::new(rows.iter().map(|r| Some(us(r.1 + Duration::minutes(r.2)))).collect::<TimestampMicrosecondArray>()),
         ),
         ("班", text(&|i| ["甲", "乙", "丙", "丁"][(i % 4) as usize])),
-        ("材質", text(&|i| ["A5182", "A3104", "A1050"][(i % 7 % 3) as usize])),
+        ("検査番号", mark(0)),
+        ("製造材質", mark(1)),
+        ("製造調質", mark(2)),
         ("板厚", num(&|i| [0.245, 0.27, 0.3, 0.5][(i % 9 % 4) as usize])),
         ("通板速度", num(&|i| 200. + (i * 37 % 160) as f64)),
         ("BOX実績_良品重量", Arc::new(rows.iter().map(|r| Some(6000 + (r.3 * 97 % 1900) as i64)).collect::<Int64Array>())),

@@ -1,11 +1,12 @@
 //! ロットの横断履歴: 実績のデータ元（設備ごとに分かれた数十のファイルでも）から、ロット番号ごとに「どの設備を・いつ通ったか」を引く。
 //!
-//! - 索引（作業場所の `quality/history.sqlite3`）に、実績の行ごとの ロット番号・設備・作業開始・作業終了・行の番号 だけを写す。
+//! - 検査のロットとは、ロット番号と、検査番号・材質・調質（MATCH）で突き合わせる。ロット番号だけでは、1 年のうちに同じ番号が別のロットに
+//!   使われるため。どちらかの側に値が無い項目は比べない（列の無い設備の履歴まで消さない）。食い違って外した作業は、外したと答える（Apart）
+//! - 索引（作業場所の `quality/history.sqlite3`）に、実績の行ごとの ロット番号・MATCH の値・設備・作業開始・作業終了・行の番号 だけを写す。
 //!   元が変わったファイルの分だけ作り直す（40 設備でも、ふだんの確かめは更新時刻を見るだけ）。裏の糸で作り、できた分から引ける
 //! - Parquet は SQLite に変えず、要る列だけを読む（parquet::scan）
 //! - 列は設定（source.rs）で決めた物。空なら名前と中身から見分ける（detect）
-//! - 1 つの検査のロットに合わせる履歴は、同じ番号の作業のうち検査の時刻に近いひと続き（chain）。番号は年で一周することがあるので、
-//!   `SPLIT_DAYS` 日より離れた作業は別のロットと見る（LotScope の「ロットの流れ」と同じ決まり）
+//! - 1 つの検査のロットに合わせる履歴は、合った作業のうち検査の時刻に近いひと続き（chain）。`SPLIT_DAYS` 日より離れた作業は別のロットと見る（LotScope の「ロットの流れ」と同じ決まり）
 //! - 同じ設備で作業開始が同じ行は、1 つの作業（明細が何行あっても 1 回と数える）
 
 use super::parquet;
@@ -16,6 +17,7 @@ use crate::masters::norm;
 use chrono::{NaiveDate, NaiveDateTime, NaiveTime};
 use rusqlite::types::Value as Sql;
 use rusqlite::{params, Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -24,7 +26,20 @@ use std::sync::Mutex;
 /// 作業がこの日数より離れたら、同じ番号の別のロット
 pub const SPLIT_DAYS: i64 = 30;
 /// 索引の形の版（変えたら作り直す）
-const VERSION: i64 = 3;
+const VERSION: i64 = 4;
+/// 読む行のこの数ごとに、画面が待っている読みへ譲る（Job::rest）
+const REST_ROWS: i64 = 4096;
+
+/// ロット番号のほかに突き合わせる項目: 検査計での名前・実績の列の名前
+pub const MATCH: [(&str, &str); 3] = [("検査番号", "検査番号"), ("材質", "製造材質"), ("調質", "製造調質")];
+
+/// ロットの突き合わせの鍵（検査計の側）。marks は MATCH の順の値（空は「分からない」）
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Key {
+    pub no: String,
+    pub marks: [String; MATCH.len()],
+}
 
 // ------------------------------------------------------------------ 日時
 
@@ -83,6 +98,8 @@ pub struct Cols {
     pub start_clock: String,
     pub end: String,
     pub end_clock: String,
+    /// MATCH の順
+    pub marks: [String; MATCH.len()],
 }
 
 /// 列の中から履歴に使う物を決める（設定で決めた物が先。cs … 全部の列・dates … 日付と読める列）
@@ -112,6 +129,12 @@ pub fn detect(cs: &[String], dates: &[String], s: &Source) -> Cols {
         .or_else(|| set(&start.replace("開始", "終了")).filter(|c| *c != start))
         .or_else(|| dated(&["作業終了", "終了", "完了"], &start))
         .unwrap_or_default();
+    // 名前がそのままの列が先・無ければその名前を含む列（「BOX実績_製造材質」など）
+    let mark = |i: usize| {
+        let word = norm(MATCH[i].1);
+        let at = n.iter().position(|x| *x == word).or_else(|| n.iter().position(|x| x.contains(&word)));
+        set(s.marks()[i]).or_else(|| at.map(|i| cs[i].clone())).unwrap_or_default()
+    };
     let equip = set(&s.equip).or_else(|| (!s.folder()).then(|| set("設備").or_else(|| set("設備名"))).flatten()).unwrap_or_default();
     Cols {
         lot: set(&s.lot).unwrap_or_else(|| sql::lot_column(cs)),
@@ -120,6 +143,7 @@ pub fn detect(cs: &[String], dates: &[String], s: &Source) -> Cols {
         end_clock: if end.is_empty() { String::new() } else { pair(&end) },
         start,
         end,
+        marks: std::array::from_fn(mark),
     }
 }
 
@@ -201,6 +225,25 @@ pub struct Op {
     /// 元のファイル（part の番号）と行の番号（実績の値を引くのに使う）
     pub part: i64,
     pub row: i64,
+    /// MATCH の順の、突き合わせの形の値（mark_key）
+    pub marks: [String; MATCH.len()],
+}
+
+/// 近い日に同じロット番号の作業があるが、MATCH の項目が違うので外した（書き方の違いで外れていないかを、画面で確かめられるように答える）
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Apart {
+    /// MATCH の何番目か・検査計の値・実績の値・その設備
+    pub at: usize,
+    pub mine: String,
+    pub theirs: String,
+    pub eq: String,
+}
+
+/// 1 つのロットの答え
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Walk {
+    pub ops: Vec<Op>,
+    pub apart: Option<Apart>,
 }
 
 /// ロット番号の突き合わせの形（NFKC・空白なし・大文字。chars が 0 でなければ先頭の chars 文字）
@@ -213,6 +256,22 @@ pub fn lot_key(no: &str, chars: usize) -> String {
     }
 }
 
+/// MATCH の値の突き合わせの形。数だけの字は、書き出しの途中で変わる所（頭の 0・表計算を通った「.0」）をそろえる
+fn mark_key(v: &str) -> String {
+    let k = norm(v);
+    let d = k.strip_suffix(".0").unwrap_or(&k);
+    if !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()) {
+        let t = d.trim_start_matches('0');
+        return if t.is_empty() { "0" } else { t }.to_string();
+    }
+    k
+}
+
+/// 食い違う項目（MATCH の何番目か）。どちらかが空の項目は比べない
+fn differs(a: &[String], b: &[String]) -> Option<usize> {
+    a.iter().zip(b).position(|(a, b)| !a.is_empty() && !b.is_empty() && a != b)
+}
+
 /// 索引に入れる 1 ファイル
 pub struct Job<'a> {
     pub src: &'a Source,
@@ -220,6 +279,8 @@ pub struct Job<'a> {
     pub name: &'a str,
     pub path: &'a str,
     pub copy: &'a Path,
+    /// 読む途中で何度も呼ぶ（画面が待っている読みがあれば、済むまでここで待つ）
+    pub rest: &'a dyn Fn(),
 }
 
 impl Job<'_> {
@@ -229,9 +290,8 @@ impl Job<'_> {
         let at = std::fs::metadata(self.copy).and_then(|m| m.modified()).ok();
         let at = at.and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos());
         let copy = self.copy.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        [&copy, &at.to_string(), self.name, &s.table, &s.lot, &s.equip, &s.start, &s.end, &s.lot_chars.to_string()]
-            .map(|x| x as &str)
-            .join("\u{1f}")
+        let own = [&copy, &at.to_string(), self.name, &s.table, &s.lot, &s.equip, &s.start, &s.end, &s.lot_chars.to_string()];
+        own.into_iter().map(|x| x as &str).chain(s.marks()).collect::<Vec<_>>().join("\u{1f}")
     }
 }
 
@@ -275,7 +335,7 @@ impl Index {
                     c.execute_batch(&format!(
                         "DROP TABLE IF EXISTS part; DROP TABLE IF EXISTS op; DROP TABLE IF EXISTS equip;
                          CREATE TABLE part (id INTEGER PRIMARY KEY AUTOINCREMENT, src TEXT, path TEXT UNIQUE, copy TEXT, tbl TEXT, sig TEXT, chars INTEGER, note TEXT);
-                         CREATE TABLE op (part INTEGER, eq TEXT, lot TEXT, t0 INTEGER, t1 INTEGER, row INTEGER);
+                         CREATE TABLE op (part INTEGER, eq TEXT, lot TEXT, t0 INTEGER, t1 INTEGER, row INTEGER, m0 TEXT, m1 TEXT, m2 TEXT);
                          CREATE TABLE equip (part INTEGER, eq TEXT, n INTEGER);
                          CREATE INDEX op_lot ON op (lot); CREATE INDEX op_part ON op (part);
                          PRAGMA user_version={VERSION};"
@@ -313,6 +373,7 @@ impl Index {
             return Ok(false);
         }
         let copy = j.copy.to_string_lossy();
+        // 索引に書く間は、履歴を引く問い合わせを待たせる。譲るのは書き始める前まで
         let (table, ops) = match self.ops_of(j) {
             Ok(x) => x,
             Err(e) => {
@@ -339,9 +400,10 @@ impl Index {
             )?;
             let id = tx.last_insert_rowid();
             {
-                let mut st = tx.prepare("INSERT INTO op VALUES (?1, ?2, ?3, ?4, ?5, ?6)")?;
-                for (lot, eq, t0, t1, row) in &ops {
-                    st.execute(params![id, eq, lot, t0, t1, row])?;
+                let mut st = tx.prepare("INSERT INTO op VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)")?;
+                for (lot, o) in &ops {
+                    let [m0, m1, m2] = &o.marks;
+                    st.execute(params![id, o.eq, lot, o.start, o.end, o.row, m0, m1, m2])?;
                 }
             }
             // 設備の一覧は何度も引くので、作業（数百万行）から数え直さずに済むように持っておく
@@ -352,9 +414,8 @@ impl Index {
         Ok(true)
     }
 
-    /// 元のファイルから作業を読む → (表, (ロット, 設備, 開始, 終了, 行)…)。同じロット・設備・開始の行は 1 つに（終了は遅い方）
-    #[allow(clippy::type_complexity)]
-    fn ops_of(&self, j: &Job) -> Result<(String, Vec<(String, String, i64, Option<i64>, i64)>), String> {
+    /// 元のファイルから作業を読む → (表, (ロット, 作業)…)。同じロット・設備・開始の行は 1 つに（終了は遅い方）
+    fn ops_of(&self, j: &Job) -> Result<(String, Vec<(String, Op)>), String> {
         let sh = shape(j.copy, j.src)?;
         let k = sh.cols;
         if k.lot.is_empty() {
@@ -363,15 +424,26 @@ impl Index {
         if k.start.is_empty() {
             return Err("作業開始の日時の列が見つかりません".into());
         }
-        let want: Vec<String> =
-            [&k.lot, &k.start, &k.equip, &k.start_clock, &k.end, &k.end_clock].into_iter().filter(|c| !c.is_empty()).cloned().collect();
+        let mut want: Vec<String> = vec![];
+        for c in [&k.lot, &k.start, &k.equip, &k.start_clock, &k.end, &k.end_clock].into_iter().chain(&k.marks) {
+            if !c.is_empty() && !want.contains(c) {
+                want.push(c.clone());
+            }
+        }
         let at = |c: &str| want.iter().position(|w| w == c);
         let (eq, sc, end, ec) = (at(&k.equip), at(&k.start_clock), at(&k.end), at(&k.end_clock));
+        let marks = k.marks.each_ref().map(|c| at(c));
+        let pace = |n: i64| {
+            if n % REST_ROWS == 0 {
+                (j.rest)();
+            }
+        };
         // 時刻の列が数字だけのとき、時分か時分秒かは列の中のいちばん長い物で決める（1 つずつ見ると、0 時台が読み分けられない）
         let clocks: Vec<String> = [&k.start_clock, &k.end_clock].into_iter().filter(|c| !c.is_empty()).cloned().collect();
         let mut secs = false;
         if !clocks.is_empty() {
-            read(j.copy, &sh.table, &clocks, |_, row| {
+            read(j.copy, &sh.table, &clocks, |n, row| {
+                pace(n);
                 secs |= row.iter().any(|v| clock_digits(&text_of(v)).is_some_and(|d| d.len() > 4));
                 Ok(())
             })?;
@@ -382,26 +454,29 @@ impl Index {
             let add = clk.filter(|_| !full || t % 86_400 == 0).and_then(|i| clock_cell(&text_of(&row[i]), secs));
             Some(t + add.map_or(0, |c| (c - NaiveTime::MIN).num_seconds()))
         };
-        let mut seen: HashMap<(String, String, i64), usize> = HashMap::new();
-        let mut ops: Vec<(String, String, i64, Option<i64>, i64)> = vec![];
+        let mut seen: HashMap<(String, String, i64, [String; MATCH.len()]), usize> = HashMap::new();
+        let mut ops: Vec<(String, Op)> = vec![];
         read(j.copy, &sh.table, &want, |n, row| {
+            pace(n);
             let lot = lot_key(&text_of(&row[0]), j.src.lot_chars);
             let Some(t0) = time(row, 1, sc).filter(|_| !lot.is_empty()) else { return Ok(()) };
             let t1 = end.and_then(|i| time(row, i, ec)).filter(|t| *t >= t0);
             let who =
                 eq.map(|i| crate::masters::strip(&text_of(&row[i])).to_string()).filter(|s| !s.is_empty()).unwrap_or(j.name.to_string());
-            match seen.entry((lot.clone(), who.clone(), t0)) {
+            let marks = marks.map(|i| i.map(|i| mark_key(&text_of(&row[i]))).unwrap_or_default());
+            match seen.entry((lot.clone(), who.clone(), t0, marks.clone())) {
                 std::collections::hash_map::Entry::Occupied(e) => {
-                    let o = &mut ops[*e.get()];
-                    o.3 = o.3.max(t1);
+                    let o = &mut ops[*e.get()].1;
+                    o.end = o.end.max(t1);
                 }
                 std::collections::hash_map::Entry::Vacant(e) => {
                     e.insert(ops.len());
-                    ops.push((lot, who, t0, t1, n));
+                    ops.push((lot, Op { eq: who, start: t0, end: t1, part: 0, row: n, marks }));
                 }
             }
             Ok(())
         })?;
+        (j.rest)();
         Ok((sh.table, ops))
     }
 
@@ -445,34 +520,36 @@ impl Index {
         })
     }
 
-    /// ロット番号ごとの、検査の時刻 at に合う履歴（作業開始の順）。lots の順に返す（見つからなければ空）
-    pub fn find(&self, lots: &[(String, i64)]) -> Result<Vec<Vec<Op>>, String> {
+    /// 検査のロット（鍵と検査の時刻）ごとの履歴（作業開始の順）。lots の順に返す（見つからなければ空）
+    pub fn find(&self, lots: &[(Key, i64)]) -> Result<Vec<Walk>, String> {
         self.with(|c| {
             let chars: Vec<i64> = c.prepare("SELECT DISTINCT chars FROM part")?.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
-            let mut st =
-                c.prepare("SELECT o.eq, o.t0, o.t1, o.part, o.row FROM op o JOIN part p ON p.id=o.part WHERE o.lot=?1 AND p.chars=?2")?;
+            let mut st = c.prepare(
+                "SELECT o.eq, o.t0, o.t1, o.part, o.row, o.m0, o.m1, o.m2 FROM op o JOIN part p ON p.id=o.part WHERE o.lot=?1 AND p.chars=?2",
+            )?;
             // 同じ番号を何度も検査するので、番号ごとに 1 度だけ引く
             let mut memo: HashMap<&str, Vec<Op>> = HashMap::new();
             let mut out = Vec::with_capacity(lots.len());
-            for (no, at) in lots {
-                if !memo.contains_key(no.as_str()) {
+            for (key, at) in lots {
+                if !memo.contains_key(key.no.as_str()) {
                     let mut ops: Vec<Op> = vec![];
                     for n in &chars {
-                        let key = lot_key(no, *n as usize);
-                        if key.is_empty() {
+                        let no = lot_key(&key.no, *n as usize);
+                        if no.is_empty() {
                             continue;
                         }
-                        let rows = st.query_map(params![key, n], |r| {
-                            Ok(Op { eq: r.get(0)?, start: r.get(1)?, end: r.get(2)?, part: r.get(3)?, row: r.get(4)? })
+                        let rows = st.query_map(params![no, n], |r| {
+                            let marks = [r.get(5)?, r.get(6)?, r.get(7)?];
+                            Ok(Op { eq: r.get(0)?, start: r.get(1)?, end: r.get(2)?, part: r.get(3)?, row: r.get(4)?, marks })
                         })?;
                         for o in rows {
                             ops.push(o?);
                         }
                     }
                     ops.sort_by(|a, b| (a.start, a.end, &a.eq).cmp(&(b.start, b.end, &b.eq)));
-                    memo.insert(no, ops);
+                    memo.insert(&key.no, ops);
                 }
-                out.push(chain(&memo[no.as_str()], *at));
+                out.push(walk(&memo[key.no.as_str()], key, *at));
             }
             Ok(out)
         })
@@ -534,6 +611,18 @@ fn forget(c: &Connection, part: i64) -> rusqlite::Result<()> {
     Ok(())
 }
 
+/// 同じロット番号の作業（時刻の順）から、鍵の合う、検査の時刻 at に近いひと続きを採る
+fn walk(same: &[Op], key: &Key, at: i64) -> Walk {
+    let mine = key.marks.each_ref().map(|v| mark_key(v));
+    let fits: Vec<Op> = same.iter().filter(|o| differs(&mine, &o.marks).is_none()).cloned().collect();
+    // 近い日の作業まで外れたのは、別のロットか、書き方の違い（A5182 と 5182 など）。どちらかは人が見て決める
+    let apart = (fits.len() < same.len())
+        .then(|| chain(same, at).into_iter().find_map(|o| differs(&mine, &o.marks).map(|i| (i, o))))
+        .flatten()
+        .map(|(i, o)| Apart { at: i, mine: mine[i].clone(), theirs: o.marks[i].clone(), eq: o.eq });
+    Walk { ops: chain(&fits, at), apart }
+}
+
 /// 時刻の順の作業から、at に近いひと続きを採る（作業どうし・at との間が SPLIT_DAYS 日より離れたら別のロット）
 fn chain(ops: &[Op], at: i64) -> Vec<Op> {
     let gap = SPLIT_DAYS * 86_400;
@@ -558,7 +647,7 @@ mod tests {
     }
 
     fn op(eq: &str, a: &str, b: &str) -> Op {
-        Op { eq: eq.into(), start: t(a), end: when(b).map(|x| x.0), part: 1, row: 0 }
+        Op { eq: eq.into(), start: t(a), end: when(b).map(|x| x.0), part: 1, row: 0, marks: Default::default() }
     }
 
     #[test]
@@ -588,6 +677,15 @@ mod tests {
         let c = detect(&all, &dates, &folder);
         assert_eq!((c.lot.as_str(), c.start.as_str(), c.end.as_str()), ("ロット番号", "BOX実績_作業開始_日付", "BOX実績_作業終了_日付"));
         assert_eq!((c.start_clock.as_str(), c.end_clock.as_str(), c.equip.as_str()), ("BOX実績_作業開始_時刻", "", ""));
+        assert_eq!(c.marks, ["", "", ""]);
+        let more = s(&["ロット番号", "BOX実績_製造材質", "材質", "検査番号", "製造調質"]);
+        assert_eq!(
+            detect(&more, &[], &folder).marks,
+            ["検査番号", "BOX実績_製造材質", "製造調質"],
+            "「材質」だけの列は、製造材質と取り違えない"
+        );
+        let own = Source { material: "材質".into(), ..folder.clone() };
+        assert_eq!(detect(&more, &[], &own).marks[1], "材質", "決めた列が先");
         assert_eq!(detect(&all, &dates, &Source::default()).equip, "設備", "1 つのファイルなら設備の列を使う");
         let mine = Source { start: "受注日".into(), end: "無い列".into(), ..folder };
         assert_eq!(
@@ -608,5 +706,28 @@ mod tests {
         assert_eq!(got.iter().map(|o| o.eq.as_str()).collect::<Vec<_>>(), ["HOT", "CR1", "LS3"]);
         assert_eq!(chain(&ops, t("2025/10/05")).len(), 1, "1 年前に検査した同じ番号のロット");
         assert!(chain(&ops, t("2026/05/01")).is_empty(), "どの作業からも離れた検査");
+    }
+
+    #[test]
+    fn a_reused_lot_number_is_told_apart_by_the_other_marks() {
+        let with = |eq: &str, a: &str, m: [&str; 3]| Op { marks: m.map(mark_key), ..op(eq, a, "") };
+        let ops = [
+            with("HOT", "2026/10/18 08:00", ["88", "A5182", "H19"]),
+            with("CM1", "2026/10/20 08:00", ["", "A5182", ""]),
+            with("CM1", "2026/10/21 08:00", ["91", "A3104", "H19"]),
+            with("LS3", "2026/10/25 08:00", ["0088.0", "Ａ5182", "h19"]),
+        ];
+        let key = |m: [&str; 3]| Key { no: "L1".into(), marks: m.map(String::from) };
+        let eqs = |w: &Walk| w.ops.iter().map(|o| format!("{} {}", o.eq, stamp(o.start))).collect::<Vec<_>>();
+        let a = walk(&ops, &key(["88", "A5182", "H19"]), t("2026/10/25 09:00"));
+        assert_eq!(eqs(&a), ["HOT 2026/10/18 08:00", "CM1 2026/10/20 08:00", "LS3 2026/10/25 08:00"], "値の無い項目は比べない");
+        assert_eq!(a.apart, Some(Apart { at: 0, mine: "88".into(), theirs: "91".into(), eq: "CM1".into() }));
+        let b = walk(&ops, &key(["91", "A3104", "H19"]), t("2026/10/25 09:00"));
+        assert_eq!(eqs(&b), ["CM1 2026/10/21 08:00"]);
+        // 検査計に値が無ければ、ロット番号と時刻だけで
+        let c = walk(&ops, &key(["", "", ""]), t("2026/10/25 09:00"));
+        assert_eq!((c.ops.len(), c.apart), (4, None));
+        // 遠い日の同じ番号は、違っていて当たり前なので知らせない
+        assert_eq!(walk(&ops[..1], &key(["91", "", ""]), t("2027/03/01")), Walk::default());
     }
 }

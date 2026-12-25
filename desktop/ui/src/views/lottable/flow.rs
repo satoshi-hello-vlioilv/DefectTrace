@@ -112,7 +112,7 @@ impl LotTable {
                 let rows: Vec<(usize, LotRef, String, Vec<Op>)> = range
                     .filter_map(|i| {
                         let l = lots.get(i)?.clone();
-                        let no = me.lot_nos.get(&l.path).cloned().unwrap_or_default();
+                        let no = me.lot_nos.get(&l.path).map(|k| k.no.clone()).unwrap_or_default();
                         Some((i, l.clone(), no, w.read(cx).ops(&l.path).to_vec()))
                     })
                     .collect();

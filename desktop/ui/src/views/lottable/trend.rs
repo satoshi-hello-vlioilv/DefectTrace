@@ -222,7 +222,7 @@ impl TrendView {
                             }
                         }
                     }
-                    let nos: Vec<(String, String)> = me.lots.iter().map(|l| (l.path.clone(), l.lot_no.clone())).collect();
+                    let nos: Vec<_> = me.lots.iter().map(|l| (l.path.clone(), l.key.clone())).collect();
                     me.work.clone().update(cx, |w, cx| w.ask(nos, cx));
                     me.rebuild(cx);
                     cx.notify();
@@ -270,7 +270,7 @@ impl TrendView {
                 path: format!("/x/{name}"),
                 name,
                 eq: "LS3".into(),
-                lot_no: format!("L26-{i:04}"),
+                key: dt_core::quality::sample::key(i),
                 material: "A5182".into(),
                 len_m: Some(2000.0 + r(3) as f64 * 150.0),
                 kinds: ks.collect(),
@@ -284,7 +284,7 @@ impl TrendView {
                 l.kinds[0].n = l.kinds[0].n * 5 / 2;
             }
         }
-        let nos: Vec<(String, String)> = self.lots.iter().map(|l| (l.path.clone(), l.lot_no.clone())).collect();
+        let nos: Vec<_> = self.lots.iter().map(|l| (l.path.clone(), l.key.clone())).collect();
         self.work.clone().update(cx, |w, cx| w.ask(nos, cx));
         (self.total, self.failed, self.by) = (self.lots.len(), 0, Some(By::Day));
         self.rebuild(cx);
@@ -970,14 +970,14 @@ fn paint(b: Bounds<Pixels>, t: &Trend, shown: &[usize], metric: Metric, hover: O
     Hit { b: Some(b), left, slot, n }
 }
 
-/// 読む列: 分類ごとの数・検査長（m）・ロットNo・材質（表示項目の既定と同じ項目。名前や置き場を替えても変わらない）。
+/// 読む列: 分類ごとの数・検査長（m）・突き合わせの鍵（ロットNo・検査番号・材質・調質。work.rs。表示項目の既定と同じ項目。名前や置き場を替えても変わらない）。
 fn columns(cx: &App) -> Vec<Value> {
     let ini = dt_core::pins::defaults();
     let of = |id: &str| {
         let p = ini.iter().find(|p| p["id"] == id).cloned().unwrap_or_default();
         json!({"file": p["file"], "key": p["key"], "scale": p["scale"]})
     };
-    vec![json!({"file": "@class", "key": "*"}), of("d_s_len"), lot_no_col(cx), of("d_s_mat")]
+    [json!({"file": "@class", "key": "*"}), of("d_s_len")].into_iter().chain(super::work::key_cols(cx)).collect()
 }
 
 /// ロットNo の列（利用者が直した表示項目があればその項目）。
@@ -998,8 +998,8 @@ fn lot_of(eq: &str, path: &str, v: &Value) -> Option<TLot> {
         path: path.into(),
         name: Lot::from_path(path, eq).name,
         eq: eq.into(),
-        lot_no: s(2),
-        material: s(3),
+        material: s(4),
+        key: super::work::key_of([s(2), s(3), s(4), s(5)].iter().map(String::as_str)),
         len_m: s(1).parse().ok(),
         kinds: kinds_of(&s(0)),
         ..Default::default()
@@ -1054,9 +1054,9 @@ mod tests {
 
     #[test]
     fn a_row_of_the_table_becomes_a_lot() {
-        let v = json!(["[[\"1\",\"穴\",\"#f00\",3]]", 3021.5, "L1", null]);
+        let v = json!(["[[\"1\",\"穴\",\"#f00\",3]]", 3021.5, "L1", "88", null, null]);
         let l = lot_of("LS3", "/x/2026_10_25_22_03_53", &v).unwrap();
-        assert_eq!((l.len_m, l.lot_no.as_str(), l.material.as_str(), l.kinds[0].n), (Some(3021.5), "L1", "", 3));
+        assert_eq!((l.len_m, l.key.no.as_str(), l.material.as_str(), l.kinds[0].n), (Some(3021.5), "L1", "", 3));
         assert!(lot_of("LS3", "/x", &json!([null, null, null, null])).is_none(), "欠陥データを読めないロット");
     }
 

@@ -37,7 +37,7 @@ use source::{Role, Scan, Source};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 /// フォルダの中を見直す間
@@ -68,32 +68,57 @@ fn settings(cfg: &Config) -> Value {
     d
 }
 
-/// 利用者を待たせている読み（ロットの値など）の数。その間、裏の写しは 1 本ずつにして、共有の線と CPU を譲る
+/// 利用者を待たせている読み（ロットの値・画像など）。その間、裏の写しと索引作りは止まって、共有の線・ディスク・CPU を譲る。
+/// 始める前だけでなく途中でも止まる: 大きなファイルを写し始めてから、利用者が別の日を選ぶことがある
 #[derive(Default)]
 pub struct Front {
-    n: AtomicUsize,
-    one: Mutex<()>,
+    st: Mutex<Busy>,
+    free: Condvar,
 }
+
+#[derive(Default)]
+struct Busy {
+    n: usize,
+    /// 最後に済んだ時刻
+    last: Option<Instant>,
+}
+
+/// 読みと読みの間（表は、列の目録 → 覚え → 値 と続けて聞く）に、裏の仕事が割り込まないように待つ間
+const QUIET: Duration = Duration::from_millis(700);
+/// 読みがずっと続いていても、裏の仕事を 1 歩だけ進めるまでの間（届かない共有を待つ読みが、いつまでも済まないことがある）
+const MOST: Duration = Duration::from_secs(20);
 
 /// 待たせている読みの印（落とすと済み）
 pub struct Waiting(Arc<Front>);
 
 impl Front {
     pub fn enter(self: &Arc<Self>) -> Waiting {
-        self.n.fetch_add(1, Ordering::SeqCst);
+        self.st.hold().n += 1;
         Waiting(self.clone())
     }
 
-    /// 裏の仕事を 1 つする（待たせている読みがあれば、ほかの裏の仕事と重ねない）
-    fn behind<T>(&self, f: impl FnOnce() -> T) -> T {
-        let _one = (self.n.load(Ordering::SeqCst) > 0).then(|| self.one.hold());
-        f()
+    /// 裏の仕事が 1 歩ごとに呼ぶ: 待たせている読みが済んで、少し静かになるまで待つ
+    fn rest(&self) {
+        let until = Instant::now() + MOST;
+        let mut g = self.st.hold();
+        loop {
+            let now = Instant::now();
+            let quiet = if g.n > 0 { until } else { g.last.map_or(now, |t| t + QUIET) };
+            let left = quiet.min(until).saturating_duration_since(now);
+            if left.is_zero() {
+                return;
+            }
+            g = self.free.wait_timeout(g, left).unwrap_or_else(|e| e.into_inner()).0;
+        }
     }
 }
 
 impl Drop for Waiting {
     fn drop(&mut self) {
-        self.0.n.fetch_sub(1, Ordering::SeqCst);
+        let mut g = self.0.st.hold();
+        g.n -= 1;
+        g.last = Some(Instant::now());
+        self.0.free.notify_all();
     }
 }
 
@@ -219,8 +244,9 @@ impl Inner {
     /// 1 ファイルを手元へ写し、変わっていれば索引に入れる（どのファイルで異常終了しても、ほかのファイルは続ける）
     fn index_one(&self, s: &Source, p: &source::Part, force: bool) -> Result<(), String> {
         let m = self.mirror(&p.path);
-        let copy = m.ensure(&p.path, s.interval(), force)?;
-        let put = || self.index.put(&history::Job { src: s, name: &p.name, path: &p.path, copy: &copy }).map(|_| ());
+        let rest = || self.front.rest();
+        let copy = m.ensure(&p.path, s.interval(), force, &rest)?;
+        let put = || self.index.put(&history::Job { src: s, name: &p.name, path: &p.path, copy: &copy, rest: &rest }).map(|_| ());
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(put));
         // 前の写しを消す（索引に入れられなかったときは、索引がまだ指している写しを残す）
         m.tidy(&self.index.used(&p.path)?.unwrap_or(copy));
@@ -268,10 +294,11 @@ impl Inner {
             for _ in 0..COPIES.min(jobs.len()) {
                 sc.spawn(|| {
                     while let Some((s, p)) = jobs.get(next.fetch_add(1, Ordering::Relaxed)) {
+                        self.front.rest();
                         if stale() {
                             return;
                         }
-                        if let Err(e) = self.front.behind(|| self.index_one(s, p, force)) {
+                        if let Err(e) = self.index_one(s, p, force) {
                             found.hold().push(format!("{}: {e}", p.name));
                         }
                         self.build.hold().n += 1;
@@ -326,7 +353,7 @@ impl Quality {
         }))
     }
 
-    /// 利用者を待たせている読みを始めた（返した物を落とすまで、裏の写しは 1 本ずつ）
+    /// 利用者を待たせている読みを始めた（返した物を落とすまで、裏の写しと索引作りは止まる）
     pub fn front(&self) -> Waiting {
         self.0.front.enter()
     }
@@ -383,7 +410,7 @@ impl Quality {
     /// SQL で引く写し
     fn path(&self, t: &Target, force: bool) -> Result<PathBuf, Reply> {
         let m = self.0.mirror(&t.part.path);
-        let copy = m.ensure(&t.part.path, t.src.interval(), force).map_err(|e| fail(503, &e, "unreachable"))?;
+        let copy = m.ensure(&t.part.path, t.src.interval(), force, &|| ()).map_err(|e| fail(503, &e, "unreachable"))?;
         // 実績の前の写しは、履歴の索引がまだ指しているので、索引を新しくした後に片付ける（index_one）
         if t.src.role == Role::Quality {
             m.tidy(&copy);
@@ -548,11 +575,11 @@ impl Quality {
                 [0, by_size.len() / 2, by_size.len().saturating_sub(1)].iter().filter_map(|&i| by_size.get(i).copied()).collect();
             tried.dedup();
             for p in tried {
-                let got = self.0.mirror(&p.path).ensure(&p.path, s.interval(), false).and_then(|copy| history::shape(&copy, s));
+                let got = self.0.mirror(&p.path).ensure(&p.path, s.interval(), false, &|| ()).and_then(|copy| history::shape(&copy, s));
                 match got {
                     Ok(h) => {
                         v["sample"] = json!({"file": p.path.rsplit(['/', '\\']).next(), "table": h.table, "tables": h.tables, "columns": h.columns,
-                            "lot": h.cols.lot, "lotNo": h.lot, "equip": h.cols.equip, "start": h.cols.start, "end": h.cols.end});
+                            "lot": h.cols.lot, "lotNo": h.lot, "insp_no": h.cols.marks[0], "material": h.cols.marks[1], "temper": h.cols.marks[2], "equip": h.cols.equip, "start": h.cols.start, "end": h.cols.end});
                         if !h.lot.is_empty() {
                             break;
                         }
@@ -613,12 +640,12 @@ impl Quality {
         let (checking, ver) = (self.0.build.hold().running, self.0.index.ver());
         let bad = |e: String| fail(500, &e, "query");
         let lots = body["lots"].as_array().cloned().unwrap_or_default();
-        let ask: Vec<(String, i64)> = lots
+        let ask: Vec<(history::Key, i64)> = lots
             .iter()
             .map(|l| {
                 let at = l["at"].as_str().unwrap_or("").get(..19).unwrap_or("");
                 let at = chrono::NaiveDateTime::parse_from_str(at, "%Y_%m_%d_%H_%M_%S").map_or(0, |t| t.and_utc().timestamp());
-                (l["no"].as_str().unwrap_or("").to_string(), at)
+                (serde_json::from_value(l["key"].clone()).unwrap_or_default(), at)
             })
             .collect();
         let found = self.0.index.find(&ask).map_err(bad)?;
@@ -627,13 +654,18 @@ impl Quality {
         let eqs: Vec<&str> = eqs.as_array().into_iter().flatten().filter_map(Value::as_str).collect();
         let mut vals: HashMap<(i64, i64), String> = HashMap::new();
         if !col.is_empty() {
-            let ops: Vec<(i64, i64)> = found.iter().flatten().filter(|o| eqs.contains(&o.eq.as_str())).map(|o| (o.part, o.row)).collect();
+            let ops: Vec<(i64, i64)> =
+                found.iter().flat_map(|w| &w.ops).filter(|o| eqs.contains(&o.eq.as_str())).map(|o| (o.part, o.row)).collect();
             let got = self.0.index.values(&ops, col).map_err(bad)?;
             vals = ops.into_iter().zip(got).collect();
         }
         let mut out = serde_json::Map::new();
-        for (l, ops) in lots.iter().zip(&found) {
-            let v: Vec<Value> = ops.iter().map(|o| json!([o.eq, o.start, o.end, vals.get(&(o.part, o.row))])).collect();
+        let mut apart = serde_json::Map::new();
+        for (l, w) in lots.iter().zip(&found) {
+            if let Some(a) = &w.apart {
+                apart.insert(l["id"].as_str().unwrap_or("").into(), json!(a));
+            }
+            let v: Vec<Value> = w.ops.iter().map(|o| json!([o.eq, o.start, o.end, vals.get(&(o.part, o.row))])).collect();
             out.insert(l["id"].as_str().unwrap_or("").into(), json!(v));
         }
         let mut names: Vec<String> = self.0.index.equips().map_err(bad)?.into_iter().map(|e| e.0).collect();
@@ -647,7 +679,7 @@ impl Quality {
         let groups: Vec<Value> = source::grouped(&names, &rules).into_iter().map(|(g, es)| json!({"name": g, "equips": es})).collect();
         let notes = self.0.build.hold().notes.clone();
         Ok(Reply::json(&json!({
-            "any": true, "groups": groups, "lots": out, "notes": notes, "ver": ver, "checking": checking, "after": after,
+            "any": true, "groups": groups, "lots": out, "apart": apart, "notes": notes, "ver": ver, "checking": checking, "after": after,
             "building": building.map(|(n, total)| json!({"n": n, "total": total})),
         })))
     }

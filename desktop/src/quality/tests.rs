@@ -75,7 +75,7 @@ fn one_rule_registers_every_machine_and_each_opens_as_a_table() {
 #[test]
 fn a_lot_is_followed_across_the_machines() {
     let t = T::new("hist");
-    let ask = json!({"lots": [{"id": "a", "no": "Ｌ2610-0042 ", "at": "2026_10_25_22_03_53"}, {"id": "b", "no": "無い", "at": "2026_10_25_22_03_53"}],
+    let ask = json!({"lots": [{"id": "a", "key": {"no": "Ｌ2610-0042 ", "marks": ["k-88", "A5182", "Ｈ19"]}, "at": "2026_10_25_22_03_53"}, {"id": "b", "key": {"no": "無い"}, "at": "2026_10_25_22_03_53"}],
                      "value": {"equips": ["LS3"], "column": "班"}});
     let v = t.history(ask);
     let a = v["lots"]["a"].as_array().unwrap();
@@ -116,7 +116,7 @@ fn the_role_decides_where_the_data_goes() {
 #[test]
 fn a_changed_file_is_indexed_again() {
     let t = T::new("change");
-    let ask = json!({"lots": [{"id": "a", "no": "L26-0010", "at": "2026_08_06_11_00_00"}]});
+    let ask = json!({"lots": [{"id": "a", "key": {"no": "L26-0010"}, "at": "2026_08_06_11_00_00"}]});
     let n = t.history(ask.clone())["lots"]["a"].as_array().unwrap().len();
     assert!(n > 5);
     // 1 台のファイルが消えたら、その設備の作業は履歴から消える
@@ -143,7 +143,7 @@ fn sources_changed_while_indexing_are_not_missed() {
     t.q.0.build.hold().gen = 1;
     t.q.0.build(&old, 0, false);
     assert!(t.q.0.build.hold().at.is_none());
-    let v = t.history(json!({"lots": [{"id": "a", "no": "L26-0010", "at": "2026_08_06_11_00_00"}]}));
+    let v = t.history(json!({"lots": [{"id": "a", "key": {"no": "L26-0010"}, "at": "2026_08_06_11_00_00"}]}));
     assert!(v["lots"]["a"].as_array().unwrap().len() > 5);
 }
 
@@ -162,33 +162,55 @@ fn the_table_goes_first_and_the_works_are_read_behind() {
     t.history(json!({"lots": []}));
     assert_eq!(copies(), 38);
 
-    // 画面が待っている読みがある間、裏の写しは 1 本ずつ
+    // 写している途中で利用者が読み始めたら、済んで少し静かになるまで次の 1 塊へ進まない
     let front: Arc<Front> = Arc::default();
-    let (now, most) = (AtomicUsize::new(0), AtomicUsize::new(0));
-    let run = || {
-        std::thread::scope(|s| {
-            for _ in 0..4 {
-                s.spawn(|| {
-                    front.behind(|| {
-                        most.fetch_max(now.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
-                        std::thread::sleep(Duration::from_millis(30));
-                        now.fetch_sub(1, Ordering::SeqCst);
-                    })
-                });
+    let (steps, go) = (AtomicUsize::new(0), AtomicUsize::new(1));
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            while go.load(Ordering::SeqCst) > 0 {
+                front.rest();
+                steps.fetch_add(1, Ordering::SeqCst);
+                std::thread::sleep(Duration::from_millis(1));
             }
         });
-        most.swap(0, Ordering::SeqCst)
-    };
-    let waiting = front.enter();
-    assert_eq!(run(), 1);
-    drop(waiting);
-    assert!(run() > 1, "待たせている読みが無ければ、並べて写す");
+        std::thread::sleep(Duration::from_millis(50));
+        let moved = |ms: u64| {
+            let n = steps.load(Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(ms));
+            steps.load(Ordering::SeqCst) - n
+        };
+        assert!(moved(50) > 0, "待たせている読みが無ければ進む");
+        let waiting = front.enter();
+        moved(50);
+        assert_eq!(moved(200), 0);
+        drop(waiting);
+        assert_eq!(moved(200), 0, "次の読みが続けて来ることがある");
+        std::thread::sleep(QUIET);
+        assert!(moved(50) > 0, "静かになったら続ける");
+        go.store(0, Ordering::SeqCst);
+    });
+}
+
+#[test]
+fn a_lot_meets_only_the_works_of_the_same_inspection_material_and_temper() {
+    let t = T::new("marks");
+    let at = "2026_08_06_11_00_00";
+    let [insp, mat, tmp] = sample::marks("L26-0010", 10);
+    let v = t.history(json!({"lots": [
+        {"id": "a", "key": {"no": "L26-0010", "marks": [insp, mat, tmp]}, "at": at},
+        {"id": "b", "key": {"no": "L26-0010", "marks": ["K-99", mat, tmp]}, "at": at},
+        {"id": "c", "key": {"no": "L26-0010"}, "at": at},
+    ]}));
+    let n = |id: &str| v["lots"][id].as_array().unwrap().len();
+    assert!(n("a") > 5 && n("b") == 0 && n("c") == n("a"), "{v}");
+    assert_eq!((v["apart"]["b"]["at"].as_u64(), v["apart"]["b"]["theirs"].as_str()), (Some(0), Some("K-20")), "外した訳を答える");
+    assert_eq!(v["apart"].as_object().unwrap().len(), 1);
 }
 
 #[test]
 fn the_copies_are_served_when_the_share_is_gone() {
     let t = T::new("gone");
-    let ask = json!({"lots": [{"id": "a", "no": "L26-0010", "at": "2026_08_06_11_00_00"}]});
+    let ask = json!({"lots": [{"id": "a", "key": {"no": "L26-0010"}, "at": "2026_08_06_11_00_00"}]});
     let n = t.history(ask.clone())["lots"]["a"].as_array().unwrap().len();
     assert_eq!(t.ask("POST", "/api/quality", json!({"role": "work", "part": "CM3"}))["part"], "CM3");
     std::fs::rename(t.dir.join("work"), t.dir.join("away")).unwrap();
@@ -206,8 +228,7 @@ fn the_copies_are_served_when_the_share_is_gone() {
 #[test]
 fn values_stay_readable_while_a_newer_copy_waits_for_the_index() {
     let t = T::new("newer");
-    let ask =
-        json!({"lots": [{"id": "a", "no": "Ｌ2610-0042 ", "at": "2026_10_25_22_03_53"}], "value": {"equips": ["LS3"], "column": "班"}});
+    let ask = json!({"lots": [{"id": "a", "key": {"no": "Ｌ2610-0042 "}, "at": "2026_10_25_22_03_53"}], "value": {"equips": ["LS3"], "column": "班"}});
     let val = |v: &Value| v["lots"]["a"].as_array().unwrap().iter().find(|o| o[0] == "LS3").unwrap()[3].clone();
     assert_eq!(val(&t.history(ask.clone())), "甲");
     // 元が書き換わり、一覧の側が先に新しい写しを作った
@@ -241,7 +262,7 @@ fn a_date_column_with_a_separate_clock_and_a_missing_column() {
     let l = json!([{"key": "work", "name": "実績", "role": "work", "place": d, "pattern": "実績_*"}]);
     assert_eq!(t.ask("POST", "/api/sources", json!({"sources": l}))["ok"], true);
     let v = t.history(
-        json!({"lots": [{"id": "a", "no": "L1", "at": "2026_10_25_22_03_53"}], "value": {"equips": ["A1", "A2"], "column": "速度"}}),
+        json!({"lots": [{"id": "a", "key": {"no": "L1"}, "at": "2026_10_25_22_03_53"}], "value": {"equips": ["A1", "A2"], "column": "速度"}}),
     );
     let got: Vec<(String, String, String)> = v["lots"]["a"]
         .as_array()
@@ -256,7 +277,7 @@ fn a_date_column_with_a_separate_clock_and_a_missing_column() {
 #[test]
 fn what_left_the_list_leaves_the_history_even_if_the_quality_file_is_out_of_reach() {
     let t = T::new("moved");
-    let ask = json!({"lots": [{"id": "a", "no": "L26-0010", "at": "2026_08_06_11_00_00"}]});
+    let ask = json!({"lots": [{"id": "a", "key": {"no": "L26-0010"}, "at": "2026_08_06_11_00_00"}]});
     let n = t.history(ask.clone())["lots"]["a"].as_array().unwrap().len();
     // 品質の元に届かないまま、実績のフォルダを移して登録し直す
     std::fs::remove_file(t.dir.join("q.sqlite3")).unwrap();
@@ -297,7 +318,7 @@ fn sources_found_later_on_the_share_start_the_index_again() {
     let t = T::new("late");
     // 共有に届かないまま始めた
     let r = |s: Option<PathBuf>| {
-        let b = json!({"lots": [{"id": "a", "no": "L26-0010", "at": "2026_08_06_11_00_00"}]});
+        let b = json!({"lots": [{"id": "a", "key": {"no": "L26-0010"}, "at": "2026_08_06_11_00_00"}]});
         let r = t.q.handle("POST", "/api/history", &b, &t.cfg, &|| s.clone(), &|| false).unwrap();
         serde_json::from_slice::<Value>(&r.body).unwrap()
     };
@@ -319,7 +340,7 @@ fn sources_found_later_on_the_share_start_the_index_again() {
 #[test]
 fn lots_that_differ_only_in_the_branch_number_meet_when_fewer_letters_are_compared() {
     let t = T::new("branch");
-    let ask = json!({"lots": [{"id": "a", "no": "L26-0010-01", "at": "2026_08_06_11_00_00"}]});
+    let ask = json!({"lots": [{"id": "a", "key": {"no": "L26-0010-01"}, "at": "2026_08_06_11_00_00"}]});
     let n = |t: &T| t.history(ask.clone())["lots"]["a"].as_array().map_or(0, Vec::len);
     assert_eq!(n(&t), 0, "全部の字で合わせると、枝番の付いた番号は合わない");
     let mut l = t.ask("GET", "/api/sources", Value::Null)["sources"].clone();
