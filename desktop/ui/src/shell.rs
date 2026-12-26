@@ -13,7 +13,10 @@ use gpui::{
     MouseUpEvent, SharedString, Window,
 };
 
-actions!(dt, [OpenViewer, PressSpot, CloseTop, FindItems, ToggleCalc, OpenPrint, LotNewer, LotOlder, LotDone, CopyImages]);
+actions!(
+    dt,
+    [OpenViewer, PressSpot, NextInput, PrevInput, CloseTop, FindItems, ToggleCalc, OpenPrint, LotNewer, LotOlder, LotDone, CopyImages]
+);
 
 /// 窓の幅がこれより狭いときは、見出しの帯の補いの字（開いているロット・今の版・勧める訳）を畳み、窓の切り替えと操作に幅を譲る。
 pub const WIDE: f32 = 1600.0;
@@ -56,6 +59,9 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("up", Leave { dir: Dir::Up }, Some(KEYS_IN_LINE)),
         KeyBinding::new("down", Leave { dir: Dir::Down }, Some(KEYS_IN_LINE)),
         KeyBinding::new("space", PressSpot, Some(KEYS_OUTSIDE_INPUT)),
+        // 字を打つ欄の間（部品集の Tab は、幕の後ろの欄や、矢印と別の輪が付くつまみへも行くため、ここで受ける）
+        KeyBinding::new("tab", NextInput, Some("DtMain")),
+        KeyBinding::new("shift-tab", PrevInput, Some("DtMain")),
     ]);
     cx.bind_keys([
         // 打っている欄の Enter は、その欄の物（所見を残す・木から探す など）
@@ -608,7 +614,10 @@ impl MainView {
             _ => {}
         }
         let back = if mode == Mode::Images { "Esc 画像へ戻る" } else { "Esc 表へ戻る" };
-        if typing.is_some() && mode != Mode::Calc {
+        if typing.is_some() && self.views.calc.read(cx).is_editing() {
+            return "Enter 下の行へ / ↑↓ 上下の行へ / Esc 直すのを終える".into();
+        }
+        if typing.is_some() {
             return match keys::zone().as_deref() {
                 Some("tree") => format!("↑↓ ロットの木へ / Enter 1 件なら開く・ほかの日からも探す / {back}"),
                 Some("img") => format!("Enter 所見を残す / ↑↓ 上下の画像へ（書いた字は残ります） / {back}"),
@@ -628,7 +637,7 @@ impl MainView {
         match (mode, view) {
             (Mode::Calc, _) => "↑↓←→ 欄を選ぶ / Enter 直す（直している間は Enter で下の行へ） / Ctrl+K 画像を見るへ".into(),
             (Mode::Quality | Mode::Work, _) => {
-                "↑↓ 行を選ぶ / ←→ 横に送る / Enter そのロットの計算へ / 見出しを押す 並べ替え・右押し 絞る / Esc 閉じる".into()
+                "↑↓ 行を選ぶ / ←→ 横に送る / Enter そのロットの計算へ / 見出しを押す 並べ替え・右押し 絞る".into()
             }
             (Mode::Table, _) => match self.views.lot_table.read(cx).look_as {
                 LookAs::Table => "↑↓ 行を選ぶ / ←→ 横に送る / Enter そのロットを開く / 見出しを押す 並べ替え / Ctrl+K 計算",
@@ -833,6 +842,9 @@ impl Render for MainView {
             .on_action(cx.listener(|_, _: &OpenViewer, w, cx| w.defer(cx, enter)))
             .on_action(cx.listener(|me, _: &CloseTop, w, cx| {
                 let main = me.focus.clone();
+                if me.views.calc.update(cx, |c, cx| c.end_edit(cx)) {
+                    return w.focus(&main, cx);
+                }
                 w.defer(cx, move |w, cx| {
                     // 小窓 → 窓 → 打っている欄・押した欄（中央へ戻す）
                     if !keys::escape(w, cx) && !close_top(w, cx) {
@@ -847,6 +859,8 @@ impl Render for MainView {
                     w.refresh();
                 }
             })
+            .on_action(|_: &NextInput, w, cx| w.defer(cx, |w, cx| keys::next_input(false, w, cx)))
+            .on_action(|_: &PrevInput, w, cx| w.defer(cx, |w, cx| keys::next_input(true, w, cx)))
             .on_action(cx.listener(|_, _: &ToggleCalc, _, cx| {
                 model(cx).update(cx, |m, cx| {
                     let to = calc_toggle_target(m.mode);

@@ -744,7 +744,7 @@ impl SettingsWindow {
                 .border_b_1()
                 .border_color(rgb(pal::LINE2))
                 .child(div().flex_none().text_color(rgb(pal::WARN_INK)).font_weight(FontWeight::SEMIBOLD).child("推奨する理由"))
-                .child(div().flex_1().child(Input::new(input)))
+                .child(div().flex_1().child(crate::widgets::field(input, Input::new(input))))
                 .child(rl_btn("rec-ok", "推奨にする", "pri").on_click(cx.listener(|me, _, _, cx| me.rec_send(cx))))
                 .child(rl_btn("rec-cancel", "やめる", "").on_click(cx.listener(|me, _, _, cx| {
                     me.rec = None;

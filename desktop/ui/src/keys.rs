@@ -11,8 +11,8 @@
 use crate::theme::pal;
 use gpui::prelude::*;
 use gpui::{
-    canvas, div, point, px, quad, rgb, Action, App, Bounds, ElementId, Focusable, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, Pixels, PlatformInput, Point, ScrollDelta, ScrollEvent, ScrollHandle, SharedString, TouchPhase, Window,
+    canvas, div, point, px, quad, rgb, Action, App, Bounds, ElementId, FocusHandle, Focusable, Modifiers, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point, ScrollDelta, ScrollEvent, ScrollHandle, SharedString, TouchPhase, Window,
 };
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -105,6 +105,11 @@ impl Spot {
         self.follow = true;
         self
     }
+    /// 印が来ただけでは押さない（探した字が消える など、押すと失う物があるときは Enter で）
+    pub fn follow_if(mut self, yes: bool) -> Self {
+        self.follow = yes;
+        self
+    }
     pub fn run(mut self, f: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.run = Some(Rc::new(f));
         self
@@ -177,6 +182,10 @@ struct State {
     at: Option<(Point<Pixels>, SharedString)>,
     /// 字を打っている欄のある枠（下の案内と、欄の青い線がついていく）
     typing: Option<SharedString>,
+    /// その欄の鍵
+    typed: u64,
+    /// 出ている字を打つ欄（枠・場所・焦点。Tab はこの中だけを回る）
+    inputs: Vec<(usize, Bounds<Pixels>, FocusHandle)>,
     /// 打っている欄の種類（描き終えた画面から読む）
     kind: Option<Typing>,
     /// 自分で流したマウスの出来事（人が押したとみなさない）
@@ -187,6 +196,15 @@ thread_local!(static ST: RefCell<State> = RefCell::default());
 
 fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
     ST.with(|s| f(&mut s.borrow_mut()))
+}
+
+impl State {
+    /// 届けを捨てる（描き始め・後ろを隠す窓）。
+    fn forget(&mut self) {
+        self.regions.clear();
+        self.items.clear();
+        self.inputs.clear();
+    }
 }
 
 /// 中央の枠の名前。
@@ -206,7 +224,13 @@ pub fn begin() -> impl IntoElement {
         w.defer(cx, move |w, _| {
             let kind = Typing::read(w);
             let now = (modal_open(), with(|s| s.typing.clone()), kind);
-            with(|s| s.kind = kind);
+            with(|s| {
+                s.kind = kind;
+                // 欄を離れたら、この欄から動き始める（矢印で止まれる欄だけ。表の中の欄は、表が自分で決める〈aim〉）
+                if let Some(id) = s.typing.clone().filter(|_| s.items.iter().any(|i| i.key == s.typed)) {
+                    s.cur.insert(id, s.typed);
+                }
+            });
             if was == now {
                 return;
             }
@@ -214,13 +238,16 @@ pub fn begin() -> impl IntoElement {
             if let (false, Some(at), _) = &now {
                 with(|s| s.zone = Some(at.clone()).filter(|z| z != CENTER));
             }
+            // 打ち始めたら、黒い枠は消す（打つ欄は、その欄の青い枠で示す）
+            if kind.is_some() && was.2.is_none() {
+                with(|s| s.show = false);
+            }
             w.refresh();
         });
         with(|s| {
-            let State { regions, cur, items, .. } = s;
+            let State { regions, cur, .. } = s;
             cur.retain(|id, _| regions.iter().any(|r| r.id == *id));
-            regions.clear();
-            items.clear();
+            s.forget();
         })
     })
 }
@@ -231,16 +258,53 @@ fn region(id: impl Into<SharedString>, modal: bool, scroll: Option<ScrollHandle>
 }
 
 /// 字を打つ欄の目印（欄を包む入れ物の子に置く）: 打っている間、この欄のある枠がキーを受けている物とする。
-pub fn typing(st: &gpui::Entity<gpui_component::input::InputState>) -> impl IntoElement {
-    let st = st.clone();
+pub fn typing<T: Focusable + 'static>(st: &gpui::Entity<T>) -> impl IntoElement {
+    let (key, focus) = (hash(&field_id(st)), st.clone());
     cover(move |b, w, cx| {
-        if st.read(cx).focus_handle(cx).is_focused(w) {
-            with(|s| {
-                let r = s.regions.iter().rposition(|r| r.b.contains(&b.center()));
-                s.typing = r.map(|r| s.regions[root_of(s, r)].id.clone());
-            })
-        }
+        let focus = focus.read(cx).focus_handle(cx);
+        with(|s| {
+            let r = s.regions.iter().rposition(|r| r.b.contains(&b.center())).map(|r| root_of(s, r));
+            if focus.is_focused(w) {
+                s.typing = r.map(|r| s.regions[r].id.clone());
+                s.typed = key;
+            }
+            s.inputs.push((r.unwrap_or(usize::MAX), b, focus));
+        })
     })
+}
+
+/// 字を打つ欄の鍵（矢印で止まる物・離れるときの始まり）。
+pub fn field_id<T: 'static>(st: &gpui::Entity<T>) -> ElementId {
+    ("field", st.entity_id()).into()
+}
+
+/// 画面いっぱいに重ねる窓（拡大・並べて見る）の、いちばん初めの子に置く: 後ろの欄・物・字を打つ欄は受けない。
+pub fn front() -> impl IntoElement {
+    cover(|_, _, _| with(State::forget))
+}
+
+/// Tab: 受けている所の、次（前）の字を打つ欄へ。無ければ動かない（重ねた窓の後ろへは行かない）。
+pub fn next_input(back: bool, w: &mut Window, cx: &mut App) {
+    let to = with(|s| {
+        // 重ねた窓が開いていれば、その中だけ
+        let top = s.regions.iter().rposition(|r| r.modal);
+        let mut own: Vec<_> = s.inputs.iter().filter(|i| top.is_none_or(|t| i.0 == t)).collect();
+        own.sort_by(|a, b| a.1.top().partial_cmp(&b.1.top()).unwrap().then(a.1.left().partial_cmp(&b.1.left()).unwrap()));
+        let now = own.iter().position(|i| i.2.is_focused(w));
+        let n = own.len();
+        let to = match (now, back) {
+            _ if n == 0 => return None,
+            (Some(i), true) => (i + n - 1) % n,
+            (Some(i), false) => (i + 1) % n,
+            (None, true) => n - 1,
+            (None, false) => 0,
+        };
+        Some(own[to].2.clone())
+    });
+    if let Some(f) = to {
+        w.focus(&f, cx);
+        w.refresh();
+    }
 }
 
 /// 欄の枠（送らない入れ物の、いちばん初めの子に置く）。
@@ -495,9 +559,10 @@ fn spot_of(key: u64) -> Option<(Bounds<Pixels>, Bounds<Pixels>, Spot)> {
     with(|s| s.items.iter().rev().find(|i| i.key == key).map(|i| (i.b, i.mask, i.spot.clone())))
 }
 
-/// 自分でマウスの出来事を流す（人が押したとはみなさない）。終わったら、指していた所へ戻す。
+/// 自分でマウスの出来事を流す（人が押したとはみなさない）。終わったら、窓の外を指す
+/// （止まったままのマウスの下の物が、吹き出しや指した色を出して印の行を隠さない。マウスを動かせば元どおり）。
 fn send(w: &mut Window, cx: &mut App, evs: Vec<PlatformInput>) {
-    let back = w.mouse_position();
+    let back = point(px(-1.), px(-1.));
     with(|s| s.synth = true);
     for e in evs {
         w.dispatch_event(e, cx);
@@ -708,6 +773,12 @@ pub fn mark(root: impl Into<SharedString>, id: impl Into<ElementId>) {
         s.cur.insert(root.into(), key);
         s.show = true;
     })
+}
+
+/// 枠 root で次に動き始める物を id にする（印は今のまま。打っている間は出さない）。
+pub fn aim(root: impl Into<SharedString>, id: impl Into<ElementId>) {
+    let key = hash(&id.into());
+    with(|s| s.cur.insert(root.into(), key));
 }
 
 /// 印の付いた物を押す（無ければ false）。

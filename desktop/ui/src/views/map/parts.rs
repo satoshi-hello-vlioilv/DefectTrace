@@ -206,7 +206,7 @@ pub fn input_text(e: &gpui::Entity<gpui_component::input::InputState>, cx: &App)
 /// 入力欄（小さい・幅 w）。
 pub fn input_el(e: &gpui::Entity<gpui_component::input::InputState>, w: f32) -> impl IntoElement {
     use gpui_component::Sizable;
-    div().w(px(w)).child(gpui_component::input::Input::new(e).small())
+    div().w(px(w)).child(crate::widgets::field(e, gpui_component::input::Input::new(e).small()))
 }
 
 /// つまみ（線と玉は主の色。部品集の既定の色は theme が決めていないため、ここで決める）。

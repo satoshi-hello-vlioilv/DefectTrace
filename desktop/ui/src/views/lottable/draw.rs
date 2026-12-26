@@ -118,7 +118,7 @@ impl LotTable {
                             .min_w(u(100.))
                             .max_w(u(300.))
                             .tooltip(tip("どの列の字でも探せます"))
-                            .child(Input::new(&self.search)),
+                            .child(crate::widgets::field(&self.search, Input::new(&self.search))),
                     )
                     .child(
                         dis(btn("lvReload", if short { "↻" } else { "↻ 読み直す" }))
@@ -925,7 +925,7 @@ impl LotTable {
             body = body.child(div().text_size(u(fs::MD)).child(l.clone()));
         }
         if let Some(inp) = &a.input {
-            body = body.child(Input::new(inp));
+            body = body.child(crate::widgets::field(inp, Input::new(inp)));
         }
         body = body.child(acts);
         let card = crate::widgets::dialog_frame(

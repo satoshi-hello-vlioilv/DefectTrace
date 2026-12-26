@@ -1654,6 +1654,8 @@ impl LotTable {
             out.push(
                 div()
                     .key_context("DtKeep")
+                    .relative()
+                    .child(crate::keys::typing(&ta))
                     .h(u(150.))
                     .child(Textarea::new(&ta).h(u(150.)).text_size(u(fs::MD)).font_family(crate::theme::mono_font()))
                     .into_any_element(),

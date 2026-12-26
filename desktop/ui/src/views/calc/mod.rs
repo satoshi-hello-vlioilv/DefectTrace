@@ -685,6 +685,7 @@ impl CalcView {
         let Some(row) = self.rows.get(ri) else { return };
         let v = data::text(row.get(key));
         self.editing = Some((ri, key));
+        crate::keys::aim(crate::keys::CENTER, gpui::SharedString::from(format!("calcCell-{ri}-{key}")));
         self.edit_err = None;
         self.menu = None;
         self.editor.update(cx, |s, cx| {
@@ -738,6 +739,18 @@ impl CalcView {
             self.start_edit(to, key, window, cx);
         }
         true
+    }
+
+    /// 表の欄を直しているか（下の案内）。
+    pub fn is_editing(&self) -> bool {
+        self.editing.is_some()
+    }
+
+    /// 表の欄を直すのを終える（Esc）。直していなければ false。
+    pub fn end_edit(&mut self, cx: &mut Context<Self>) -> bool {
+        let was = self.is_editing();
+        self.finish_edit(cx);
+        was
     }
 
     fn finish_edit(&mut self, cx: &mut Context<Self>) {

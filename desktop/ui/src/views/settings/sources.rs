@@ -105,7 +105,13 @@ impl SettingsWindow {
     }
 
     fn src_dirty(&self) -> bool {
-        self.src.list.iter().map(bare).collect::<Vec<_>>() != self.src.saved
+        self.src_unsaved() > 0
+    }
+
+    /// 保存していない登録の数（足した・外した・直した）
+    pub(super) fn src_unsaved(&self) -> usize {
+        let (now, was) = (&self.src.list, &self.src.saved);
+        now.len().abs_diff(was.len()) + now.iter().zip(was).filter(|(x, y)| bare(x) != **y).count()
     }
 
     fn src_pick(&mut self, i: usize, cx: &mut Context<Self>) {

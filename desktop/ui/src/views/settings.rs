@@ -459,6 +459,8 @@ impl SettingsWindow {
                 self.load_release(cx);
             }
             Page::Fleet => {}
+            // 書きかけは、ほかの頁から戻っても残す（消すのは「変更をやめる」か、窓を開き直したとき）
+            Page::Sources if self.shown && self.src_unsaved() > 0 => {}
             Page::Sources => self.load_sources(cx),
             Page::Convs => self.conv_load(cx),
             Page::Roles => self.load_roles(cx),
@@ -605,8 +607,9 @@ impl SettingsWindow {
             // 書きかけの数・要更新の数
             let pill = match p {
                 Page::Fleet if behind > 0 => Some(count_pill(behind.to_string())),
-                Page::Convs if self.conv.unsaved() > 0 => {
-                    Some(count_pill(self.conv.unsaved().to_string()).bg(rgb(pal::PINBG)).text_color(rgb(pal::PIN)))
+                Page::Convs | Page::Sources => {
+                    let n = if p == Page::Convs { self.conv.unsaved() } else { self.src_unsaved() };
+                    (n > 0).then(|| count_pill(n.to_string()).bg(rgb(pal::PINBG)).text_color(rgb(pal::PIN)))
                 }
                 _ => None,
             };

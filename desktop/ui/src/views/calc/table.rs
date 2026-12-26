@@ -272,7 +272,9 @@ impl CalcView {
                         .when_some(bad, |d, e| d.tooltip(tip(e)))
                         .child(
                             div()
+                                .relative()
                                 .w_full()
+                                .child(crate::keys::typing(&self.editor))
                                 .child(gpui_component::input::Input::new(&self.editor).appearance(false).px(px(2.)).h(px(ROW_H - 4.))),
                         )
                         .into_any_element();

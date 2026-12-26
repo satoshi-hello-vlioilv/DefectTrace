@@ -896,7 +896,7 @@ impl LotTable {
         };
         let inl: AnyElement = if focused {
             let e = self.input(&format!("lc:inl:{c}"), t.l.names.get(c).map(String::as_str).unwrap_or(""), c, window, cx);
-            Input::new(&e).into_any_element()
+            div().relative().child(Input::new(&e)).child(crate::keys::typing(&e)).into_any_element()
         } else {
             div().truncate().child(t.l.names.get(c).cloned().unwrap_or_default()).into_any_element()
         };

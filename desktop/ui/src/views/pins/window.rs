@@ -302,7 +302,7 @@ impl DataItems {
                     let on = i == self.cat && f.is_empty();
                     div()
                         .id(ElementId::Name(format!("dcat-{i}").into()))
-                        .key_spot(SharedString::from(format!("dcat-{i}")), Spot::default().on(on).follow())
+                        .key_spot(SharedString::from(format!("dcat-{i}")), Spot::default().on(on).follow_if(f.is_empty()))
                         .flex()
                         .flex_none()
                         .justify_between()

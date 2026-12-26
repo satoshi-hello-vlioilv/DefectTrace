@@ -1072,6 +1072,7 @@ impl PairViewer {
                 .bg(rgb(col::PV_BG))
                 .text_color(rgb(col::PV_TXT))
                 .occlude()
+                .child(crate::keys::front())
                 .child(
                     div()
                         .flex()
