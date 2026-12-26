@@ -693,7 +693,7 @@ impl LotTable {
         }
         let path = r.path.clone();
         let (me, open) = (cx.entity().downgrade(), r.path.clone());
-        let spot = Spot::default().run(move |w, cx| {
+        let spot = Spot::default().within(&self.list).run(move |w, cx| {
             let _ = me.update(cx, |this, cx| this.open_lot(&open, w, cx));
         });
         div()

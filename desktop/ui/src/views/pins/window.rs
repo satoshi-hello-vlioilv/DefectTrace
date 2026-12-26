@@ -532,7 +532,12 @@ impl DataItems {
                                     .border_color(rgb(SEARCH_LINE))
                                     .rounded(u(8.))
                                     .child(div().text_size(u(18.)).text_color(rgb(pal::ACC)).child("⌕"))
-                                    .child(div().flex_1().text_size(u(15.)).child(Input::new(&self.filter).appearance(false)))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .text_size(u(15.))
+                                            .child(crate::widgets::field(&self.filter, Input::new(&self.filter).appearance(false))),
+                                    )
                                     .child(div().flex_none().text_color(rgb(pal::SUB)).child(count)),
                             )
                             .child(div().id("srcRows").flex().flex_col().flex_1().min_h_0().overflow_y_scroll().children(rows)),

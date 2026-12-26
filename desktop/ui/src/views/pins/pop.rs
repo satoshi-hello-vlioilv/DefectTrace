@@ -316,7 +316,7 @@ impl DataItems {
                         cx.notify();
                     }))),
             )
-            .child(row("名前", Input::new(&e.name).into_any_element()))
+            .child(row("名前", crate::widgets::field(&e.name, Input::new(&e.name)).into_any_element()))
             .child(
                 div()
                     .flex()
@@ -336,7 +336,7 @@ impl DataItems {
             .child(grid)
             .when(times.is_none(), |d| {
                 d.child(
-                    row("自由に", Input::new(&e.free).into_any_element())
+                    row("自由に", crate::widgets::field(&e.free, Input::new(&e.free)).into_any_element())
                         .id("pe-free")
                         .tooltip(tip("Excel と同じ書式コード（例 0.000・#,##0・0.0%）。Enter で決める")),
                 )
@@ -464,7 +464,7 @@ impl DataItems {
                     .child(format!("= {}", n.val)),
             )
             .child(lab("表示名"))
-            .child(Input::new(&n.label))
+            .child(crate::widgets::field(&n.label, Input::new(&n.label)))
             .child(lab("表示先"))
             .child(places)
             .when(repeat, |d| {

@@ -460,7 +460,7 @@ impl LotTable {
         let key = e.key.clone();
         // Enter はたたむ・開く（木の行と違い、← → は表を横に送るのに使う）
         let (me, k2) = (cx.entity().downgrade(), e.key.clone());
-        let spot = Spot::default().run(move |_, cx| {
+        let spot = Spot::default().within(&self.list).run(move |_, cx| {
             let _ = me.update(cx, |this, cx| this.toggle_group(&k2, cx));
         });
         div()

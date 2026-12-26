@@ -806,9 +806,12 @@ impl FilterWindow {
                         .on_click(cx.listener(move |me, _, _, cx| me.toggle_in(i, kv, !on, cx)))
                 })))
             }
-            ("in", None) => row.child(Input::new(&ins.list).w(u(110.)).h(u(30.))),
-            ("between", _) => row.child(Input::new(&ins.v).w(u(80.)).h(u(30.))).child("〜").child(Input::new(&ins.v2).w(u(80.)).h(u(30.))),
-            _ => row.child(Input::new(&ins.v).w(u(80.)).h(u(30.))),
+            ("in", None) => row.child(crate::widgets::field(&ins.list, Input::new(&ins.list).w(u(110.)).h(u(30.)))),
+            ("between", _) => row
+                .child(crate::widgets::field(&ins.v, Input::new(&ins.v).w(u(80.)).h(u(30.))))
+                .child("〜")
+                .child(crate::widgets::field(&ins.v2, Input::new(&ins.v2).w(u(80.)).h(u(30.)))),
+            _ => row.child(crate::widgets::field(&ins.v, Input::new(&ins.v).w(u(80.)).h(u(30.)))),
         };
         row.child(
             mini(SharedString::from(format!("f-rm-{i}")), "×")
@@ -1006,7 +1009,7 @@ impl FilterWindow {
                     .items_center()
                     .gap(u(6.))
                     .child(div().flex_none().w(u(52.)).text_color(rgb(pal::SUB)).text_size(u(fs::MD)).child("名前"))
-                    .children(name.map(|n| Input::new(&n).w(u(240.)).h(u(30.)))),
+                    .children(name.map(|n| crate::widgets::field(&n, Input::new(&n).w(u(240.)).h(u(30.))))),
             )
             .child(
                 div().flex().flex_col().gap(u(6.)).children(rows).child(

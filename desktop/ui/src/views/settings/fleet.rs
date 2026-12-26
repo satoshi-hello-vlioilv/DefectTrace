@@ -339,7 +339,7 @@ impl SettingsWindow {
             .items_center()
             .gap(u(10.))
             .child(div().font_weight(FontWeight::BOLD).child("記録を残す日数"))
-            .child(div().w(u(90.)).child(Input::new(&self.days)))
+            .child(div().w(u(90.)).child(crate::widgets::field(&self.days, Input::new(&self.days))))
             .child("日")
             .child(btn("setDaysSave", "保存").on_click(cx.listener(move |me, _, _, cx| {
                 let d: i64 = days_input.read(cx).value().trim().parse().unwrap_or(0);

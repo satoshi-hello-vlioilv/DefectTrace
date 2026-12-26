@@ -262,6 +262,27 @@ const FLOWS: &[Flow] = &[
         want: "画像はそのまま",
         ok: |cx, s| state(cx).cur == s.cur && !viewer(cx),
     },
+    Flow {
+        name: "品質異常: PageDown は 1 画面ぶん（1 行だけでない）",
+        scene: "quality",
+        steps: &[K("down"), K("pagedown")],
+        want: "表が 500px より多く送られる",
+        ok: |cx, _| dt_ui::views::views(cx).quality.read(cx).sent() > 500.,
+    },
+    Flow {
+        name: "配置の小窓で ↓ を続けても、後ろの一覧は送られない",
+        scene: "layout-menu",
+        steps: &[K("down"), K("down"), K("down"), K("down"), K("down")],
+        want: "画像の一覧は上のまま",
+        ok: |cx, s| state(cx).cur == s.cur && dt_ui::views::grid::scroll_probe(cx).offset < 1.,
+    },
+    Flow {
+        name: "画像表示の札は Enter で名前と書式の小窓・Esc で戻る",
+        scene: "top-show",
+        steps: &[K("down"), K("enter"), K("escape")],
+        want: "小窓が閉じ、画像はそのまま",
+        ok: |cx, s| state(cx).cur == s.cur && !viewer(cx) && dt_ui::keys::modal_open(),
+    },
 ];
 
 /// 通しを流す（part/parts で分ける）。全部通れば true。

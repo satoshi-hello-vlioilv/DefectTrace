@@ -172,7 +172,7 @@ impl ReportWindow {
             .px(u(16.))
             .pb(u(12.))
             .child(sec("ページの頭", "ロットの基本情報の上と下に出す"))
-            .child(row("題", div().flex_1().min_w_0().child(Input::new(&self.title))))
+            .child(row("題", div().flex_1().min_w_0().child(crate::widgets::field(&self.title, Input::new(&self.title)))))
             .child(
                 div()
                     .flex()

@@ -484,9 +484,16 @@ pub fn chip(pid: &str, label: &str, value: Option<String>, place: &'static str, 
     let times = full.as_ref().and_then(time_formats);
     let group: SharedString = format!("chip-{place}-{pid}").into();
     let id = pid.to_string();
+    // Enter は、ダブルクリックと同じ（名前と書式の小窓）
+    let (p1, list) = (id.clone(), place == "list");
+    let edit = Spot::default().run(move |w, cx| {
+        if let Some(at) = crate::keys::marked_at() {
+            open_edit(&p1, at, list, w, cx);
+        }
+    });
     let mut c = div()
         .id(ElementId::Name(format!("chip-{place}-{pid}").into()))
-        .key_spot(SharedString::from(format!("chip-{place}-{pid}")), Spot::default())
+        .key_spot(SharedString::from(format!("chip-{place}-{pid}")), edit)
         .relative()
         .flex()
         .flex_none()
@@ -844,16 +851,10 @@ impl Render for DataItems {
             root = root.child(self.render_window(window, cx));
             any = true;
         }
-        if let Some(e) = self.render_named(window, cx) {
-            root = root.child(e);
-            any = true;
-        }
-        if let Some(e) = self.render_edit(window, cx) {
-            root = root.child(e);
-            any = true;
-        }
-        if let Some(e) = self.render_confirm(cx) {
-            root = root.child(e);
+        // 小窓は、押した札のある小窓（「画像表示▾」）より上に描く
+        let pops = [self.render_named(window, cx), self.render_edit(window, cx), self.render_confirm(cx)];
+        for e in pops.into_iter().flatten() {
+            root = root.child(gpui::deferred(e).with_priority(3));
             any = true;
         }
         if !any {

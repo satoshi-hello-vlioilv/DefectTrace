@@ -219,7 +219,7 @@ impl SettingsWindow {
             });
             self.src.inputs.insert(k.to_string(), (e, sub));
         }
-        div().flex_1().min_w_0().child(Input::new(&self.src.inputs[k].0))
+        div().flex_1().min_w_0().child(crate::widgets::field(&self.src.inputs[k].0, Input::new(&self.src.inputs[k].0)))
     }
 
     fn src_browse(&mut self, folder: bool, cx: &mut Context<Self>) {

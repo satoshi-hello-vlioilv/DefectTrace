@@ -130,7 +130,7 @@ impl LotTable {
 
     fn mach_find(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let e = self.input("mc:find", &self.mach.find.clone(), "設備を探す", window, cx);
-        div().w(u(170.)).flex_none().child(Input::new(&e))
+        div().w(u(170.)).flex_none().child(crate::widgets::field(&e, Input::new(&e)))
     }
 
     /// 探す字に当たるか（探していなければ、どれも当たる）。工程の名前でも探せる

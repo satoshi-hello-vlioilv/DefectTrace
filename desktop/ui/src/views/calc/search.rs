@@ -144,7 +144,7 @@ impl CalcView {
         let me = cx.entity();
         let busy = self.busy();
         let (m1, m3, m4) = (me.clone(), me.clone(), me.clone());
-        let input = div().flex_1().min_w_0().child(gpui_component::input::Input::new(&self.query));
+        let input = div().flex_1().min_w_0().child(crate::widgets::field(&self.query, gpui_component::input::Input::new(&self.query)));
         let go = if busy && !self.other_query(cx) {
             btn("calcSearch", "検索中…").text_color(rgb(pal::SUB)).cursor_default()
         } else {

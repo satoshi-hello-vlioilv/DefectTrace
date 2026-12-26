@@ -6,8 +6,10 @@ use crate::keys::{KeySpot, Spot};
 use crate::theme::{fs, pal, u};
 use gpui::prelude::*;
 use gpui::{
-    anchored, canvas, deferred, div, px, rgb, rgba, AnyElement, App, Div, ElementId, FontWeight, Pixels, SharedString, Stateful, Window,
+    anchored, canvas, deferred, div, px, rgb, rgba, AnyElement, App, Div, ElementId, Entity, FontWeight, Pixels, SharedString, Stateful,
+    Window,
 };
+use gpui_component::input::InputState;
 
 /// 字の説明（指を乗せると出る）。`.tooltip(tip("…"))`
 pub fn tip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView + 'static {
@@ -268,6 +270,13 @@ pub fn close_x(id: impl Into<ElementId>) -> Stateful<Div> {
 pub fn checkbox(id: impl Into<ElementId>, on: Option<bool>) -> Stateful<Div> {
     let id = id.into();
     check_mark(id.clone(), on).key_spot(id, Spot::default())
+}
+
+/// 矢印で止まれる入力欄（Enter で打ち始め、↑ ↓ で離れる）。
+pub fn field(st: &Entity<InputState>, input: impl IntoElement) -> Div {
+    let to = st.clone();
+    let spot = Spot::default().run(move |w, cx| to.update(cx, |s, cx| s.focus(w, cx)));
+    div().child(input).key_spot(("field", st.entity_id()), spot)
 }
 
 /// チェックの印だけ（行ごと押せる所の中に置く。方向キーは行が受ける）。

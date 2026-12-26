@@ -993,7 +993,7 @@ impl Render for TreeView {
                     .flex()
                     .items_center()
                     .gap(u(4.))
-                    .child(div().flex_1().min_w_0().child(Input::new(&self.filter).cleanable(true)))
+                    .child(div().flex_1().min_w_0().child(crate::widgets::field(&self.filter, Input::new(&self.filter).cleanable(true))))
                     .child(list_btn),
             )
             .children((!f.is_empty() && self.find == Find::None).then(|| self.enter_row(&f, cx)).flatten())

@@ -168,7 +168,7 @@ impl LotTable {
             let (a, b, c) = (v.clone(), v.id.clone(), v.id.clone());
             vbox = vbox.child(
                 row()
-                    .child(div().w(u(200.)).flex_none().child(Input::new(&name)))
+                    .child(div().w(u(200.)).flex_none().child(crate::widgets::field(&name, Input::new(&name))))
                     .child(div().flex_1().flex().flex_wrap().gap(u(4.)).children(v.tags().into_iter().map(tag)))
                     .child(
                         div()
@@ -225,7 +225,7 @@ impl LotTable {
                             .when(p.always, |e| e.child(div().text_size(u(fs::XS)).child("🔒")))
                             .child(div().min_w_0().truncate().font_weight(FontWeight::BOLD).child(p.name.clone())),
                     )
-                    .child(div().w(u(220.)).flex_none().child(Input::new(&group)))
+                    .child(div().w(u(220.)).flex_none().child(crate::widgets::field(&group, Input::new(&group))))
                     .child(
                         div()
                             .id(SharedString::from(format!("pml:{}", p.id)))

@@ -273,7 +273,7 @@ impl LotTable {
             .border_1()
             .border_color(rgb(pal::LINE))
             .bg(rgb(pal::PANE))
-            .child(div().flex_1().min_w_0().child(Input::new(&e).appearance(false)))
+            .child(div().flex_1().min_w_0().child(crate::widgets::field(&e, Input::new(&e).appearance(false))))
             .when(has, |d| {
                 d.child(
                     div()
@@ -360,7 +360,7 @@ impl LotTable {
             .border_color(rgb(pal::EDIT_LINE))
             .bg(rgb(pal::PANE))
             .child(div().flex_none().text_color(rgb(pal::SUB)).text_size(u(fs::SM)).child("🔍"))
-            .child(div().flex_1().min_w_0().child(Input::new(&self.search).appearance(false)))
+            .child(div().flex_1().min_w_0().child(crate::widgets::field(&self.search, Input::new(&self.search).appearance(false))))
     }
 
     fn q_preset_btn(&self, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -533,7 +533,7 @@ impl LotTable {
                 .border_color(rgb(TEAL))
                 .bg(rgb(pal::PANE))
                 .child(div().flex_none().text_size(u(fs::SM)).font_weight(FontWeight::BOLD).text_color(rgb(TEAL)).child("＋条件"))
-                .child(div().flex_1().min_w_0().child(Input::new(&e).appearance(false)))
+                .child(div().flex_1().min_w_0().child(crate::widgets::field(&e, Input::new(&e).appearance(false))))
                 .child(crate::widgets::dismiss(window, move |_, cx| {
                     let _ = me.update(cx, |t, cx| {
                         if let Some(q) = t.qs.as_mut() {

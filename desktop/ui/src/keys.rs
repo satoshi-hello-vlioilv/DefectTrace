@@ -74,6 +74,8 @@ pub struct Spot {
     follow: bool,
     /// 押す代わりにすること（表の行を開く など）
     run: Option<Run>,
+    /// 並びの見える枠（行が自分で切る一覧は、描く切り取りからは枠が分からないので渡す）
+    within: Option<Bounds<Pixels>>,
     /// ← → のときにすること（木をたたむ・開く。true = 済んだ）
     side: Option<Side>,
 }
@@ -85,6 +87,12 @@ impl Spot {
     }
     pub fn first(mut self, first: bool) -> Self {
         self.first = first;
+        self
+    }
+    /// 自分で字を切る行（overflow_hidden）に: その並びの見える枠
+    pub fn within(mut self, list: &gpui::UniformListScrollHandle) -> Self {
+        let view = list.0.try_borrow().ok().map(|l| l.base_handle.bounds());
+        self.within = view.filter(|v| v.size.height > px(0.));
         self
     }
     pub fn follow(mut self) -> Self {
@@ -218,7 +226,8 @@ pub trait KeySpot: ParentElement + Sized {
     fn key_spot(self, id: impl Into<ElementId>, spot: Spot) -> Self {
         let key = hash(&id.into());
         self.child(cover(move |b, w, _| {
-            let mask = w.content_mask().bounds;
+            let clip = w.content_mask().bounds;
+            let mask = spot.within.unwrap_or(clip);
             let ring = with(|s| {
                 let c = b.center();
                 let region = s.regions.iter().rposition(|r| r.b.contains(&c) || overlap(&r.b, &b))?;
@@ -228,7 +237,9 @@ pub trait KeySpot: ParentElement + Sized {
                 Some(ring)
             });
             if ring == Some(true) {
-                let edge = b.dilate(px(1.)).intersect(&mask);
+                let edge = b.dilate(px(1.)).intersect(&clip);
+                // 淡い青を重ねる（枠のある札やボタンの中でも、印の付いた 1 つが面で見分けられる）
+                w.paint_quad(gpui::fill(edge, gpui::rgba((pal::ACC << 8) | 0x20)).corner_radii(px(4.)));
                 // 濃い線の内に白い線（青いボタンの上でも、濃い線が地に沈まない。Windows の印と同じ形）
                 let line = |b, r: f32, t: f32, c| quad(b, px(r), gpui::transparent_black(), px(t), rgb(c), gpui::BorderStyle::Solid);
                 w.paint_quad(line(edge.dilate(px(-2.)), 2., 1., pal::PANE));
@@ -389,13 +400,24 @@ fn look() -> Option<Look> {
                     own.iter()
                         .enumerate()
                         .filter(|(_, i)| shown(i) && f(i))
-                        .min_by(|(_, x), (_, y)| (x.b.top(), x.b.left()).partial_cmp(&(y.b.top(), y.b.left())).unwrap())
+                        // 左上から（見出しの右の小さな切り替えより、下の左にある中身を先に）
+                        .min_by(|(_, x), (_, y)| corner(&x.b).total_cmp(&corner(&y.b)))
                         .map(|(i, _)| (i, false))
                 };
                 pick(&below).or_else(|| pick(&|_| true))
             });
         Some(Look { root: r.id.clone(), b: r.b, items, cur, start, scroll: r.scroll.clone() })
     })
+}
+
+/// 左上への近さ（上を重く見る）。
+fn corner(b: &Bounds<Pixels>) -> f32 {
+    f32::from(b.top()) + f32::from(b.left()) * 0.5
+}
+
+/// 印の付いた物の真ん中（小窓を添える所）。
+pub fn marked_at() -> Option<Point<Pixels>> {
+    look().and_then(|l| l.cur.map(|c| l.items[c].1.center()))
 }
 
 fn spot_of(key: u64) -> Option<(Bounds<Pixels>, Bounds<Pixels>, Spot)> {
@@ -447,6 +469,16 @@ fn wheel(w: &mut Window, cx: &mut App, at: Point<Pixels>, dx: f32, dy: f32) {
     w.draw(cx).clear(cx);
 }
 
+/// 送るときに指す所: 同じ枠の中で見えている、b にいちばん近い物の上（枠の真ん中は、小窓では後ろの画面のことがある）。
+fn grip(b: Bounds<Pixels>, reg: usize) -> Option<Point<Pixels>> {
+    with(|s| {
+        let c = b.center();
+        let far = |p: Point<Pixels>| f32::from((p.x - c.x).abs()) + f32::from((p.y - c.y).abs());
+        let seen = s.items.iter().filter(|i| i.region == reg && overlap(&i.mask, &i.b));
+        seen.map(|i| i.b.intersect(&i.mask).center()).min_by(|p, q| far(*p).total_cmp(&far(*q)))
+    })
+}
+
 /// 物が隠れていれば、見える所まで送る。
 fn show_all(key: u64, view: Bounds<Pixels>, w: &mut Window, cx: &mut App) {
     let Some((b, mask, _)) = spot_of(key) else { return };
@@ -464,7 +496,10 @@ fn show_all(key: u64, view: Bounds<Pixels>, w: &mut Window, cx: &mut App) {
     // 横は、枠より広い物（表の行）では動かさない
     let dx = if b.size.width > m.size.width { 0.0 } else { over(b.left(), b.right(), m.left(), m.right()) };
     if dy.abs() > 1.0 || dx.abs() > 1.0 {
-        wheel(w, cx, m.center(), dx, dy);
+        let reg = with(|s| s.items.iter().rev().find(|i| i.key == key).map(|i| i.region));
+        if let Some(at) = reg.and_then(|r| grip(b, r)) {
+            wheel(w, cx, at, dx, dy);
+        }
     }
 }
 
@@ -508,14 +543,21 @@ pub fn go(dir: Dir, w: &mut Window, cx: &mut App) -> bool {
     };
     let (key, b, reg) = l.items[from];
     let mask = spot_of(key).map_or(l.b, |x| if overlap(&x.1, &x.0) { x.1.intersect(&l.b) } else { l.b });
+    let Some(at) = grip(b, reg) else { return false };
     match dir {
         Dir::PageUp | Dir::PageDown | Dir::Home | Dir::End => {
             let page = f32::from(mask.size.height) - f32::from(b.size.height);
             let d = if matches!(dir, Dir::Home | Dir::End) { 1e6 } else { page.max(24.0) };
-            wheel(w, cx, mask.center(), 0.0, d * dir.sign() as f32);
+            wheel(w, cx, at, 0.0, d * dir.sign() as f32);
             let Some(n) = look() else { return false };
-            // 同じ枠・同じ縦の並びの中で、送りきった先の端か、画面の上の同じ高さの物
-            let line = n.items.iter().filter(|i| i.2 == reg && i.1.left() < b.right() && b.left() < i.1.right());
+            // 同じ枠・同じ縦の並びの中で、送りきった先の端か、画面の上の同じ高さの物。
+            // 幅のそろった並び（木・表の行）では、その並びの中だけ（上のボタンや札へは行かない）
+            let same = |i: &&(u64, Bounds<Pixels>, usize)| {
+                i.2 == reg && (i.1.left() - b.left()).abs() < px(1.) && (i.1.right() - b.right()).abs() < px(1.)
+            };
+            let rows = n.items.iter().filter(same).count() > 1;
+            let line =
+                n.items.iter().filter(|i| if rows { same(i) } else { i.2 == reg && i.1.left() < b.right() && b.left() < i.1.right() });
             let moved = n.items.iter().find(|i| i.0 == key).is_none_or(|i| i.1 != b);
             let end = matches!(dir, Dir::Home | Dir::End) || !moved;
             let seen = line.filter(|i| end || overlap(&i.1, &mask));
@@ -541,7 +583,7 @@ pub fn go(dir: Dir, w: &mut Window, cx: &mut App) -> bool {
                 Dir::Right => (120.0, 0.0),
                 _ => (0.0, step * dir.sign() as f32),
             };
-            wheel(w, cx, mask.center(), dx, dy);
+            wheel(w, cx, at, dx, dy);
             let Some(n) = look() else { return false };
             if dir.sideways() {
                 with(|s| s.show = true);

@@ -281,7 +281,7 @@ impl LotTable {
                         .child("値は要りません")
                         .into_any_element()
                 } else {
-                    div().flex_1().min_w_0().child(Input::new(&cond_inputs[i])).into_any_element()
+                    div().flex_1().min_w_0().child(crate::widgets::field(&cond_inputs[i], Input::new(&cond_inputs[i]))).into_any_element()
                 };
                 d = d.child(
                     div().flex().items_center().gap(u(6.)).child(opsel).child(value).child(
@@ -367,7 +367,7 @@ impl LotTable {
                 )
             })
             .child(sorts)
-            .child(Input::new(&find))
+            .child(crate::widgets::field(&find, Input::new(&find)))
             .children(add)
             .child(list)
             .when(truncated, |d| {

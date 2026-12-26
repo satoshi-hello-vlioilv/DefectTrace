@@ -1254,7 +1254,7 @@ impl LotTable {
             .items_center()
             .gap(u(6.))
             .child(div().font_weight(FontWeight::BOLD).text_color(rgb(pal::SUB)).child(if fx { "→ 値" } else { "→ 表示" }))
-            .child(div().w(u(240.)).child(Input::new(&text_in)))
+            .child(div().w(u(240.)).child(crate::widgets::field(&text_in, Input::new(&text_in))))
             .when(!fx, |d| {
                 let b = self.pick_btn(
                     &format!("color|{ri}"),
@@ -1518,7 +1518,7 @@ impl LotTable {
             }
             "value" => {
                 let e = self.input(&format!("fx:val:{path}:{which}"), sd.map(|s| s.value.as_str()).unwrap_or(""), "値", window, cx);
-                v.push(div().w(u(150.)).child(Input::new(&e)).into_any_element());
+                v.push(div().w(u(150.)).child(crate::widgets::field(&e, Input::new(&e))).into_any_element());
             }
             "calc" => {
                 let expr = sd.map(|s| s.expr.clone()).unwrap_or_default();
@@ -1540,7 +1540,7 @@ impl LotTable {
                         .flex()
                         .flex_col()
                         .w(u(300.))
-                        .child(Input::new(&e))
+                        .child(crate::widgets::field(&e, Input::new(&e)))
                         .child(div().text_size(u(fs::SM)).text_color(rgb(if why.is_some() { pal::DANGER } else { pal::OK_INK })).child(
                             why.unwrap_or_else(|| {
                                 if which == "left" {
@@ -1901,7 +1901,7 @@ impl LotTable {
                 } else {
                     let e = self.input("fx:fb:sep:x", &s.sep, "なし", window, cx);
                     v.push(word("区切り"));
-                    v.push(div().w(u(60.)).child(Input::new(&e)).into_any_element());
+                    v.push(div().w(u(60.)).child(crate::widgets::field(&e, Input::new(&e))).into_any_element());
                 }
             }
             "cut" => {
@@ -1911,11 +1911,11 @@ impl LotTable {
                 v.push(self.pick_btn("fbsel|how", cur, builder::CUTS.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect(), cx));
                 if s.how == "mid" {
                     let e = self.input("fx:fb:start:x", &s.start, "1", window, cx);
-                    v.push(div().w(u(50.)).child(Input::new(&e)).into_any_element());
+                    v.push(div().w(u(50.)).child(crate::widgets::field(&e, Input::new(&e))).into_any_element());
                     v.push(word("文字目から"));
                 }
                 let e = self.input("fx:fb:count:x", &s.count, "2", window, cx);
-                v.push(div().w(u(50.)).child(Input::new(&e)).into_any_element());
+                v.push(div().w(u(50.)).child(crate::widgets::field(&e, Input::new(&e))).into_any_element());
                 v.push(word("文字"));
             }
             "fill" => {
@@ -1964,7 +1964,7 @@ impl LotTable {
         let mut v = vec![self.pick_btn(&format!("fbcol|{path}"), &cur, opts, cx)];
         if t.col.is_none() {
             let e = self.input(&format!("fx:fb:{path}:val"), &t.val, "数か文字", window, cx);
-            v.push(div().w(u(110.)).child(Input::new(&e)).into_any_element());
+            v.push(div().w(u(110.)).child(crate::widgets::field(&e, Input::new(&e))).into_any_element());
         }
         v
     }

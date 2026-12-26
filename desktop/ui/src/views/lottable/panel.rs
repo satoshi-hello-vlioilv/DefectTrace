@@ -544,7 +544,7 @@ impl LotTable {
             .flex()
             .items_center()
             .gap(u(6.))
-            .child(div().flex_1().child(Input::new(&filter)))
+            .child(div().flex_1().child(crate::widgets::field(&filter, Input::new(&filter))))
             .child(
                 btn("lcAddCol", "＋ 列を作る")
                     .tooltip(tip("元のデータの列から式で作る列を足します（見出しを押すと、式の答えで並べ替えられます）"))
@@ -1145,7 +1145,7 @@ impl LotTable {
             .flex()
             .flex_col()
             .gap(u(8.))
-            .child(field("表示名", Input::new(&name_in).into_any_element()))
+            .child(field("表示名", crate::widgets::field(&name_in, Input::new(&name_in)).into_any_element()))
             .child(field(
                 "幅",
                 div()
@@ -1153,7 +1153,9 @@ impl LotTable {
                     .items_center()
                     .gap(u(8.))
                     .child(self.seg_of("lcW", c, &[("auto", "自動"), ("manual", "手で決める"), ("locked", "固定")], mode, cx))
-                    .when(mode != "auto", |d| d.child(div().w(u(80.)).child(Input::new(&width_in))).child("px"))
+                    .when(mode != "auto", |d| {
+                        d.child(div().w(u(80.)).child(crate::widgets::field(&width_in, Input::new(&width_in)))).child("px")
+                    })
                     .into_any_element(),
             ))
             .child(
@@ -1310,7 +1312,7 @@ impl LotTable {
                         .flex()
                         .flex_col()
                         .gap(u(2.))
-                        .child(div().w(u(240.)).child(Input::new(&pin)))
+                        .child(div().w(u(240.)).child(crate::widgets::field(&pin, Input::new(&pin))))
                         .child(
                             div()
                                 .text_size(u(fs::SM))
@@ -1328,8 +1330,8 @@ impl LotTable {
                 div()
                     .flex()
                     .gap(u(6.))
-                    .child(div().w(u(120.)).child(Input::new(&pre)))
-                    .child(div().w(u(120.)).child(Input::new(&suf)))
+                    .child(div().w(u(120.)).child(crate::widgets::field(&pre, Input::new(&pre))))
+                    .child(div().w(u(120.)).child(crate::widgets::field(&suf, Input::new(&suf))))
                     .into_any_element(),
             ));
         }
