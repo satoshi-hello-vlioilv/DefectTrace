@@ -223,7 +223,7 @@ fn positions_add_up_to_the_defects() {
 /// ピッチ候補の径に合うロール: 検査した設備の物が先・MIN〜MAX の間も合う
 #[test]
 fn rolls_that_fit_the_diameter() {
-    use dt_core::calc::rolls_of;
+    use dt_core::rolls::rolls_of;
     let row = |eq: &str, name: &str, max: &str, min: &str| {
         serde_json::from_value(json!({"設備": eq, "ロール名": name, "ロール径MAX": max, "ロール径MIN": min, "入出位置": "ー"})).unwrap()
     };

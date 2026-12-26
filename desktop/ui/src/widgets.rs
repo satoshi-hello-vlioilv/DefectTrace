@@ -52,6 +52,16 @@ pub fn btn_primary(id: impl Into<ElementId>, label: impl IntoElement) -> Statefu
     btn_base(id, label).bg(rgb(pal::ACC)).border_color(rgb(pal::ACC)).text_color(rgb(pal::PANE)).hover(|s| s.bg(rgb(0x174a8c)))
 }
 
+/// 相手の使用を禁止する など、重い操作を決めるボタン（赤地・白字）。
+pub fn btn_danger(id: impl Into<ElementId>, label: impl IntoElement) -> Stateful<Div> {
+    btn_base(id, label)
+        .bg(rgb(pal::DANGER))
+        .border_color(rgb(pal::DANGER))
+        .text_color(rgb(pal::PANE))
+        .font_weight(FontWeight::BOLD)
+        .hover(|s| s.bg(rgb(0xa93226)))
+}
+
 /// 今は押せないボタン（灰の地・淡い字。押せない訳は、呼ぶ側が字で隣に添える〈色だけで伝えない〉）。
 pub fn btn_off(id: impl Into<ElementId>, label: impl IntoElement) -> Stateful<Div> {
     btn_shape(id, label).bg(rgb(pal::SURFACE_4)).text_color(rgb(pal::FAINT)).cursor_default()

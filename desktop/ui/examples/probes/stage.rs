@@ -46,6 +46,11 @@ pub fn prepare(work: &Path) -> (Config, PathBuf, PathBuf) {
     let home = work.join("home");
     let shared = work.join("shared");
     seed_presence(&shared.join("presence"));
+    // 開発者の名簿（この見本を動かしている人も入れる。ログイン名が無ければ、名簿を作らない＝全員が開発者・だれも禁止できない）
+    let me = ["USERNAME", "USER", "LOGNAME"].iter().find_map(|k| std::env::var(k).ok().filter(|v| !v.trim().is_empty()));
+    if let Some(me) = me {
+        std::fs::write(shared.join("roles.json"), json!({"developers": [me, "maint"], "setBy": "maint"}).to_string()).unwrap();
+    }
     // 品質異常の見本（共有の品質データに当たる .sqlite3。手元へ写して引く流れも本物と同じ）
     let quality = shared.join("quality.sqlite3");
     if !quality.exists() {
@@ -81,12 +86,12 @@ fn seed_presence(dir: &Path) {
         std::fs::write(f, v.to_string()).unwrap();
     };
     let pcs = [
-        ("検査PC-03", "tanaka", "4.5.0", 2880, false),
-        ("仕上PC-11", "suzuki", "4.5.0", 0, false),
-        ("開発PC", "maint", "4.7.0", 0, true),
-        ("検査PC-01", "ito", "4.6.0", 0, false),
-        ("事務PC-02", "kato", "4.6.0", 180, false),
-        ("検査PC-05", "yamada", "4.6.0", 7200, false),
+        ("検査PC-03", "tanaka", "5.13.0", 2880, false),
+        ("仕上PC-11", "suzuki", "5.13.0", 0, false),
+        ("開発PC", "maint", "5.14.0", 0, true),
+        ("検査PC-01", "ito", "5.14.0", 0, false),
+        ("事務PC-02", "kato", "5.14.0", 180, false),
+        ("検査PC-05", "yamada", "5.14.0", 7200, false),
     ];
     for (i, (pc, login, version, min_ago, developer)) in pcs.into_iter().enumerate() {
         let key = format!("{pc}@{login}");
@@ -105,7 +110,7 @@ fn seed_presence(dir: &Path) {
         let ss: Vec<Value> = (0..6)
             .map(|d| {
                 let st = now - chrono::Duration::minutes(min_ago + d * 1440 + 50);
-                let v = if d > 2 && !developer { "4.4.1" } else { version };
+                let v = if d > 2 && !developer { "5.12.1" } else { version };
                 json!({"start": st.format("%Y-%m-%dT%H:%M:%S").to_string(), "end": (st + chrono::Duration::seconds(2400)).format("%Y-%m-%dT%H:%M:%S").to_string(),
                        "sec": 2400 + d * 300, "version": v})
             })
@@ -114,5 +119,14 @@ fn seed_presence(dir: &Path) {
         let mine: Vec<Value> = ss.into_iter().filter(|s| s["start"].as_str().unwrap().starts_with(&m)).collect();
         w(dir.join("sessions").join(&key).join(format!("{m}.json")), json!({"key": key, "login": login, "pc": pc, "sessions": mine}));
     }
-    w(dir.join("nudge").join("検査PC-03@tanaka.json"), json!({"key": "検査PC-03@tanaka", "version": "4.6.0", "by": "maint", "at": at(30)}));
+    // 使用を止めている PC
+    w(
+        dir.join("block").join("検査PC-05@yamada.json"),
+        json!({"id": "検査PC-05@yamada", "scope": "here", "login": "yamada", "pc": "検査PC-05", "by": "maint", "byPc": "開発PC", "at": at(90),
+               "until": null, "reason": "版が古いため。更新してから連絡してください"}),
+    );
+    w(
+        dir.join("nudge").join("検査PC-03@tanaka.json"),
+        json!({"key": "検査PC-03@tanaka", "version": "5.14.0", "by": "maint", "at": at(30)}),
+    );
 }

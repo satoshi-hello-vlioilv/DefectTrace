@@ -2,7 +2,7 @@
 //!
 //! 転写: 汚れが出た工程（起点）ごとに 1 行。起点から発見設備までの工程を並べ、各工程での汚れの間隔（spacing_m）を書く。
 //! 右端の間隔が予測の転写距離で、実転写距離（B − A）との一致率（小さい方 ÷ 大きい方）を棒と % で見せる（許容の線より右なら一致）。
-//! ピッチ: 工程ごとの入側・出側のピッチと候補ロールの数を、工程の順に並べる。
+//! ピッチの比べは rolls.rs（ここでは、発見ピッチがまだ無いときの案内だけ）。
 
 use super::data;
 use super::{CalcMode, CalcView};
@@ -56,11 +56,15 @@ fn arrow() -> Div {
 }
 
 impl CalcView {
-    /// 起点の 2D（転写）・工程ごとのピッチ（ピッチ）。答えが無ければ何も出さない。
+    /// 起点の 2D（転写）。ピッチでは、比べる発見ピッチがまだ無いときの次の一手だけ（あれば rolls.rs の比較が出る）。
     pub fn origins_el(&mut self, _cx: &mut Context<Self>) -> AnyElement {
         let Some(r) = self.result.clone() else { return div().into_any_element() };
         if self.mode == CalcMode::Pitch {
-            return self.pitch_band(&r).into_any_element();
+            return div()
+                .p(u(12.))
+                .text_color(rgb(pal::SUB))
+                .child("左の「解析条件」に発見ピッチを入れると、設備ごとのロールマスタと比べます")
+                .into_any_element();
         }
         let Some(origins) = r["origins"].as_object() else { return div().into_any_element() };
         let mut list: Vec<&Value> = origins.values().collect();
@@ -214,70 +218,5 @@ impl CalcView {
             );
         }
         sec.into_any_element()
-    }
-
-    /// 工程ごとのピッチ（入側・出側）と候補ロールの数を工程の順に。
-    fn pitch_band(&self, r: &Value) -> Div {
-        let procs = r["processes"].as_array().cloned().unwrap_or_default();
-        let found = self.found.as_deref().and_then(data::found_no);
-        let mut band = div().flex().flex_wrap().items_center().gap(u(4.));
-        for (i, p) in procs.iter().enumerate() {
-            if i > 0 {
-                band = band.child(arrow());
-            }
-            let n = p["roll_candidates"].as_array().map_or(0, Vec::len);
-            let is_found = found.is_some_and(|f| data::text(p.get("no")) == f.to_string());
-            let tag = if is_found {
-                Some(("発見", Tone::Alert))
-            } else if n > 0 {
-                Some(("候補", Tone::Ok))
-            } else {
-                None
-            };
-            band = band.child(
-                chip(
-                    data::text(p.get("no")),
-                    data::text(p.get("equipment")),
-                    format!(
-                        "入 {} ／ 出 {} mm",
-                        or_dash(data::fmt_num(data::num(p.get("pitch_in_mm")), 0)),
-                        or_dash(data::fmt_num(data::num(p.get("pitch_out_mm")), 0))
-                    ),
-                    tag,
-                    if is_found {
-                        pal::FOUND
-                    } else if n > 0 {
-                        pal::PITCH
-                    } else {
-                        pal::LINE
-                    },
-                    is_found || n > 0,
-                )
-                .when(n > 0, |d| {
-                    let names = data::cand_texts(p);
-                    let more = if names.len() > 1 { format!(" ほか {} 本", names.len() - 1) } else { String::new() };
-                    d.child(
-                        div()
-                            .text_size(u(fs::XS))
-                            .text_color(rgb(pal::OK_INK))
-                            .whitespace_nowrap()
-                            .child(format!("候補 {}{more}", names.first().cloned().unwrap_or_default())),
-                    )
-                }),
-            );
-        }
-        section(
-            "工程ごとのロールのピッチ",
-            "発見ピッチを板厚の比で各工程に戻した値（mm）。候補はロールマスタの径が ピッチ÷π の誤差の中に入るロール",
-        )
-        .child(band)
-    }
-}
-
-fn or_dash(s: String) -> String {
-    if s.is_empty() {
-        "-".into()
-    } else {
-        s
     }
 }

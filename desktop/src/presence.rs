@@ -8,6 +8,7 @@
 //! - settings.json: 記録を残す日数 {historyDays, by, at}
 //! - nudge/<鍵>.json: 管理者からその PC への「更新のお願い」{key, version, by, at}（その PC が心拍の答えで受け取り、画面に帯を出す。
 //!   その版になったら消える）。書くのは管理者だが、1 つの鍵に 1 つのファイルなので、ほかの PC の書き込みとはぶつからない
+//! - block/<相手>.json: 使用の禁止（access.rs）
 //!
 //! 鍵は「PC 名@ログイン名」（ファイル名に使えない字は _。置き換えたときは元の字の指紋を足して重ならないように）。
 //! 画面が 20 秒ごとに心拍（POST /api/heartbeat）を送り、閉じるときに left を送る。前の心拍から TTL より空いたら新しい使い始め。
@@ -24,15 +25,15 @@ pub const TTL_SEC: i64 = 75;
 pub const HISTORY_DAYS: (i64, i64, i64) = (365, 30, 3650);
 const FMT: &str = "%Y-%m-%dT%H:%M:%S";
 
-type Now = chrono::NaiveDateTime;
+pub type Now = chrono::NaiveDateTime;
 
 pub fn now() -> Now {
     chrono::Local::now().naive_local()
 }
-fn ts(t: Now) -> String {
+pub fn ts(t: Now) -> String {
     t.format(FMT).to_string()
 }
-fn parse(s: &Value) -> Option<Now> {
+pub fn parse(s: &Value) -> Option<Now> {
     chrono::NaiveDateTime::parse_from_str(s.as_str()?, FMT).ok()
 }
 
@@ -211,10 +212,19 @@ pub fn forget(dir: &Path, k: &str, t: Now) -> Result<(), String> {
     if active(&read(&dir.join("now").join(format!("{k}.json"))).unwrap_or_default(), t) {
         return Err("いま使っている PC の記録は消せません（閉じてから消してください）".into());
     }
+    // 止めている印が一覧から見えなくなると、許可できなくなる
+    if read(&dir.join("history").join(format!("{k}.json"))).is_some_and(|h| blocked(dir, &h, t).is_some()) {
+        return Err("使用を禁止している PC の記録は消せません（許可してから消してください）".into());
+    }
     let _ = std::fs::remove_file(dir.join("now").join(format!("{k}.json")));
     let _ = std::fs::remove_file(dir.join("history").join(format!("{k}.json")));
     let _ = std::fs::remove_dir_all(dir.join("sessions").join(k));
     Ok(())
+}
+
+fn blocked(dir: &Path, h: &Value, t: Now) -> Option<Value> {
+    let all = crate::access::blocks(dir).unwrap_or_default();
+    crate::access::find(&all, h["login"].as_str().unwrap_or(""), h["pc"].as_str().unwrap_or(""), t).cloned()
 }
 
 fn active(now_file: &Value, t: Now) -> bool {
@@ -227,7 +237,7 @@ fn ver(v: &str) -> (u64, u64, u64) {
 
 /// PC ごとの状況。latest: 配る版（決まっていれば。distributed）か、使っている人（開発者を除く）のいちばん新しい版。
 /// 要更新（behind）: 配る版が決まっていれば、それと違う版（新しすぎる版も戻させる）。決まっていなければ latest より古い版。開発者は対象外。
-/// 並びは 要更新 → 使用中 → PC 名 → ログイン名。読んだついでに、古い「いま使っている印」（TTL の 4 倍より古い）を消す。
+/// blocked: 使用を止めている印（access.rs）。obeys: 禁止に従う版か。held: 開いているが、禁止の画面で止まっている（使用中には数えない）。並びは 要更新 → 使用中 → PC 名 → ログイン名。読んだついでに、古い「いま使っている印」（TTL の 4 倍より古い）を消す。
 pub fn fleet(dir: &Path, distributed: Option<&str>, t: Now) -> Value {
     let mut rows: Vec<Value> = vec![];
     if let Ok(rd) = std::fs::read_dir(dir.join("history")) {
@@ -250,6 +260,20 @@ pub fn fleet(dir: &Path, distributed: Option<&str>, t: Now) -> Value {
             rows.push(r);
         }
     }
+    // 使用の禁止。止めた相手の記録が無くても（古い版で記録を消した など）行を出し、許可できるようにする
+    let blocks = crate::access::blocks(dir).unwrap_or_default();
+    let mut shown: Vec<Value> = vec![];
+    for r in rows.iter_mut().filter(|r| r["developer"] != true) {
+        let b = crate::access::find(&blocks, r["login"].as_str().unwrap_or(""), r["pc"].as_str().unwrap_or(""), t);
+        shown.extend(b.map(|b| b["id"].clone()));
+        let obeys = crate::access::obeys(r["version"].as_str().unwrap_or(""));
+        r["obeys"] = json!(obeys);
+        r["held"] = json!(b.is_some() && obeys && r["active"] == true);
+        r["blocked"] = b.cloned().unwrap_or(Value::Null);
+    }
+    for b in blocks.iter().filter(|b| crate::access::active(b, t) && !shown.contains(&b["id"])) {
+        rows.push(json!({"key": b["id"], "login": b["login"], "pc": b["pc"], "version": "", "active": false, "blocked": b}));
+    }
     if let Ok(rd) = std::fs::read_dir(dir.join("now")) {
         for e in rd.flatten() {
             if read(&e.path()).and_then(|v| parse(&v["at"])).is_some_and(|a| (t - a).num_seconds() > TTL_SEC * 4) {
@@ -265,6 +289,7 @@ pub fn fleet(dir: &Path, distributed: Option<&str>, t: Now) -> Value {
         let v = r["version"].as_str().unwrap_or("").to_string();
         let dev = r["developer"].as_bool().unwrap_or(false);
         let behind = !dev
+            && !v.is_empty()
             && match (distributed, &latest) {
                 (Some(d), _) => v != d,
                 (None, Some(l)) => ver(&v) < ver(l),
@@ -280,8 +305,8 @@ pub fn fleet(dir: &Path, distributed: Option<&str>, t: Now) -> Value {
     });
     let count = |f: &dyn Fn(&Value) -> bool| rows.iter().filter(|r| f(r)).count();
     json!({"latest": latest, "distributed": distributed, "at": ts(t), "ttlSec": TTL_SEC, "historyDays": history_days(dir),
-           "counts": {"active": count(&|r| r["active"].as_bool().unwrap_or(false)), "behind": count(&|r| r["behind"].as_bool().unwrap_or(false)),
-                      "all": rows.len()},
+           "counts": {"active": count(&|r| r["active"] == true && r["held"] != true), "behind": count(&|r| r["behind"].as_bool().unwrap_or(false)),
+                      "blocked": count(&|r| r["blocked"].is_object()), "all": rows.len()},
            "rows": rows})
 }
 

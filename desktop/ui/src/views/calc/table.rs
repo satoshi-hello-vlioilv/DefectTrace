@@ -57,8 +57,12 @@ impl CalcView {
         let tabs = CalcMode::ALL.iter().enumerate().fold(seg(), |s, (i, m)| {
             let me = me.clone();
             let m = *m;
-            let b = seg_btn(SharedString::from(format!("calcMode-{}", m.key())), m.label(), self.mode == m)
-                .on_click(move |_, _, cx| me.update(cx, |c, cx| c.set_mode(m, cx)));
+            let b = seg_btn(SharedString::from(format!("calcMode-{}", m.key())), m.label(), self.mode == m).on_click(move |_, _, cx| {
+                me.update(cx, |c, cx| {
+                    c.set_mode(m, cx);
+                    cx.notify();
+                })
+            });
             s.child(if i == 0 { b.border_l_0() } else { b })
         });
         let legend = div()
@@ -216,6 +220,12 @@ impl CalcView {
     }
 
     /// 行の 1 つの欄。
+    /// 直せる欄 1 つ（表の外で、同じ欄を同じ動きで置く。今は比較の一覧の板厚）。
+    pub(super) fn edit_cell(&self, ri: usize, c: &'static Col, fit: &Fit, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let Some(row) = self.rows.get(ri) else { return div().into_any_element() };
+        self.body_cell(RowAt { ri, row, p: None, found: false, fit }, c, false, window, cx)
+    }
+
     fn body_cell(&self, at: RowAt, c: &'static Col, gstart: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let RowAt { ri, row, p, found, fit } = at;
         let (width, pad, mark) = (fit.w(c.key), fit.step.pad, fit.step.auto_mark);
@@ -435,6 +445,9 @@ impl CalcView {
                             .child(t)
                             .into_any_element()
                     }
+                    Kind::Cands if self.mode == CalcMode::Pitch && self.compare.is_some() => {
+                        self.cands_cell(cell, width - pad * 2., row, cx)
+                    }
                     Kind::Cands => {
                         let cs = data::cand_texts(p);
                         if cs.is_empty() {
@@ -528,6 +541,7 @@ impl CalcView {
         let mut right_col = (!right.is_empty())
             .then(|| div().flex().flex_col().flex_none().border_l_2().border_color(rgb(pal::LINE)).child(block(self, &right)));
         let rows = self.rows.clone();
+        let mut over: Option<Div> = None;
         for (ri, row) in rows.iter().enumerate() {
             let p = self.result_of(row);
             let found = fit::row_tag(row, found_no) == Some("発見");
@@ -542,6 +556,19 @@ impl CalcView {
             rest_col = rest_col.child(line(&rest, self, window, cx));
             if let Some(rc) = right_col.take() {
                 right_col = Some(rc.child(line(&right, self, window, cx)));
+            }
+            // 選んだ工程（下・右のロール表が比べている行）
+            if self.row_picked(row) {
+                over = Some(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .top(px(HEAD_H + ROW_H * ri as f32 - 1.))
+                        .h(px(ROW_H + 1.))
+                        .border_2()
+                        .border_color(rgb(pal::ACC)),
+                );
             }
         }
         let add = btn_link("calcAddRow", "＋ 行を足す")
@@ -578,7 +605,8 @@ impl CalcView {
                     } else {
                         div().flex_none().child(rest_col)
                     })
-                    .children(right_col),
+                    .children(right_col)
+                    .children(over),
             )
             .child(
                 div().flex().items_center().gap(u(12.)).px(u(8.)).py(u(4.)).child(add).children(

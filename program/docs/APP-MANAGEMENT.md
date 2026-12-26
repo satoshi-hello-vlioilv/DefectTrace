@@ -42,7 +42,7 @@ DefectTrace では: `desktop/src/config.rs` の `Config::who()`、`desktop/src/p
 
 | 段 | できること |
 |---|---|
-| 管理者（開発者） | 版を置く・配る・推奨の札・版を消す、使用状況の記録を消す・残す日数・整理、共有の初期値（表示・フィルタの既定）を決める |
+| 管理者（開発者） | 版を置く・配る・推奨の札・版を消す、使用状況の記録を消す・残す日数・整理、使用の禁止と許可（5.6）、共有の初期値（表示・フィルタの既定）を決める |
 | 利用者 | 使う。この PC の名乗り・版・使用状況を見る。共有の条件（だれでも書ける物）を保存する |
 
 - 管理者の名簿は設定の `release_users`（ログイン名の並び。比べるときは大文字小文字を問わない）。**空ならだれでも管理者**（置いたばかりの最初の 1 人が
@@ -97,6 +97,7 @@ DefectTrace では: `desktop/src/release.rs`・`distribute.rs`・`updater.rs`、
 | `history\<鍵>.json` | 要約 `{key, login, pc, firstAt, lastAt, sessions, totalSec, version, versions{版: 最後に使った時（新しい 10 件）}, developer}` |
 | `sessions\<鍵>\<YYYY-MM>.json` | 使い始めごとの記録 `{key, login, pc, sessions: [{start, end, sec, version}]}` |
 | `settings.json` | 記録を残す日数 `{historyDays, by, at}`（既定 365・30〜3650） |
+| `block\<印の名>.json` | 使用の禁止の印（5.6。1 つの相手に 1 つ。書くのは管理者だけ） |
 | `nudge\<鍵>.json` | 管理者からその PC への「更新のお願い」`{key, version, by, at}`（その PC がその版になったら消える） |
 
 時刻はその PC の現地時刻 `YYYY-MM-DDTHH:MM:SS`。
@@ -131,14 +132,32 @@ DefectTrace では: `desktop/src/release.rs`・`distribute.rs`・`updater.rs`、
 | 問い合わせ | 答え |
 |---|---|
 | `GET /api/me` | `{me}`（2 章） |
-| `POST /api/heartbeat {left}` | `{me, nudge}`（nudge: この PC へのお願い。無ければ null） |
-| `GET /api/presence` | `{latest, distributed, at, ttlSec, historyDays, counts:{active, behind, all}, rows:[…history に active・version・lastAt・agoSec・behind], me}` |
+| `POST /api/heartbeat {left}` | `{me, nudge, blocked}`（nudge: この PC へのお願い・blocked: この PC の使用の禁止。無ければ null） |
+| `GET /api/presence` | `{latest, distributed, at, ttlSec, historyDays, counts:{active, behind, all}, rows:[…history に active・version・lastAt・agoSec・behind・blocked], named, me}`（counts に blocked も。named: 管理者を決めてあるか） |
 | `GET /api/presence/sessions?key&limit` | `{sessions:[{start, end, sec, version, key, login, pc, changedFrom}], historyDays}`（新しい順。版が変わった行に changedFrom） |
 | `POST /api/presence/forget {key}`・`/retention {days}`・`/prune`・`/nudge {key}` | 管理者だけ（それ以外は 403）。nudge は配る版（無ければ最新版）へのお願い |
+| `POST /api/presence/block {key, scope, term, reason}`・`/allow {id}` | 使用の禁止・許可（5.6）。管理者だけ |
 
 置き場に届かないときは `/api/me` と心拍は `{me}`（`shared: false`）を返して何も書かず、ほかは 503 と理由を返す。
 
 DefectTrace では: `desktop/src/presence.rs`、`desktop/src/app.rs` の `presence_api`。
+
+### 5.6 使用の禁止と許可
+
+管理者が、PC・人の DefectTrace の使用を止める・許す。LotScope の「切断」（書き込みを 5 分止める）の仕組み（1 つの相手に 1 つの印・理由・止めた人・
+期限・解く）を元にした。DefectTrace は共有のマスタを書かないので、書き込みではなく使うこと自体を止める。
+
+- 相手（scope）は 3 通り: `here`（その PC のその人）・`person`（その人のどの PC でも）・`pc`（その PC のだれでも）。
+- 期限（term）は `5m`・`1h`・`today`・`open`（許可するまで）。過ぎれば自然に使えるようになる。
+- 印には、止めた人・時・理由・期限を書く。許可しても印は残し、だれがいつ許したか（`allowedBy`・`allowedAt`）を足す。
+- 止められた PC は、次の心拍（最長 20 秒）で画面の代わりに断りの面（理由・止めた人・期限）を出す。心拍と更新は続け、許可されると元の画面に戻る。
+- 管理者は止められない。名簿に管理者を決めるまでは全員が管理者なので、だれも止められない（画面は「権限」の頁へ案内する）。
+- 止められた PC は写しを作業場所（`blocked.json`）に置く。共有に届かない間は写しに従う（回線を抜いて使い続けられないように）。
+- 壊れた印・読めない期限は「止めていない」とみなす。
+- **版 5.13.0 までの PC には効かない**（禁止の仕組みを持たないため）。先に更新してもらう。
+- 開いたまま止まっている PC は、表の状態を「禁止の画面」と出し、使用中の台数に数えない（`held`）。古い版の PC は印を読まずに使い続けるので「使用中」のまま、行と禁止する欄に「更新するまで効きません」と出す（`obeys`）。
+
+DefectTrace では: `desktop/src/access.rs`（決まり）、`desktop/ui/src/views/settings/access.rs`（止める欄）、`desktop/ui/src/views/desktop.rs`（断りの面）。
 
 ## 6. 各 PC の更新
 
@@ -177,7 +196,7 @@ DefectTrace では: `desktop/src/update.rs`・`install.rs`・`main.rs`、確か�
 | 頁 | 中身 |
 |---|---|
 | この PC | 名乗り（ログイン名・PC 名と出どころ・権限・版）、更新（開き直して更新）・ショートカット（何度でも作れる）、表示の初期値（初期化・管理者は決める／やめる）、この PC の使用の記録 |
-| 使用状況 | 数の札（最新版・使用中・要更新・記録）→ 絞り込み（すべて・使用中・要更新）→ PC の表（状態・PC 名・ログイン名・版と札・最後・回数と時間・操作）。要更新が上。操作は「更新を促す」「履歴」「記録を消す」を同じ位置に（無い物は場所だけ空ける）。促した PC には「お願い済み」 |
+| 使用状況 | 数の札（すべて・使用中・要更新・使用を禁止中。押すと絞り込み）→ PC の表（見出しを押すと並べ替え。状態・PC 名・ログイン名・版と札・最後・回数と時間・操作）。要更新が上。操作は「更新を促す」「履歴」「記録を消す」を同じ位置に（無い物は場所だけ空ける）。促した PC には「お願い済み」 |
 | 変換表 | 左に表の一覧（読み替える物・項目を足す物）、右に 1 つの表（名前・当て方 → 決まりの表 → 試す行）。当たった件数と、まだ表に無い値（押すと行になる）を表の中に出す。保存は下の帯（全員の PC に当たる）。中身は `DESKTOP.md` |
 | アプリの配布 | 段の帯（①版を置く ▸ ②配る版を選ぶ〔配っている版を大きく・次に配る版のボタン〕▸ ③各 PC がそろう〔台数の棒・残りにまとめて促す〕。下の 1 行は、置いている間の進み具合と結果）→ 版の表（状態・使っている PC の棒・操作。棒に指を乗せると PC の名前）→ 要更新の PC → 新しい PC へ → 配布の置き場（届いているか・読み直す）。**青いボタンは「次にすること」1 つだけ**（まだ配っていない新しい版があれば ②、無ければ ①） |
 | 使用の履歴 | 日ごとの使った PC の数（直近 14 日）→ PC で絞る → 表（日付・時刻・使った時間・PC・ログイン名・版。版が変わった行に「更新 前 → 後」）→ 記録を残す日数・古い記録を今すぐ整理 |
@@ -189,6 +208,7 @@ DefectTrace では: `desktop/src/update.rs`・`install.rs`・`main.rs`、確か�
 
 | 何を | どう |
 |---|---|
+| 使用の禁止と許可の決まり（相手・期限・写し・壊れた印） | `cargo test`（`desktop/src/access.rs`） |
 | 名乗り・鍵・使用状況の決まり（使い始め・要更新・掃除・消せない PC・鍵の確かめ） | `cargo test`（`desktop/src/presence.rs`） |
 | 配布の置き場の探し方・置く・配る・消す | `cargo test`（`release.rs`・`distribute.rs`） |
 | 本物の窓での更新の通し | `cd desktop && xvfb-run -a -s "-screen 0 1280x1024x24 -noreset" cargo xtask verify-update --exe target/debug/DefectTrace`（CI は Linux と Windows） |
@@ -201,6 +221,7 @@ DefectTrace では: `desktop/src/update.rs`・`install.rs`・`main.rs`、確か�
 | 作り | 窓は Rust・Tauri、中身は Python・Flask | 窓も画面（GPUI）も中身も Rust（exe だけ） |
 | 使用状況の置き場 | マスタの共有フォルダの `presence_tpa\` | 配布の置き場の `<アプリ>\shared\presence\` |
 | 権限 | 権限の表（4 段・マスタ編集の段） | `release_users`（管理者とそれ以外の 2 段） |
-| 切断（管理者がその PC の書き込みを止める） | あり（`<鍵>.revoke.json`） | なし（共有のマスタを書かないため） |
+| 止める仕組み | 切断（その PC の**書き込み**を 5 分止める。`<鍵>.revoke.json`） | 使用の禁止と許可（**使うこと自体**を、期限つき・許可するまで止める。5.6） |
+| 使用状況の表の並べ替え | なし | 見出しを押して並べ替え（PC ごとに覚える） |
 | 閉じる知らせ | 作ってあるが呼ばれていない（心拍の途切れで終わる） | 閉じるときに `left` を送る |
 | 版の置き方 | `<アプリ>\<版>` | `<アプリ>\versions\<版>`（前の形も読む） |

@@ -1995,7 +1995,7 @@ impl LotTable {
 
 /// 数を数として比べる字の並べ方（Intl.Collator の numeric: true に当たる）。
 /// 並べ替えの値（数に読めれば数・見えている字）。
-pub(super) type SortVal = (Option<f64>, String);
+pub(crate) type SortVal = (Option<f64>, String);
 
 pub(super) fn sort_val(t: &Table, c: &str, r: &Row) -> SortVal {
     let x = t.cell(c, r);
@@ -2004,7 +2004,7 @@ pub(super) fn sort_val(t: &Table, c: &str, r: &Row) -> SortVal {
 }
 
 /// 並べ替えの比べ方（数どうしは数で、ほかは自然な字の順。空欄はどちらの向きでも最後）。
-pub(super) fn sort_cmp(x: &SortVal, y: &SortVal, desc: bool) -> std::cmp::Ordering {
+pub(crate) fn sort_cmp(x: &SortVal, y: &SortVal, desc: bool) -> std::cmp::Ordering {
     use std::cmp::Ordering;
     if x.1.is_empty() && !y.1.is_empty() {
         return Ordering::Greater;

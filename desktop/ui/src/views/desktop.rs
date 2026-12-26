@@ -122,6 +122,8 @@ pub struct Answers {
     pub upd: Value,
     pub inst: Value,
     problems: Vec<Value>,
+    /// 前に届いた「使用の禁止」（写し。起動した瞬間から断りの面を出す）
+    blocked: Value,
 }
 
 impl Answers {
@@ -132,6 +134,7 @@ impl Answers {
             upd: get_or_empty(a, "/__desktop/update"),
             inst: get_or_empty(a, "/__desktop/install"),
             problems: get_or_empty(a, "/api/problems")["problems"].as_array().cloned().unwrap_or_default(),
+            blocked: get_or_empty(a, "/api/blocked")["blocked"].clone(),
         }
     }
 
@@ -281,6 +284,10 @@ pub struct DesktopBars {
     pub me: Value,
     nudge: Option<Value>,
     nudge_busy: bool,
+    /// 開発者がこの PC の使用を止めている（dt_core::access の印）。あれば shell が画面の代わりに断りの面を出す
+    pub blocked: Option<Value>,
+    /// 断りの面で「もう一度確かめる」を押した
+    asking: bool,
     /// ショートカットの帯を畳んだ（作った・たずねない）
     sc_done: bool,
     sc_busy: bool,
@@ -319,6 +326,8 @@ impl DesktopBars {
             me: Value::Null,
             nudge: None,
             nudge_busy: false,
+            blocked: Some(desk(cx).read(cx).now.blocked.clone()).filter(Value::is_object),
+            asking: false,
             sc_done: false,
             sc_busy: false,
             sc_result: None,
@@ -330,10 +339,124 @@ impl DesktopBars {
 
     fn on_beat(&mut self, r: Value, cx: &mut Context<Self>) {
         self.me = r["me"].clone();
+        self.blocked = Some(r["blocked"].clone()).filter(Value::is_object);
         let n = r["nudge"].clone();
         let later = n["at"].as_str().and_then(|at| pref::<i64>(cx, &format!("dt.nudge.later.{at}"))).unwrap_or(0);
         self.nudge = (n.is_object() && now_ms() >= later).then_some(n);
         cx.notify();
+    }
+
+    /// 心拍を待たずに、許可されたかを確かめる。
+    fn ask_again(&mut self, cx: &mut Context<Self>) {
+        self.asking = true;
+        cx.notify();
+        let t = api(cx).send(cx, "POST", "/api/heartbeat", json!({}));
+        cx.spawn(async move |this, cx| {
+            let r = t.await;
+            let _ = this.update(cx, |me, cx| {
+                me.asking = false;
+                if let Ok(r) = r {
+                    me.on_beat(r, cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// 断りの面（使用を止められている間、画面の代わりに出す）: 何が起きたか → だれが・いつまで・理由 → 次にできること。
+    pub fn cover(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let b = self.blocked.as_ref()?;
+        let s = |k: &str| b[k].as_str().unwrap_or("").to_string();
+        let or = |v: String, none: &str| if v.is_empty() { none.to_string() } else { v };
+        let row = |k: &'static str, v: String| {
+            div()
+                .flex()
+                .gap(u(14.))
+                .child(div().flex_none().w(u(72.)).text_color(rgb(pal::SUB)).child(k))
+                .child(div().flex_1().min_w_0().font_weight(FontWeight::SEMIBOLD).child(v))
+        };
+        let of = match b["scope"].as_str() {
+            Some("person") => format!("{} さんのすべての PC", s("login")),
+            Some("pc") => format!("この PC（{}）を使う全員", s("pc")),
+            _ => format!("この PC（{}）の {} さん", s("pc"), s("login")),
+        };
+        let now = dt_core::presence::now();
+        let ready = desk(cx).read(cx).now.ready();
+        Some(
+            div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(crate::keys::modal("blocked"))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(u(14.))
+                        .w(u(600.))
+                        .px(u(32.))
+                        .py(u(28.))
+                        .bg(rgb(pal::PANE))
+                        .border_1()
+                        .border_color(rgb(pal::LINE))
+                        .rounded(u(10.))
+                        .shadow_md()
+                        .text_size(u(14.))
+                        .child(div().text_size(u(20.)).font_weight(FontWeight::BOLD).child("DefectTrace の使用が禁止されています"))
+                        .child(div().text_color(rgb(pal::SUB)).child("開発者が許可すると、開いていた所にそのまま戻ります。"))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(u(8.))
+                                .px(u(16.))
+                                .py(u(14.))
+                                .rounded(u(8.))
+                                .bg(rgb(pal::SURFACE_2))
+                                .child(row("理由", or(s("reason"), "（書かれていません）")))
+                                .child(row("禁止した人", format!("{}（{}）", or(s("by"), "開発者"), when(&s("at")))))
+                                .child(row(
+                                    "いつまで",
+                                    if b["until"].is_string() {
+                                        crate::views::settings::access::left(b, now)
+                                    } else {
+                                        "開発者が許可するまで".into()
+                                    },
+                                ))
+                                .child(row("対象", of)),
+                        )
+                        .when(b["copy"] == true, |d| {
+                            d.child(div().text_color(rgb(pal::WARN_INK)).child(
+                                "⚠ 共有の置き場に届かないので、前に届いた指示で禁止しています。許可されていても、届くまでは戻りません。",
+                            ))
+                        })
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(u(10.))
+                                // 新しい版があれば、更新が先（禁止の訳の多くは版の古さ）。無ければ、確かめ直すのが先
+                                .children(ready.clone().map(|(v, down)| {
+                                    crate::widgets::btn_primary("blockUpdate", format!("↻ {v} {}", if down { "に戻す" } else { "に更新" }))
+                                        .on_click(move |_, w, cx| apply_update(format!("{v} に入れ替えるため、開き直しています…"), w, cx))
+                                }))
+                                .child({
+                                    let t = if self.asking { "確かめています…" } else { "もう一度確かめる" };
+                                    if ready.is_some() { btn("blockAsk", t) } else { crate::widgets::btn_primary("blockAsk", t) }
+                                        .on_click(cx.listener(|me, _, _, cx| me.ask_again(cx)))
+                                })
+                                .child(
+                                    btn("blockQuit", "アプリを閉じる")
+                                        .on_click(|_, _, cx| api(cx).send(cx, "POST", "/__desktop/shutdown", json!({})).detach()),
+                                )
+                                .child(div().text_size(u(fs::SM)).text_color(rgb(pal::SUB)).child("20 秒ごとに自動でも確かめます")),
+                        ),
+                )
+                .into_any_element(),
+        )
     }
 
     fn set_problems(&mut self, p: Vec<Value>, cx: &mut Context<Self>) {
@@ -632,6 +755,9 @@ pub fn scenes() -> Vec<Scene> {
             },
             settle_ms: 400,
         },
+        // 開発者が、この PC の使用を止めた（心拍の答えに blocked がある形）・共有に届かず写しで止めている
+        Scene { name: "blocked", run: |_, cx| demo_blocked(false, cx), settle_ms: 300 },
+        Scene { name: "blocked-copy", run: |_, cx| demo_blocked(true, cx), settle_ms: 300 },
         // 管理者からの更新のお願いの帯（心拍の答えに nudge がある形）
         Scene {
             name: "update-nudge",
@@ -645,6 +771,15 @@ pub fn scenes() -> Vec<Scene> {
             settle_ms: 300,
         },
     ]
+}
+
+fn demo_blocked(copy: bool, cx: &mut App) {
+    views(cx).desktop_bars.update(cx, |b, cx| {
+        b.blocked =
+            Some(json!({"scope": "here", "login": "ito", "pc": "検査PC-01", "by": "maint", "at": "2026-10-26T08:45:00", "until": null,
+            "reason": "MAP の位置がずれる版のため。4.6.0 に更新してから使ってください", "copy": copy}));
+        cx.notify();
+    });
 }
 
 #[cfg(test)]

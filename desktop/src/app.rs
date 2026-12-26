@@ -813,6 +813,12 @@ impl App {
             ("POST", "/api/findlot") => Ok(Reply::json(&self.find_lot(&b))),
             ("POST", "/api/lotcols") => Ok(Reply::json(&crate::lotlist::columns(self, &strs(&b["paths"])))),
             ("POST", "/api/lotrows") => Ok(self.lot_rows(&b)),
+            // 起動した瞬間: 前に届いた「使用の禁止」（写しだけを見る。共有へは行かない）
+            ("GET", "/api/blocked") => {
+                let w = self.cfg.who_with(&[]);
+                let b = crate::access::from_copy(&self.cfg.home, &w.login, &w.pc, crate::presence::now());
+                Ok(Reply::json(&json!({"blocked": b})))
+            }
             (m, p) if p == "/api/me" || p == "/api/heartbeat" || p.starts_with("/api/presence") => self.presence_api(m, p, &a, &b),
             ("POST", "/api/open") => self.open(&b),
             ("GET", "/api/status") => self.status(&a),
@@ -867,7 +873,7 @@ impl App {
     }
 
     /// だれが・どの PC で・どの版か（GET /api/me）、心拍（POST /api/heartbeat {left}）、使用状況（GET /api/presence）、
-    /// 使用の履歴（GET /api/presence/sessions?key&limit）、管理（開発者だけ: POST /api/presence/{forget {key}|retention {days}|prune}）。
+    /// 使用の履歴（GET /api/presence/sessions?key&limit）、管理（開発者だけ: POST /api/presence/{block {key, scope, term, reason}|allow {id}|forget {key}|retention {days}|prune}）。
     /// 置き場は共有の置き場の presence（program/docs/APP-MANAGEMENT.md）。届かなければ shared: false で答え、何も書かない。
     fn presence_api(&self, method: &str, path: &str, a: &Args, b: &Value) -> R {
         use crate::presence as pr;
@@ -878,11 +884,20 @@ impl App {
         let me = json!({"login": who.login, "pc": who.pc, "pcSource": who.pc_source, "developer": who.developer, "version": version,
                         "key": pr::key(&who.login, &who.pc), "shared": dir.is_some()});
         let fail = |e: String| Reply::error(400, &e);
-        let need_dev =
-            || if who.developer { Ok(()) } else { Err(Reply::error(403, "使用状況の記録を消せるのは開発者だけです")) };
-        let Some(dir) = dir else {
+        let code = |(c, e): (u16, String)| Reply::error(c, &e);
+        // この PC の使用が止められているか（共有に届かない間は、前に届いた指示の写し）
+        let blocked = || crate::access::mine(&self.cfg.home, dir.as_deref(), &who, pr::now());
+        let need_dev = || {
+            if who.developer {
+                Ok(())
+            } else {
+                Err(Reply::error(403, "使用状況の管理（使用の禁止と許可・更新のお願い・記録の整理）は、開発者だけができます"))
+            }
+        };
+        let Some(dir) = dir.as_ref() else {
             return match (method, path) {
-                ("GET", "/api/me") | ("POST", "/api/heartbeat") => Ok(Reply::json(&json!({"me": me}))),
+                ("GET", "/api/me") => Ok(Reply::json(&json!({"me": me}))),
+                ("POST", "/api/heartbeat") => Ok(Reply::json(&json!({"me": me, "blocked": blocked()}))),
                 _ => Err(Reply::error(
                     503,
                     "共有の置き場に届きません（使用状況は、配布の置き場の DefectTrace\\shared\\presence に記録します）",
@@ -894,39 +909,49 @@ impl App {
             ("GET", "/api/me") => Ok(Reply::json(&json!({"me": me}))),
             ("POST", "/api/heartbeat") => {
                 let m = pr::Me { login: &who.login, pc: &who.pc, version, developer: who.developer };
-                let k = self.session.beat(&dir, &m, t, b["left"].as_bool().unwrap_or(false)).map_err(fail)?;
-                Ok(Reply::json(&json!({"me": me, "nudge": pr::my_nudge(&dir, &k, version)})))
+                let k = self.session.beat(dir, &m, t, b["left"].as_bool().unwrap_or(false)).map_err(fail)?;
+                Ok(Reply::json(&json!({"me": me, "nudge": pr::my_nudge(dir, &k, version), "blocked": blocked()})))
             }
             ("GET", "/api/presence") => {
-                let mut v = pr::fleet(&dir, shared.as_deref().and_then(pr::distributed).as_deref(), t);
+                let mut v = pr::fleet(dir, shared.as_deref().and_then(pr::distributed).as_deref(), t);
+                // 開発者をまだ決めていないと、だれの使用も禁止できない（画面が押す前に知らせる）
+                v["named"] = json!(!who.users.is_empty());
                 v["me"] = me;
                 Ok(Reply::json(&v))
             }
             ("GET", "/api/presence/sessions") => {
                 let limit = a.get("limit").and_then(|s| s.parse().ok()).unwrap_or(300usize).min(5000);
-                Ok(Reply::json(&json!({"sessions": pr::sessions(&dir, a.get("key"), limit), "historyDays": pr::history_days(&dir)})))
+                Ok(Reply::json(&json!({"sessions": pr::sessions(dir, a.get("key"), limit), "historyDays": pr::history_days(dir)})))
             }
             ("POST", "/api/presence/forget") => {
                 need_dev()?;
-                pr::forget(&dir, b["key"].as_str().unwrap_or(""), t).map(|_| Reply::json(&json!({"ok": true}))).map_err(fail)
+                pr::forget(dir, b["key"].as_str().unwrap_or(""), t).map(|_| Reply::json(&json!({"ok": true}))).map_err(fail)
             }
             ("POST", "/api/presence/retention") => {
                 need_dev()?;
-                pr::set_history_days(&dir, b["days"].as_i64().unwrap_or(0), &who.login)
+                pr::set_history_days(dir, b["days"].as_i64().unwrap_or(0), &who.login)
                     .map(|d| Reply::json(&json!({"historyDays": d})))
                     .map_err(fail)
             }
             ("POST", "/api/presence/nudge") => {
                 need_dev()?;
                 let want =
-                    shared.as_deref().and_then(pr::distributed).or_else(|| pr::fleet(&dir, None, t)["latest"].as_str().map(str::to_string));
-                pr::nudge(&dir, b["key"].as_str().unwrap_or(""), want.as_deref().unwrap_or(""), &who.login, t)
+                    shared.as_deref().and_then(pr::distributed).or_else(|| pr::fleet(dir, None, t)["latest"].as_str().map(str::to_string));
+                pr::nudge(dir, b["key"].as_str().unwrap_or(""), want.as_deref().unwrap_or(""), &who.login, t)
                     .map(|v| Reply::json(&v))
                     .map_err(fail)
             }
+            ("POST", "/api/presence/block") => {
+                need_dev()?;
+                crate::access::block(dir, b, &who, t).map(|v| Reply::json(&v)).map_err(code)
+            }
+            ("POST", "/api/presence/allow") => {
+                need_dev()?;
+                crate::access::allow(dir, b["id"].as_str().unwrap_or(""), &who, t).map(|v| Reply::json(&v)).map_err(code)
+            }
             ("POST", "/api/presence/prune") => {
                 need_dev()?;
-                Ok(Reply::json(&json!({"removed": pr::prune_all(&dir, t)})))
+                Ok(Reply::json(&json!({"removed": pr::prune_all(dir, t)})))
             }
             _ => Err(Reply::error(404, "not found")),
         }
