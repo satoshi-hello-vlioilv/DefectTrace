@@ -48,6 +48,8 @@ pub fn rows_as_stored(b: &[u8]) -> std::borrow::Cow<'_, [u8]> {
 }
 
 /// 無圧縮の BMP（1・4・8 ビットのパレット、16・24・32 ビット）を読む。読めない形は None。
+/// 頭の大きさ（幅・高さ・ビット数）は信じない: 画素がファイルに足りるかを確かめてから場所を取る（壊れた頭で何 TB も取ろうとすると、
+/// メモリを取れずに窓ごと落ちる。異常終了〈panic〉と違い、guard では受け止められない）。
 pub fn decode_bmp(b: &[u8]) -> Option<Raster> {
     if b.get(..2)? != b"BM" {
         return None;
@@ -58,12 +60,13 @@ pub fn decode_bmp(b: &[u8]) -> Option<Raster> {
     let hraw = le32(b, 22)? as i32;
     let bits = le16(b, 28)? as usize;
     let comp = le32(b, 30)?;
-    if w <= 0 || hraw == 0 || !(comp == 0 || (comp == 3 && (bits == 16 || bits == 32))) {
+    if w <= 0 || hraw == 0 || !matches!(bits, 1 | 4 | 8 | 16 | 24 | 32) || !(comp == 0 || (comp == 3 && (bits == 16 || bits == 32))) {
         return None;
     }
     let (w, h, top_down) = (w as usize, hraw.unsigned_abs() as usize, hraw < 0);
     let stride = (w * bits).div_ceil(32) * 4;
-    if b.len() < off + stride * (h - 1) + (w * bits).div_ceil(8) {
+    let need = stride.checked_mul(h - 1)?.checked_add(off)?.checked_add((w * bits).div_ceil(8))?;
+    if b.len() < need {
         return None;
     }
     let row = |y: usize| -> &[u8] {
@@ -240,6 +243,31 @@ pub mod tests {
         }
         b.extend(px);
         b
+    }
+
+    /// 頭の壊れた BMP は、場所を取る前に断る（2026-12 のセキュリティの確かめ: 何 TB も取ろうとして窓ごと落ちた）
+    #[test]
+    fn a_broken_header_is_refused_before_taking_memory() {
+        let head = |w: i32, h: i32, bits: u16| {
+            let mut b = bmp8(4, 4, |_, _| 9);
+            b[18..22].copy_from_slice(&w.to_le_bytes());
+            b[22..26].copy_from_slice(&h.to_le_bytes());
+            b[28..30].copy_from_slice(&bits.to_le_bytes());
+            b
+        };
+        assert!(decode_bmp(&head(4, 4, 8)).is_some());
+        for (w, h, bits) in [
+            (4, 4, 0),
+            (1 << 20, 1 << 20, 0),
+            (i32::MAX, 1 << 30, 0),
+            (i32::MAX, i32::MIN, 32),
+            (1 << 28, 1 << 23, 60000),
+            (4, 4, 3),
+            (65_000, 65_000, 8),
+        ] {
+            assert!(decode_bmp(&head(w, h, bits)).is_none(), "{w}x{h} {bits}");
+            assert!(decode(&head(w, h, bits)).is_err(), "{w}x{h} {bits}");
+        }
     }
 
     #[test]

@@ -36,13 +36,21 @@ pub fn num_text(v: f64) -> String {
     }
 }
 
-/// CSV（BOM 付き・どの欄も "…" でくくる・行は CRLF）。
+/// Excel が CSV を開くとき、式として動かす字か（`=`・`@` で始まる、`+`・`-` で始まって字か括弧を含み、数でない）。
+/// くくっていても式になる。負の数（-3.5・-1,234）・日付・「-」だけの欄は、そのまま。
+fn runs_as_formula(v: &str) -> bool {
+    match v.trim_start().chars().next() {
+        Some('=' | '@' | '＝' | '＠') => true,
+        Some('+' | '-') => v.contains(|c: char| c.is_alphabetic() || c == '(') && v.trim().parse::<f64>().is_err(),
+        _ => false,
+    }
+}
+
+/// CSV（BOM 付き・どの欄も "…" でくくる・行は CRLF）。式として動く字は、頭に「'」を付けて字のまま出す
+/// （中身は品質データなど外から来た字。xlsx は字の型で書くので要らない）。
 pub fn csv(rows: &[Vec<String>]) -> Vec<u8> {
-    let body = rows
-        .iter()
-        .map(|r| r.iter().map(|v| format!("\"{}\"", v.replace('"', "\"\""))).collect::<Vec<_>>().join(","))
-        .collect::<Vec<_>>()
-        .join("\r\n");
+    let cell = |v: &String| format!("\"{}{}\"", if runs_as_formula(v) { "'" } else { "" }, v.replace('"', "\"\""));
+    let body = rows.iter().map(|r| r.iter().map(cell).collect::<Vec<_>>().join(",")).collect::<Vec<_>>().join("\r\n");
     format!("\u{feff}{body}").into_bytes()
 }
 
@@ -86,6 +94,17 @@ mod tests {
     fn csv_quotes_every_cell_with_bom_and_crlf() {
         let b = csv(&[vec!["a".into(), "b\"c".into()], vec!["1".into(), "".into()]]);
         assert_eq!(b, "\u{feff}\"a\",\"b\"\"c\"\r\n\"1\",\"\"".as_bytes());
+    }
+
+    /// Excel で式として動く字は字のまま出し、数・日付・ふつうの字は変えない（2026-12 のセキュリティの確かめ）
+    #[test]
+    fn csv_never_carries_a_formula() {
+        for v in ["=1+1", "@SUM(A1)", "+cmd|' /C calc'!A0", "-SUM(A1)", " =1", "\t=1", "＝1"] {
+            assert_eq!(csv(&[vec![v.into()]]), format!("\u{feff}\"'{v}\"").into_bytes(), "{v}");
+        }
+        for v in ["-3.5", "-1,234", "+0.2", "1e-5", "-1E+3", "-", "---", "2026-12-26", "L7150C0", "a=b", "'x", ""] {
+            assert_eq!(csv(&[vec![v.into()]]), format!("\u{feff}\"{v}\"").into_bytes(), "{v}");
+        }
     }
 
     #[test]

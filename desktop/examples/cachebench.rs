@@ -177,6 +177,7 @@ fn sweep_ms(root: &Path, files: usize) -> (f64, f64) {
     let _ = std::fs::remove_dir_all(root);
     let per = files / 30;
     for l in 0..30 {
+        housekeep::touch(&root.join(format!("lot{l}")), housekeep::now_secs()); // 印のあるフォルダだけを数える（housekeep::scan）
         for c in 0..(per / 100).max(1) {
             let d = root.join(format!("lot{l}")).join("g").join(format!("cab{c}"));
             std::fs::create_dir_all(&d).unwrap();

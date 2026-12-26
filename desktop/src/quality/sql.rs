@@ -260,7 +260,8 @@ pub fn connect_ro(path: &Path) -> Result<Connection, String> {
 /// SQL の中で使う関数（CStr・Val・ToDate・SortKey）を入れる
 pub fn add_functions(c: &Connection) -> Result<(), String> {
     let det = FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC;
-    let add = |name: &str, n: i32, f: fn(&Context<'_>) -> rusqlite::Result<Sql>| c.create_scalar_function(name, n, det, f).map_err(sql_err);
+    let add =
+        |name: &str, n: i32, f: fn(&mut Context<'_>) -> rusqlite::Result<Sql>| c.create_scalar_function(name, n, det, f).map_err(sql_err);
     add("CStr", 1, |ctx| Ok(Sql::Text(cell_text(ctx.get_raw(0)).unwrap_or_default())))?;
     add("Val", 1, |ctx| Ok(Sql::Real(val(&cell_text(ctx.get_raw(0)).unwrap_or_default()))))?;
     add("ToDate", 1, |ctx| Ok(cell_text(ctx.get_raw(0)).and_then(|s| to_date(&s)).map(Sql::Text).unwrap_or(Sql::Null)))?;

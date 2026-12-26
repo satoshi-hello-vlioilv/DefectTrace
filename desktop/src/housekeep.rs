@@ -7,6 +7,7 @@
 //!   ④ 量が max_bytes を超えたら low_water（上限の割合）まで下げる（上限すれすれで毎回消して作り直すのを避ける）。
 //!   このとき 1 度しか開いていないロットから消し、2 度以上開いた（使い回している）ロットは後回しにする（protect_reused）
 //! - いつ: 起動の少し後・ロットを開いたとき（10 分空ける）・1 時間ごと（Images が回す）。設定の画面の「今すぐ片付ける」も
+//! - 消すのは、このアプリがロットのために作ったフォルダだけ（ours）。置き場にほかの物が入っていても触らない
 //! - 量は片付けのときだけ数える（ファイルの大きさの合計）。画像を出す流れは止めない
 //!
 //! 測る道具: `cargo run --release --example cachebench`（使い方の流れを真似て、溜まる量・作り直し・片付けの時間を比べる）
@@ -127,15 +128,26 @@ pub fn size_of(dir: &Path) -> u64 {
     total
 }
 
-/// 置き場のロットのフォルダを数える
+/// このアプリがロットのために作ったフォルダか: 使った印があるか、印を書く前の版で作った名前（`<設備>_YYYY_MM_DD_hh_mm_ss`）。
+/// 置き場（設定 cache_dir）は利用者が書けるので、ほかの物が入ったフォルダを指していても、それは数えず、消さない。
+fn ours(dir: &Path) -> bool {
+    let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let stamp: Vec<&str> = name.rsplitn(7, '_').collect(); // 秒・分・時・日・月・年・設備
+    let lot = stamp.len() == 7
+        && stamp[..6].iter().enumerate().all(|(i, s)| s.len() == if i == 5 { 4 } else { 2 } && s.bytes().all(|b| b.is_ascii_digit()));
+    lot || dir.join(MARK).is_file()
+}
+
+/// 置き場のロットのフォルダを数える（このアプリが作った物だけ）
 pub fn scan(root: &Path) -> Vec<Item> {
     std::fs::read_dir(root)
         .into_iter()
         .flatten()
         .flatten()
         .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
-        .map(|e| {
-            let p = e.path();
+        .map(|e| e.path())
+        .filter(|p| ours(p))
+        .map(|p| {
             let (used, opens) = used_of(&p);
             Item { bytes: size_of(&p), used, opens, path: p }
         })
@@ -278,6 +290,25 @@ mod tests {
         assert_eq!(names(&items, plan(&items, &pol(0, 0, 2), now, &keep)), ["old"]);
         // 量: 開いている 900MB は消せないので、消せる物を古い順に消しても届かなければそこまで
         assert_eq!(names(&items, plan(&items, &pol(500, 0, 0), now, &keep)), ["old", "mid", "new"]);
+    }
+
+    /// 置き場に、ほかの物が入ったフォルダを指しても消さない（2026-12 のセキュリティの確かめで見つけた）
+    #[test]
+    fn sweep_never_touches_folders_it_did_not_make() {
+        let root = std::env::temp_dir().join(format!("dt-housekeep-ours-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for n in ["大事な書類", "2024_01", "写真_2024_1_1_0_0_0", "LS3_2026_10_25_22_03_53", "x_custom-lot"] {
+            std::fs::create_dir_all(root.join(n)).unwrap();
+            std::fs::write(root.join(n).join("a.txt"), "x").unwrap();
+        }
+        std::fs::write(root.join("x_custom-lot").join(MARK), "1 1").unwrap();
+        // どれも古い（60 日後に片付ける）
+        let r = sweep(&root, &pol(1, 30, 1), now_secs() + 60 * DAY, &|_| false);
+        assert_eq!((r.removed, r.failed), (2, 0), "印の無い古いロットの名前と、印のある物だけ");
+        for n in ["大事な書類", "2024_01", "写真_2024_1_1_0_0_0"] {
+            assert!(root.join(n).join("a.txt").is_file(), "{n} は残す");
+        }
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

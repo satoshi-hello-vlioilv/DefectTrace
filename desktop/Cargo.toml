@@ -1,6 +1,6 @@
 [package]
 name = "defecttrace-desktop"
-version = "5.12.0"
+version = "5.12.1"
 description = "DefectTrace（検査計画像ビュワー）の中身（検査データ・画像・解析・更新と配布）"
 edition = "2021"
 rust-version = "1.100"
@@ -35,8 +35,8 @@ subsetter = { version = "0.2", default-features = false }
 ttf-parser = "0.25"
 # 画像のコピー・保存（src/report/raster.rs）: 紙面と同じ物を絵にする（字の輪郭・線を塗る。GPUI の依存にもある版で、新しい箱は増えない）
 tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd"] }
-# 品質データ（共有の .sqlite3 を手元へ写して読む。src/quality。LotScope と同じ版・同じ作り: SQLite を exe に組み込み、SQL の中で使う関数を足す）
-rusqlite = { version = "0.37", features = ["bundled", "functions"] }
+# 品質データ（共有の .sqlite3 を手元へ写して読む。src/quality。LotScope と同じ作り: SQLite を exe に組み込み、SQL の中で使う関数を足す。版は弱点の直しに合わせて上げる）
+rusqlite = { version = "0.44", features = ["bundled", "functions"] }
 # Parquet の品質・実績のデータ（src/quality/parquet.rs。LotScope と同じ版・同じ圧縮: 同じファイルが 2 つのアプリで同じ字に見える）
 parquet = { version = "=60.2.0", default-features = false, features = ["arrow", "snap", "zstd", "lz4", "flate2", "flate2-zlib-rs", "brotli"] }
 arrow-array = "=60.2.0"
