@@ -641,7 +641,8 @@ impl MainView {
         let m = model(cx).read(cx);
         let name = match (m.mode, m.view) {
             (Mode::Calc, _) => "計算",
-            (Mode::Images, View::Grid | View::Compare) => "画像",
+            (Mode::Images, View::Grid) => "画像",
+            (Mode::Images, View::Compare) => "比較",
             (Mode::Images, View::Map) => "MAP",
             (Mode::Images, _) => "候補",
             _ => "表",
