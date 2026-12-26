@@ -5,6 +5,7 @@
 //! - 作業実績・品質異常で見るデータ（1 つだけ。数は出さない）
 
 use super::*;
+use crate::keys::{KeySpot, Spot};
 
 /// 前に選んだ設備の覚え（ロット表）と、その数
 const P_RECENT: &str = "workRecent";
@@ -141,7 +142,8 @@ impl LotTable {
     fn mach_chip(&self, id: String, it: &Item, on: bool, cx: &mut Context<Self>) -> Stateful<Div> {
         let k = it.id.clone();
         let max = if it.n.is_some() { self.lots.len() } else { 0 };
-        chip(SharedString::from(id), it, on, max).on_click(cx.listener(move |me, _, _, cx| me.mach_pick(&k, cx)))
+        let id = SharedString::from(id);
+        chip(id.clone(), it, on, max).key_spot(id, Spot::default().on(on)).on_click(cx.listener(move |me, _, _, cx| me.mach_pick(&k, cx)))
     }
 
     /// 選ぶ所を開く・閉じるボタン（作業実績では、いま見ている工程の名前）

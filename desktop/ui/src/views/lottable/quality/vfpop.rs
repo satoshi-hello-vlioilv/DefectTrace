@@ -234,6 +234,7 @@ impl LotTable {
                         ops_list.push(
                             div()
                                 .id(SharedString::from(format!("qvg:{i}:{j}")))
+                                .key_spot(SharedString::from(format!("qvg:{i}:{j}")), Spot::default())
                                 .px(u(8.))
                                 .pt(u(6.))
                                 .text_size(u(fs::XS))

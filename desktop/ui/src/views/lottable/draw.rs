@@ -22,6 +22,7 @@ impl LotTable {
                             .child(
                                 div()
                                     .id(("lvScope", i))
+                                    .key_spot(("lvScope", i), Spot::default())
                                     .px(u(2.))
                                     .text_color(rgb(pal::ACC))
                                     .underline()

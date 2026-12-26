@@ -6,6 +6,7 @@
 
 use super::super::vfilter::{self, is_text_op, no_value_op, op_group, op_label, rel_unit};
 use super::*;
+use crate::keys::{KeySpot, Spot};
 use crate::widgets::{checkbox, select_box, select_list, select_opt, Tone};
 use gpui::{canvas, ElementId, StyleRefinement};
 
@@ -116,8 +117,10 @@ fn badge(text: &str, lock: bool) -> Div {
 
 /// 小窓の中の項目（題と小さな説明。LotScope の fb-cond-acts の button）
 fn act_item(id: impl Into<ElementId>, title: impl Into<SharedString>, note: impl Into<SharedString>, on: bool) -> Stateful<Div> {
+    let id = id.into();
     div()
-        .id(id)
+        .id(id.clone())
+        .when(on, |d| d.key_spot(id, Spot::default()))
         .flex()
         .flex_col()
         .px(u(12.))
@@ -162,6 +165,7 @@ impl LotTable {
                 items.push(
                     div()
                         .id(SharedString::from(format!("qsg:{k}:{i}")))
+                        .key_spot(SharedString::from(format!("qsg:{k}:{i}")), Spot::default())
                         .px(u(8.))
                         .pt(u(6.))
                         .pb(u(2.))
@@ -503,6 +507,7 @@ impl LotTable {
             list = list.child(
                 div()
                     .id(("qTok", i))
+                    .key_spot(("qTok", i), Spot::default())
                     .px(u(14.))
                     .py(u(4.))
                     .cursor_pointer()
@@ -1071,6 +1076,7 @@ impl LotTable {
                     .child(
                         div()
                             .id(("qOn", i))
+                            .key_spot(("qOn", i), Spot::default())
                             .flex_none()
                             .cursor_pointer()
                             .tooltip(tip(if f.off {

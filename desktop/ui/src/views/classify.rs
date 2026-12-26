@@ -720,6 +720,7 @@ impl ClassifyView {
             Some(
                 div()
                     .id(SharedString::from(format!("cls-sh-{gid}")))
+                    .key_spot(SharedString::from(format!("cls-sh-{gid}")), Spot::default())
                     .tooltip(tip(format!("全員で使うグループ。だれでも見本を足し、直せます{by}")))
                     .child(crate::views::filters::scope_badge("share"))
                     .into_any_element(),
@@ -934,6 +935,7 @@ impl Render for ClassifyView {
             .when(self.busy, |d| d.child(div().flex_1()).child(sub("割り出し中…")));
         let add = div()
             .id("cls-add")
+            .key_spot("cls-add", Spot::default())
             .px(u(8.))
             .py(u(4.))
             .rounded(u(6.))

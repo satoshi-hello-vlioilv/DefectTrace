@@ -23,6 +23,8 @@ use std::sync::Arc;
 
 /// 表示列の窓の状態。
 pub(super) struct Panel {
+    /// 開いたばかり（次に描くとき、F2・Delete などのキーをこの窓で受けるようにする）
+    grab: bool,
     chip: String,
     q: String,
     pub(super) focus: Option<String>,
@@ -44,6 +46,7 @@ impl LotTable {
         let first = t.visible(&t.all_columns(), &self.lot_col).into_iter().next();
         self.drop_inputs("lc:");
         self.panel = Some(Panel {
+            grab: true,
             chip: String::new(),
             q: String::new(),
             focus: first,
@@ -83,12 +86,7 @@ impl LotTable {
         self.inputs.values().any(|(i, _)| i.read(cx).focus_handle(cx).is_focused(window))
     }
 
-    /// 表示列の窓の並びが、矢印を自分で受けるか（上に小窓を重ねているときは、小窓が受ける）。
-    pub fn takes_arrows(&self) -> bool {
-        self.panel.as_ref().is_some_and(|p| p.menu.is_none()) && self.ask.is_none() && self.fx.is_none()
-    }
-
-    /// 一覧のキー（LotScope と同じ）: ↑↓ 選ぶ・Alt+↑↓ 並びを動かす・F2 表示名を直す・Delete 作った列を消す。
+    /// 一覧のキー（LotScope と同じ。↑↓ で選ぶのは共通の仕組み keys.rs）: Alt+↑↓ 並びを動かす・F2 表示名を直す・Delete 作った列を消す。
     /// 字を打っている欄があるときは何もしない（欄の字の消し・動きを奪わない）
     pub(super) fn panel_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if self.panel.is_none() || self.ask.is_some() || self.fx.is_some() {
@@ -103,19 +101,6 @@ impl LotTable {
         let k = &e.keystroke;
         match (k.key.as_str(), k.modifiers.alt) {
             ("up" | "down", true) => self.move_cols(&picked, if k.key == "up" { "up" } else { "down" }, cx),
-            ("up" | "down", false) => {
-                let list = self.list_cols();
-                let at = focus.as_ref().and_then(|c| list.iter().position(|x| x == c));
-                let next = match (at, k.key.as_str()) {
-                    (None, _) => 0,
-                    (Some(i), "up") => i.saturating_sub(1),
-                    (Some(i), _) => (i + 1).min(list.len().saturating_sub(1)),
-                };
-                if let (Some(c), Some(p)) = (list.get(next).cloned(), &mut self.panel) {
-                    p.focus = Some(c.clone());
-                    p.sel = vec![c];
-                }
-            }
             ("f2", _) => {
                 if let Some((i, _)) = focus.and_then(|c| self.inputs.get(&format!("lc:inl:{c}"))) {
                     i.update(cx, |s, cx| s.focus(window, cx));
@@ -535,7 +520,9 @@ impl LotTable {
     // ---------------------------------------------------------------- 描く
 
     pub(super) fn render_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        self.panel.as_ref()?;
+        if std::mem::take(&mut self.panel.as_mut()?.grab) {
+            window.focus(&self.focus, cx);
+        }
         let t = self.table();
         let rows = self.rows_all();
         let all = t.ordered(&t.all_columns(), &self.lot_col);
@@ -597,6 +584,7 @@ impl LotTable {
             chips = chips.child(
                 div()
                     .id(SharedString::from(format!("chip:{k}")))
+                    .key_spot(SharedString::from(format!("chip:{k}")), Spot::default())
                     .px(u(10.))
                     .py(u(2.))
                     .rounded(u(12.))
@@ -788,6 +776,7 @@ impl LotTable {
                         .child(
                             div()
                                 .id(("ps", i))
+                                .key_spot(("ps", i), Spot::default())
                                 .px(u(8.))
                                 .py(u(2.))
                                 .cursor_pointer()
@@ -915,8 +904,18 @@ impl LotTable {
         let sel_now = self.panel.as_ref().map(|p| p.sel.clone()).unwrap_or_default();
         let drag_cols = if selected && sel_now.len() > 1 { sel_now } else { vec![c.to_string()] };
         let label = if drag_cols.len() > 1 { format!("{} 列", drag_cols.len()) } else { t.label(c).to_string() };
+        let (me, own) = (cx.entity().downgrade(), c.to_string());
+        let spot = Spot::default().on(focused).follow().run(move |_, cx| {
+            let _ = me.update(cx, |this, cx| {
+                if let Some(p) = &mut this.panel {
+                    p.sel = vec![own.clone()];
+                }
+                this.focus_row(&own, cx);
+            });
+        });
         div()
             .id(SharedString::from(format!("lc:{c}")))
+            .key_spot(SharedString::from(format!("lc:{c}")), spot)
             .flex()
             .flex_none()
             .items_center()
@@ -1023,6 +1022,12 @@ impl LotTable {
         } else {
             p.sel = vec![c.into()];
         }
+        self.focus_row(c, cx);
+    }
+
+    /// 右の欄で直す列を c にする（書きかけの欄は、列ごとに作り直す）。
+    fn focus_row(&mut self, c: &str, cx: &mut Context<Self>) {
+        let Some(p) = &mut self.panel else { return };
         if p.focus.as_deref() != Some(c) {
             p.focus = Some(c.into());
             self.drop_inputs("lc:name:");

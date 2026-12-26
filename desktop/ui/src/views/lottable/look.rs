@@ -5,6 +5,7 @@
 
 use super::columns::{Look, Overflow, FREEZE_MAX, GAPS, LINE_H, OVERFLOWS, PACKS, PAD_DEFAULT, PAD_MAX};
 use super::*;
+use crate::keys::{KeySpot, Spot};
 use gpui::{Anchor, ScrollHandle, Subscription};
 use gpui_component::slider::{SliderEvent, SliderState};
 
@@ -229,6 +230,7 @@ impl LotTable {
             let label = if i + 1 == fz { format!("📌 {name}") } else { name.clone() };
             let b = div()
                 .id(SharedString::from(format!("lkFz{}", i + 1)))
+                .key_spot(SharedString::from(format!("lkFz{}", i + 1)), Spot::default())
                 .px(u(8.))
                 .h(u(26.))
                 .flex()

@@ -685,6 +685,7 @@ impl TreeView {
                             d.child(
                                 div()
                                     .id("dnimg")
+                                    .key_spot("dnimg", Spot::default())
                                     .tooltip(tip("画像なしのロット数（確かめる画像なし）"))
                                     .child(flag(format!("画像なし {nimg}"), Tone::Plain)),
                             )
@@ -919,6 +920,7 @@ impl TreeView {
         };
         let go = div()
             .id("findAll")
+            .key_spot("findAll", Spot::default())
             .flex()
             .items_center()
             .gap(u(6.))

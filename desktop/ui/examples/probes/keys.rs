@@ -55,6 +55,27 @@ const CASES: &[Case] = &[
     ("値で絞る並び", "quality-values", None, UD),
     ("絞り込みの並び", "filter-pick", None, &[("down", "")]),
     ("計算の列の並び", "calc-columns", None, UD),
+    ("項目の小窓", "pin-edit", None, UD),
+    ("設備を選ぶ小窓", "hist-pick", None, UD),
+    ("設備を選ぶ小窓（作業実績）", "work-pick", None, UD),
+    ("配置の窓", "layout-menu", None, UD),
+    ("ブロックの配置の並び", "layout-block-menu", None, UD),
+    ("仕分けの共有の小窓", "classify-share", None, UD),
+    ("項目を足す（データ項目の置く先）", "data-items-pick", None, UD),
+    ("計算の列の窓", "list-fx", None, UD),
+    ("条件付きの窓", "list-rule", None, UD),
+    ("表示の設定（一覧の項目）", "list-cfg", None, UD),
+    ("ロット表の見出しの並び", "lot-table-menu", None, UD),
+    ("まとめ方の小窓", "lot-group", None, UD),
+    ("プリセットの小窓", "quality-preset", None, UD),
+    ("条件の小窓", "quality-cond", None, UD),
+    ("条件を作る小窓", "quality-build", None, UD),
+    ("表の見せ方の小窓", "quality-look", None, UD),
+    ("列で絞る小窓", "quality-modal", None, UD),
+    ("権限", "settings-roles", None, UD),
+    ("使用の履歴", "settings-history", None, UD),
+    ("初めの値に戻す確かめ", "pin-reset", None, &[("right", "left")]),
+    ("絞り込みの項目を選ぶ並び", "filter-cols", None, UD),
 ];
 
 fn press_key(cx: &mut HeadlessAppContext, win: AnyWindowHandle, k: &'static str) {
@@ -321,7 +342,7 @@ pub fn run(backend: &Arc<dyn dt_ui::Backend>, lot: &std::path::Path, home: &std:
         pump(&mut cx, Duration::from_millis(400), &|_| false);
         // 見えていない画像の選び: 画像の画面でないか、重ねた窓がある（拡大・転写候補の窓は、画像の選びを動かしてよい）
         let state = |cx: &mut HeadlessAppContext| cx.update(|cx| (model(cx).read(cx).cur, model(cx).read(cx).mode));
-        let own = scene.contains("viewer") || (matches!(scene, "lot" | "grid-select") || scene.starts_with("view-"));
+        let own = scene.contains("viewer") || (matches!(scene, "lot" | "grid-select" | "classify-share") || scene.starts_with("view-"));
         let mut line = vec![];
         for (go, ret) in keys {
             let (a, c0) = (look(&mut cx, win), state(&mut cx).0);

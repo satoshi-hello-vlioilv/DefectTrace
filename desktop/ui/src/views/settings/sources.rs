@@ -588,6 +588,7 @@ impl SettingsWindow {
                             .text_size(u(fs::SM))
                             .child(s(&e["name"]))
                             .id(SharedString::from(format!("srcF:{}:{i}", s(&g["name"]))))
+                            .key_spot(SharedString::from(format!("srcF:{}:{i}", s(&g["name"]))), Spot::default())
                             .tooltip(tip(format!("{}（{size:.1} MB）", s(&e["file"]))))
                     }))),
             );

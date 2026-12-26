@@ -72,7 +72,7 @@ pub struct Spot {
     first: bool,
     /// 印が来たら押す（頁の並び・一覧の選び。選びが印に付いてくる）
     follow: bool,
-    /// Enter のとき、押す代わりにすること（表の行を開く など）
+    /// 押す代わりにすること（表の行を開く など）
     run: Option<Run>,
     /// ← → のときにすること（木をたたむ・開く。true = 済んだ）
     side: Option<Side>,
@@ -160,7 +160,14 @@ fn cover(paint: impl FnOnce(Bounds<Pixels>, &mut Window, &mut App) + 'static) ->
 
 /// 描き始め（画面のいちばん初めに置く）: 前のこまの届けを捨てる。無くなった小窓の印も忘れる。
 pub fn begin() -> impl IntoElement {
-    cover(|_, _, _| {
+    cover(|_, w, cx| {
+        // 窓・小窓が開いた・閉じたら、下の案内を描き直す（枠の届けは、描き終えてそろう）
+        let was = modal_open();
+        w.defer(cx, move |w, _| {
+            if was != modal_open() {
+                w.refresh();
+            }
+        });
         with(|s| {
             let State { regions, cur, items, .. } = s;
             cur.retain(|id, _| regions.iter().any(|r| r.id == *id));
@@ -468,8 +475,10 @@ fn put(root: &SharedString, key: u64, view: Bounds<Pixels>, w: &mut Window, cx: 
     });
     show_all(key, view, w, cx);
     if let Some((b, mask, sp)) = spot_of(key) {
-        if sp.follow && !sp.on {
-            click(w, cx, b.intersect(&mask).center());
+        match sp.run {
+            Some(f) if sp.follow && !sp.on => f(w, cx),
+            None if sp.follow && !sp.on => click(w, cx, b.intersect(&mask).center()),
+            _ => {}
         }
     }
     w.refresh();

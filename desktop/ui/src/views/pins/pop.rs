@@ -5,6 +5,7 @@
 //! 数値の書式は Excel と同じ書式コード（ロット表の列と同じ numfmt）。裏は書式を当てる前の数（num）を返す。
 
 use super::{label_of, pin_call, pin_of, pin_path, place_short, time_formats, DataItems, PLACES};
+use crate::keys::{KeySpot, Spot};
 use crate::model::model;
 use crate::numfmt;
 use crate::theme::{fs, mono_font, pal, u};
@@ -225,6 +226,7 @@ impl DataItems {
             let sel = on(&k);
             div()
                 .id(ElementId::Name(format!("pefmt-{i}").into()))
+                .key_spot(ElementId::Name(format!("pefmt-{i}").into()), Spot::default().on(sel))
                 .flex()
                 .justify_between()
                 .gap(u(8.))
@@ -269,6 +271,15 @@ impl DataItems {
         let bx = pop_box()
             .id("pe-pop")
             .occlude()
+            .child(crate::keys::modal_closing("pe-pop", {
+                let me = cx.entity().downgrade();
+                move |_, cx| {
+                    let _ = me.update(cx, |me, cx| {
+                        me.edit = None;
+                        cx.notify();
+                    });
+                }
+            }))
             .absolute()
             .left(px(x))
             .top(px(y))
@@ -424,6 +435,15 @@ impl DataItems {
         let bx = pop_box()
             .id("pin-pop")
             .occlude()
+            .child(crate::keys::modal_closing("pin-pop", {
+                let me = cx.entity().downgrade();
+                move |_, cx| {
+                    let _ = me.update(cx, |me, cx| {
+                        me.named = None;
+                        cx.notify();
+                    });
+                }
+            }))
             .absolute()
             .left(px(x))
             .top(px(y))
@@ -501,6 +521,15 @@ impl DataItems {
         let dlg = div()
             .id("pin-warn-dlg")
             .occlude()
+            .child(crate::keys::modal_closing("pin-warn", {
+                let me = cx.entity().downgrade();
+                move |_, cx| {
+                    let _ = me.update(cx, |me, cx| {
+                        me.confirm = None;
+                        cx.notify();
+                    });
+                }
+            }))
             .w(u(460.))
             .px(u(20.))
             .py(u(18.))

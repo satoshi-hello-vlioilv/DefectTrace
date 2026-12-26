@@ -580,10 +580,6 @@ impl MainView {
             .child(div().flex().flex_col().flex_1().min_h_0().child(body))
     }
 
-    fn data_views(&self) -> [&Entity<crate::views::lottable::LotTable>; 3] {
-        [&self.views.lot_table, &self.views.quality, &self.views.work]
-    }
-
     /// 打っている欄で ↑ ↓ を押した: 計算の表は上下の行の同じ列へ、ほかは欄を離れて並びへ。
     fn leave_input(&mut self, dir: Dir, w: &mut Window, cx: &mut Context<Self>) {
         if self.views.calc.update(cx, |c, cx| c.edit_move(dir.sign(), w, cx)) {
@@ -601,6 +597,9 @@ impl MainView {
     fn key_hint(&self, cx: &App) -> String {
         use crate::views::lottable::LookAs;
         let (mode, view) = (model(cx).read(cx).mode, model(cx).read(cx).view);
+        if keys::modal_open() {
+            return "↑↓←→ 選ぶ / Enter 押す / Esc 閉じる".into();
+        }
         let back = if mode == Mode::Images { "Esc 画像へ戻る" } else { "Esc 表へ戻る" };
         match keys::zone().as_deref() {
             Some("tree") => return format!("↑↓ ロットの木を動く / → 開く・← たたむ / Enter 押す / {back}"),
@@ -738,11 +737,7 @@ impl Render for MainView {
             .text_color(rgb(pal::TXT))
             .text_size(u(fs::MD))
             .font_family(crate::theme::ui_font())
-            .on_action(cx.listener(|me, g: &Go, w, cx| {
-                // 表示列の窓は、並びのキー（↑↓・Alt+↑↓・Delete）を自分で受ける
-                if me.data_views().iter().any(|t| t.read(cx).takes_arrows()) {
-                    return cx.propagate();
-                }
+            .on_action(cx.listener(|_, g: &Go, w, cx| {
                 let g = g.clone();
                 // 描く所の外で動かす（自分でマウスの出来事を流し、描き直して場所を取り直すため）
                 w.defer(cx, move |w, cx| arrow(g.dir, g.extend, w, cx));

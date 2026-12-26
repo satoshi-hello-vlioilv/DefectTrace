@@ -299,6 +299,7 @@ impl CompareView {
             .child(
                 div()
                     .id("cmp-a")
+                    .key_spot("cmp-a", Spot::default())
                     .font_weight(FontWeight::BOLD)
                     .whitespace_nowrap()
                     .when_some(self.a.as_ref().map(full), |d, t| d.tooltip(tip(format!("開いているロット {t}"))))

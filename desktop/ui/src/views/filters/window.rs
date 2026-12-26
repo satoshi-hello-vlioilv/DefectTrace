@@ -602,6 +602,7 @@ impl FilterWindow {
         let id = |p: &str| SharedString::from(format!("{p}-{}-{k}", if tools { "w" } else { "p" }));
         let mut row = div()
             .id(id("f-item"))
+            .key_spot(id("f-item"), Spot::default())
             .flex()
             .items_center()
             .gap(u(6.))
@@ -956,6 +957,7 @@ impl FilterWindow {
             let on = self.scope == sc;
             div()
                 .id(SharedString::from(format!("fsc-{sc}")))
+                .key_spot(SharedString::from(format!("fsc-{sc}")), Spot::default())
                 .flex()
                 .items_center()
                 .gap(u(6.))

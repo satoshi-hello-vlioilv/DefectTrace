@@ -568,6 +568,7 @@ impl LotTable {
             list = list.child(
                 div()
                     .id(("fxSaved", i))
+                    .key_spot(("fxSaved", i), Spot::default())
                     .flex()
                     .items_center()
                     .gap(u(12.))
@@ -605,6 +606,7 @@ impl LotTable {
         list = list.child(
             div()
                 .id("fxSavedNew")
+                .key_spot("fxSavedNew", Spot::default())
                 .flex()
                 .items_center()
                 .justify_center()
@@ -856,6 +858,7 @@ impl LotTable {
                 tabs = tabs.child(
                     div()
                         .id(SharedString::from(format!("tab:{k}")))
+                        .key_spot(SharedString::from(format!("tab:{k}")), Spot::default())
                         .flex()
                         .flex_col()
                         .px(u(14.))
@@ -1672,6 +1675,7 @@ impl LotTable {
                 b = b.child(
                     div()
                         .id(("sg", i))
+                        .key_spot(("sg", i), Spot::default())
                         .flex()
                         .gap(u(8.))
                         .px(u(8.))

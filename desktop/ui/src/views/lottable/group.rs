@@ -740,6 +740,7 @@ impl LotTable {
             let cols: Vec<String> = t.ordered(&t.all_columns(), &self.lot_col).into_iter().filter(|c| !set.contains(c)).collect();
             let mut p = div()
                 .id("lvPick")
+                .key_spot("lvPick", Spot::default())
                 .flex()
                 .flex_wrap()
                 .gap(u(4.))
@@ -767,6 +768,7 @@ impl LotTable {
             looks = looks.child(
                 div()
                     .id(SharedString::from(format!("lvLook:{k}")))
+                    .key_spot(SharedString::from(format!("lvLook:{k}")), Spot::default())
                     .flex_1()
                     .flex()
                     .flex_col()
@@ -813,6 +815,7 @@ impl LotTable {
             inner_row = inner_row.child(
                 div()
                     .id(SharedString::from(format!("lvIn{k}")))
+                    .key_spot(SharedString::from(format!("lvIn{k}")), Spot::default())
                     .text_size(u(fs::SM))
                     .font_weight(FontWeight::BOLD)
                     .text_color(rgb(if on { pal::TXT } else { pal::FAINT }))

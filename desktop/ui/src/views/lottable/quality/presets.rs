@@ -5,6 +5,7 @@
 
 use super::bar::{tbtn, TEAL, TEAL_BG};
 use super::*;
+use crate::keys::{KeySpot, Spot};
 use crate::widgets::{checkbox, radio};
 
 fn sec(title: &str, note: &str) -> Div {
@@ -32,6 +33,7 @@ impl LotTable {
         let pick = |i: usize, key: String, name: String, subt: String, on: bool, cx: &mut Context<Self>| {
             div()
                 .id(("qPk", i))
+                .key_spot(("qPk", i), Spot::default())
                 .flex()
                 .items_center()
                 .gap(u(10.))
@@ -103,6 +105,7 @@ impl LotTable {
             .child(
                 div()
                     .id("qViewSave")
+                    .key_spot("qViewSave", Spot::default())
                     .mt(u(8.))
                     .px(u(14.))
                     .py(u(8.))
@@ -226,6 +229,7 @@ impl LotTable {
                     .child(
                         div()
                             .id(SharedString::from(format!("pml:{}", p.id)))
+                            .key_spot(SharedString::from(format!("pml:{}", p.id)), Spot::default())
                             .w(u(170.))
                             .flex_none()
                             .flex()

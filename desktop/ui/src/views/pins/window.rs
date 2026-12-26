@@ -777,6 +777,7 @@ impl DataItems {
                 let (file, key, l) = (file.to_string(), r.key.clone(), r.l.clone());
                 div()
                     .id(ElementId::Name(format!("mb-{pl}").into()))
+                    .key_spot(ElementId::Name(format!("mb-{pl}").into()), Spot::default())
                     .flex()
                     .flex_none()
                     .items_center()

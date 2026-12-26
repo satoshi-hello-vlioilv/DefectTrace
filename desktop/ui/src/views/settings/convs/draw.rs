@@ -651,8 +651,9 @@ impl SettingsWindow {
                 div().overflow_hidden().text_ellipsis().font_weight(FontWeight::SEMIBOLD).child(x.out.clone())
             };
             let op = |id: String, l: &'static str, on: bool, f: fn(&mut Table, usize)| {
+                let key = SharedString::from(id);
                 div()
-                    .id(SharedString::from(id))
+                    .id(key.clone())
                     .flex()
                     .items_center()
                     .justify_center()
@@ -660,6 +661,7 @@ impl SettingsWindow {
                     .rounded(u(4.))
                     .text_color(rgb(if on { pal::SUB } else { pal::LINE }))
                     .when(on, |d| {
+                        let d = d.key_spot(key, Spot::default());
                         d.cursor_pointer().hover(|s| s.bg(rgb(pal::ACCBG)).text_color(rgb(pal::ACC))).on_click(cx.listener(
                             move |me, _, _, cx| {
                                 me.conv.edit = None;
@@ -707,6 +709,7 @@ impl SettingsWindow {
         let ghost = |vs: &Vec<String>, n: u64| {
             line(false)
                 .id(SharedString::from(format!("cvg-{}", vs.join("/"))))
+                .key_spot(SharedString::from(format!("cvg-{}", vs.join("/"))), Spot::default())
                 .bg(tint)
                 .cursor_pointer()
                 .hover(|s| s.bg(rgb(pal::ACCBG)))
@@ -794,6 +797,7 @@ impl SettingsWindow {
         let open = self.conv.pop == Some(Pop::Head(i));
         let b = div()
             .id(SharedString::from(format!("cvh-{i}")))
+            .key_spot(SharedString::from(format!("cvh-{i}")), Spot::default())
             .flex()
             .items_center()
             .gap(u(5.))
@@ -942,6 +946,7 @@ impl SettingsWindow {
                 one(name.clone()).into_any_element(),
                 one(what)
                     .id(SharedString::from(format!("cvw-{no}")))
+                    .key_spot(SharedString::from(format!("cvw-{no}")), Spot::default())
                     .min_w_0()
                     .text_color(rgb(pal::META))
                     .tooltip(tip(all))
