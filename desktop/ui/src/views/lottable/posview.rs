@@ -239,6 +239,14 @@ impl PosView {
         cx.notify();
     }
 
+    /// 指している升目（矢印の印の行が先。無ければマウス）
+    fn pointed(&self) -> Option<((usize, usize), Point<Pixels>)> {
+        let hit = self.hit.borrow();
+        let left = |p: Point<Pixels>| Some(point(hit.b?.left() + px(LEFT / 2.0), p.y));
+        let key = crate::keys::pointed().filter(|p| hit.cell(*p).is_some()).and_then(left);
+        key.and_then(|p| Some((hit.cell(p)?, p))).or(self.hover)
+    }
+
     fn open(&self, i: usize, cx: &mut Context<Self>) {
         let Some(l) = self.lots.get(i) else { return };
         let lot = Lot::from_path(&l.path, &self.eq);
@@ -358,7 +366,7 @@ impl PosView {
             names: self.lots.iter().map(|l| (l.at.clone(), l.no.clone(), l.v.is_none())).collect(),
             streaks: self.streaks.iter().take(STREAKS).cloned().collect(),
             sel: self.sel,
-            hover: self.hover.map(|h| h.0),
+            hover: self.pointed().map(|h| h.0),
         };
         let g = self.grid.clone();
         let min_h = self.lots.len() as f32 * ROW_MIN;
@@ -449,7 +457,6 @@ impl PosView {
             .child(
                 div()
                     .relative()
-                    .child(crate::keys::pane(crate::keys::CENTER))
                     .flex_1()
                     .min_h_0()
                     .child(
@@ -521,9 +528,11 @@ impl PosView {
 
     /// 指した升目の内訳。
     fn pop(&self) -> Option<AnyElement> {
-        let ((row, c), at) = self.hover?;
+        let ((row, c), at) = self.pointed()?;
         let i = self.lots.len().checked_sub(row + 1)?;
         let l = self.lots.get(i)?;
+        // 上の方の行では下へ出す（図の上の切り替えのボタンを隠さない）
+        let below = at.y - self.scroll.bounds().top() < px(100.);
         let g = &self.grid;
         let cells = g.rows.get(i)?;
         let what = match cells.get(c) {
@@ -554,9 +563,9 @@ impl PosView {
         Some(
             gpui::deferred(
                 gpui::anchored()
-                    .anchor(gpui::Anchor::BottomLeft)
+                    .anchor(if below { gpui::Anchor::TopLeft } else { gpui::Anchor::BottomLeft })
                     .snap_to_window_with_margin(px(8.))
-                    .position(point(at.x + px(14.), at.y - px(10.)))
+                    .position(point(at.x + px(14.), at.y + px(if below { 14. } else { -10. })))
                     .child(body),
             )
             .with_priority(2)
@@ -707,6 +716,11 @@ impl Paint {
             window.paint_quad(fill(r, ink.opacity(if quiet { 0.35 } else { 1.0 })).corner_radii(px(8.)));
             text(window, cx, &(k + 1).to_string(), point(c.x, c.y + px(4.)), rgb(pal::PANE).into(), true, TextAlign::Center);
         }
+        // 矢印で選べる物として、行を 1 つずつ届ける（初めは、いちばん上＝新しいロット）
+        for r in 0..n {
+            let row = Bounds::new(at(0.0, r as f32 * rh), size(px(LEFT + wide), px(rh - 1.0)));
+            crate::keys::place(("pv-row", r), row, Spot::default().first(r == 0), window);
+        }
         if let Some((r, c)) = self.hover.filter(|h| h.1 < g.cols) {
             let q = Bounds::new(at(LEFT + c as f32 * cw - 1.0, r as f32 * rh - 1.0), size(px(cw + 2.0), px(rh + 1.0)));
             window.paint_quad(quad(q, px(0.), gpui::transparent_black(), px(2.), rgb(pal::TXT), BorderStyle::Solid));
@@ -717,7 +731,9 @@ impl Paint {
 
 impl Render for PosView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let root = div().id("posview").flex().flex_col().flex_1().min_h_0().bg(rgb(pal::PANE)).child(self.bar(window, cx));
+        let keys = crate::keys::pane(crate::keys::CENTER);
+        let root =
+            div().id("posview").relative().child(keys).flex().flex_col().flex_1().min_h_0().bg(rgb(pal::PANE)).child(self.bar(window, cx));
         if self.lots.iter().all(|l| l.v.is_none()) {
             return root.child(empty(match &self.err {
                 Some(e) => format!("読めません: {e}"),

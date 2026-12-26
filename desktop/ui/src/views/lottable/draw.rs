@@ -287,7 +287,7 @@ impl LotTable {
                 .child(rest)
                 .child(edge(frozen))
         });
-        let none = self.qs.as_ref().is_some_and(|q| q.count == Some(0)).then(|| self.q_none_note(cx));
+        let none = self.no_hits().then(|| self.q_none_note(cx));
         let list = uniform_list(
             "lvRows",
             n,

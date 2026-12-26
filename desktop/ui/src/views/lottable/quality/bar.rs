@@ -1302,6 +1302,7 @@ impl LotTable {
                 tbtn_hover("qShowAll", div().font_weight(FontWeight::BOLD).child("条件を外して全件を見る"), |s| {
                     s.bg(rgb(0xd28f27))
                 })
+                .key_spot("qShowAll", Spot::default())
                 .mt(u(4.))
                 .bg(rgb(pal::AMBER))
                 .border_color(rgb(pal::AMBER))

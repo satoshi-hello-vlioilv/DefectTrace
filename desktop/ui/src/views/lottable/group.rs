@@ -127,6 +127,11 @@ impl LotTable {
 
     /// この列でまとめる（いまの段の下に足す）・外す。
     /// 列の値でまとめているか（下の案内）。
+    /// 品質異常・作業実績で、当たる行が 0 件か
+    pub fn no_hits(&self) -> bool {
+        self.qs.as_ref().is_some_and(|q| q.count == Some(0))
+    }
+
     pub fn grouped(&self) -> bool {
         !self.arr.levels.is_empty()
     }

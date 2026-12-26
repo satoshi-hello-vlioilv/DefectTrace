@@ -11,6 +11,8 @@
 //!
 //! 1 回ごとに、押してから描き終えるまでの長さも出す（速さは --release で測る）。
 //!
+//! `--sweep` で、撮影の場面を全部なめる（何も起きない画面・印のおかしい画面を探す）。
+//!
 //! `--only 名前,名前` で画面を絞る（通しだけなら `--only flows`）。`--part 1/4` で 4 つに分けて並べて流す。
 
 use super::*;
@@ -37,10 +39,15 @@ const CASES: &[Case] = &[
     ("ロット表", "lot-table", None, UD),
     ("ロット表（列が多い）", "lot-table-full", None, &[("down", "up"), ("right", "left")]),
     ("品質異常", "quality", None, &[("down", "up"), ("pagedown", ""), ("end", "home")]),
+    ("品質異常（0 件）", "quality-empty", None, &[("down", "")]),
     ("品質異常（まとめ）", "quality-group", None, UD),
     ("作業実績", "work", None, UD),
     ("設備の流れ", "hist-flow", None, UD),
-    ("幅位置の推移", "pos-many", None, UD),
+    ("欠陥の傾向", "trend", None, &[("left", "right"), ("up", "")]),
+    ("欠陥の傾向（日ごと）", "trend-day", None, &[("left", "right")]),
+    ("欠陥の傾向（設備ごと）", "hist-trend-machine", None, &[("left", "right")]),
+    ("幅位置の推移", "pos-many", None, &[("down", "up"), ("right", "left")]),
+    ("幅位置の推移（続く所なし）", "pos", None, UD),
     ("転写・ピッチ計算", "calc-linked", None, UD),
     ("計算の表の欄", "calc-edit", None, UD),
     ("設定（頁の並び）", "settings", None, UD),
@@ -429,6 +436,13 @@ const FLOWS: &[Flow] = &[
         ok: |_, _| dt_ui::keys::marked_at().is_some_and(|p| f32::from(p.x) > 300. && f32::from(p.y) > 900.),
     },
     Flow {
+        name: "木のロットを押して開いたら、すぐ → で画像が進む",
+        scene: "lot",
+        steps: &[T(100., 400.), T(100., 380.), K("right")],
+        want: "2 枚目",
+        ok: |cx, _| state(cx).cur == Some(1),
+    },
+    Flow {
         name: "変換表がまだ無い頁: → で中へ・もう 1 度 → で隣のボタンへ",
         scene: "settings",
         steps: &[K("down"), K("down"), K("right"), K("right")],
@@ -474,6 +488,44 @@ fn flows(
     ok == all
 }
 
+/// 選べる物が 1 つも無い場面（起動できない知らせ・候補が 0 件の転写候補）
+const NOTHING: [&str; 2] = ["splash-fail", "view-pairs"];
+
+/// 撮影の場面を全部なめて、矢印を押しても何も起きない画面・印のおかしい画面・裏の画像が動く画面を探す（測る画面の足し忘れを見つける）。
+fn sweep(backend: &Arc<dyn dt_ui::Backend>, lot: &std::path::Path, home: &std::path::Path, font: &str, part: usize, parts: usize) -> bool {
+    let (mut n, mut dead) = (0, 0);
+    let names: Vec<&str> = dt_ui::views::all_scenes().iter().map(|s| s.name).collect();
+    for (i, scene) in names.iter().enumerate().filter(|(i, _)| i % parts == part - 1) {
+        let Some((mut cx, win)) = open(backend, lot, home, font, 1000 + i, scene) else { continue };
+        pump(&mut cx, Duration::from_millis(400), &|_| false);
+        let cur = |cx: &mut HeadlessAppContext| {
+            cx.update(|cx| (model(cx).read(cx).cur, model(cx).read(cx).mode == Mode::Images, dt_ui::keys::modal_open()))
+        };
+        let (c0, images, modal) = cur(&mut cx);
+        let still: Vec<&str> = ["down", "up", "right", "left"]
+            .into_iter()
+            .filter(|k| {
+                let a = look(&mut cx, win);
+                press_key(&mut cx, win, k);
+                moved(&a, &look(&mut cx, win)) == 0
+            })
+            .collect();
+        let mut t = String::new();
+        if still.len() == 4 && !NOTHING.contains(scene) {
+            t += "【× 矢印で何も起きない】";
+        }
+        if (!images || modal) && c0 != cur(&mut cx).0 {
+            t += "【× 裏の画像が動いた】";
+        }
+        t += &faults(&mut 0);
+        n += 1;
+        dead += usize::from(!t.is_empty());
+        println!("| {scene} | 動かないキー: {} |{t}", still.join(" "));
+    }
+    println!("合計（全場面）: {n} 場面・おかしい {dead}");
+    dead == 0
+}
+
 pub fn run(backend: &Arc<dyn dt_ui::Backend>, lot: &std::path::Path, home: &std::path::Path, out: &std::path::Path, font: &str) -> bool {
     let args: Vec<String> = std::env::args().collect();
     let arg = |n: &str| args.iter().position(|a| a == n).and_then(|i| args.get(i + 1)).cloned();
@@ -502,6 +554,9 @@ pub fn run(backend: &Arc<dyn dt_ui::Backend>, lot: &std::path::Path, home: &std:
         look(&mut cx, win).save(&f).expect("画像を書けません");
         println!("{}", f.display());
         return true;
+    }
+    if args.iter().any(|a| a == "--sweep") {
+        return sweep(backend, lot, home, font, part, parts);
     }
     let (mut hit, mut all, mut back, mut backs, mut hidden, mut bad) = (0, 0, 0, 0, 0, 0);
     for (i, &(name, scene, at, keys)) in CASES.iter().enumerate() {

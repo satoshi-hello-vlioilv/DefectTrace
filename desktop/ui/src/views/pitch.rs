@@ -428,6 +428,11 @@ impl PitchView {
         cx.notify();
     }
 
+    /// 選べる候補が無いか
+    pub fn is_empty(&self) -> bool {
+        self.rows.is_empty()
+    }
+
     /// 送る（dr: 候補を上下・dc: 候補の中の欠陥を左右）。
     pub fn step(&mut self, dr: isize, dc: isize, cx: &mut Context<Self>) {
         if self.rows.is_empty() {

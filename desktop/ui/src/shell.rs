@@ -120,10 +120,11 @@ impl MainView {
         window.focus(&focus, cx);
         // 打っていた欄が小窓ごと消えても、キーは画面が受ける
         cx.on_focus_lost(window, |me, w, cx| w.focus(&me.focus, cx)).detach();
+        cx.intercept_keystrokes(|_, _, _| keys::keyed()).detach();
         // ロットを開いた・画面を替えたら、矢印は中央（画像・表）が受ける。
-        // キーで動かしている木・打っている欄から開いたときは、続けて次のロットを選べるように、そこに残す（Esc で画像へ）
+        // キーで動かしている木・打っている欄から、キーで開いたときは、続けて次のロットを選べるように、そこに残す（Esc で画像へ）
         cx.subscribe(&m, |_, _, e: &ModelEvent, _| match e {
-            ModelEvent::LotOpened if keys::marked() || keys::typing_now().is_some() => {}
+            ModelEvent::LotOpened if !keys::by_mouse() && (keys::marked() || keys::typing_now().is_some()) => {}
             ModelEvent::ViewChanged | ModelEvent::LotOpened => {
                 keys::set_zone(None);
             }
@@ -619,10 +620,10 @@ impl MainView {
         }
         if typing.is_some() {
             return match keys::zone().as_deref() {
-                Some("tree") => format!("↓ ロットの木へ / Enter 1 件なら開く・ほかの日からも探す / {back}"),
+                Some("tree") => format!("↓ 下の並びへ / Enter 1 件なら開く・ほかの日からも探す / {back}"),
                 Some("img") => format!("Enter 所見を残す / ↑↓ 上下の画像へ（書いた字は残ります） / {back}"),
                 Some(_) => format!("↑↓ この欄を動く / {back}"),
-                None => format!("↑↓ 下の並びへ / {back}"),
+                None => format!("↑↓ 上下の欄へ / {back}"),
             };
         }
         match keys::zone().as_deref() {
@@ -637,8 +638,11 @@ impl MainView {
         let rows = |rest: &str| format!("↑↓ 行を選ぶ / {}{rest}", if keys::wide() { "←→ 横に送る / " } else { "" });
         let grouped = || rows("Enter まとまりを開閉・行ならロットを開く / 見出しを押す 並べ替え");
         let lots = format!("Ctrl+↑↓ 前後のロット / Ctrl+Enter {done}");
+        let none = "↓ 条件を外すボタンへ / Enter 全件を見る / Ctrl+K 計算";
         match (mode, view) {
             (Mode::Calc, _) => "↑↓←→ 欄を選ぶ / Enter 直す（直している間は Enter で下の行へ） / Ctrl+K 画像を見るへ".into(),
+            (Mode::Quality, _) if self.views.quality.read(cx).no_hits() => none.into(),
+            (Mode::Work, _) if self.views.work.read(cx).no_hits() => none.into(),
             (Mode::Quality, _) if self.views.quality.read(cx).grouped() => grouped(),
             (Mode::Work, _) if self.views.work.read(cx).grouped() => grouped(),
             (Mode::Table, _) if self.views.lot_table.read(cx).grouped() && self.views.lot_table.read(cx).look_as == LookAs::Table => {
@@ -648,9 +652,13 @@ impl MainView {
             (Mode::Table, _) => match self.views.lot_table.read(cx).look_as {
                 LookAs::Table => rows("Enter そのロットを開く / 見出しを押す 並べ替え / Ctrl+K 計算"),
                 LookAs::Flow => rows("Enter そのロットを開く / 設備の札を押す その設備で絞る / Ctrl+K 計算"),
-                _ => "↑↓←→ 送る・選ぶ / 図を押す そのロットを開く / 左の木で範囲を選ぶ / Ctrl+K 計算".into(),
+                LookAs::Trend => "↑↓←→ 棒・凡例・分け方を選ぶ / Enter 押す（棒ならそのロットを開く） / Ctrl+K 計算".into(),
+                LookAs::Pos => "↑↓←→ ロット・続いている幅位置を選ぶ / Enter そのロットを開く / Ctrl+K 計算".into(),
             },
             (_, View::Map) => format!("↑↓←→ 近い欠陥へ / Enter 拡大 / {lots}"),
+            // 候補が 1 つも無いときは、効かないキーを出さない
+            (_, View::Pairs) if self.views.pairs.read(cx).is_empty() => lots,
+            (_, View::Pitch) if self.views.pitch.read(cx).is_empty() => lots,
             (_, View::Pairs) => format!("↑↓ 候補を選ぶ / Enter 並べて見る / {lots}"),
             (_, View::Pitch) => format!("↑↓ 候補 / ←→ その中の欠陥 / Enter 拡大 / {lots}"),
             (_, View::Compare) => format!("↑↓ 行を選ぶ / {lots}"),

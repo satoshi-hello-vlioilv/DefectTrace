@@ -415,6 +415,11 @@ impl PairsView {
         self.plist.iter().enumerate().flat_map(|(gi, g)| (0..g.cands.len()).map(move |ci| (gi, ci))).collect()
     }
 
+    /// 選べる候補が無いか
+    pub fn is_empty(&self) -> bool {
+        self.plist.iter().all(|g| g.cands.is_empty())
+    }
+
     /// 候補を送る（← ↑ 前・→ ↓ 次）。
     pub fn step(&mut self, dir: isize, cx: &mut Context<Self>) {
         let fl = self.flat();

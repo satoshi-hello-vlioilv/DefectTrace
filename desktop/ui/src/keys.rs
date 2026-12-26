@@ -101,6 +101,11 @@ impl Spot {
         self.within = view.filter(|v| v.size.height > px(0.));
         self
     }
+    /// 縦軸の字などに隠れる所を除いた、図の見える枠
+    pub fn within_box(mut self, view: Bounds<Pixels>) -> Self {
+        self.within = Some(view);
+        self
+    }
     pub fn follow(mut self) -> Self {
         self.follow = true;
         self
@@ -196,6 +201,8 @@ struct State {
     inputs: Vec<(usize, Bounds<Pixels>, FocusHandle)>,
     /// 打っている欄の種類（描き終えた画面から読む）
     kind: Option<Typing>,
+    /// 最後に使ったのはマウス（false: キー）
+    mouse: bool,
     /// 選べる物の無い所を送っている（枠・送る所・見える枠）
     reading: Option<(SharedString, Point<Pixels>, Bounds<Pixels>)>,
     /// 自分で流したマウスの出来事（人が押したとみなさない）
@@ -371,28 +378,35 @@ fn hash(id: &ElementId) -> u64 {
 pub trait KeySpot: ParentElement + Sized {
     fn key_spot(self, id: impl Into<ElementId>, spot: Spot) -> Self {
         let key = hash(&id.into());
-        self.child(cover(move |b, w, _| {
-            let clip = w.content_mask().bounds;
-            let mask = spot.within.unwrap_or(clip);
-            let ring = with(|s| {
-                let c = b.center();
-                let region = s.regions.iter().rposition(|r| r.b.contains(&c) || overlap(&r.b, &b))?;
-                let root = root_of(s, region);
-                let ring = s.show && root == active(s) && s.cur.get(&s.regions[root].id) == Some(&key);
-                s.items.push(Item { key, b, mask, region, spot });
-                Some(ring)
-            });
-            if ring == Some(true) {
-                // 小さい物（チェック・色の見本）は、枠を外へ離す（物の色と紛れない）
-                let edge = b.dilate(px(if b.size.height < px(20.) { 4. } else { 1. })).intersect(&clip);
-                // 淡い青を重ねる（枠のある札やボタンの中でも、印の付いた 1 つが面で見分けられる）
-                w.paint_quad(gpui::fill(edge, gpui::rgba((pal::ACC << 8) | 0x20)).corner_radii(px(4.)));
-                // 濃い線の内に白い線（青いボタンの上でも、濃い線が地に沈まない。Windows の印と同じ形）
-                let line = |b, r: f32, t: f32, c| quad(b, px(r), gpui::transparent_black(), px(t), rgb(c), gpui::BorderStyle::Solid);
-                w.paint_quad(line(edge.dilate(px(-2.)), 2., 1., pal::PANE));
-                w.paint_quad(line(edge, 4., 2., pal::KEY));
-            }
-        }))
+        self.child(cover(move |b, w, _| place_key(key, b, spot, w)))
+    }
+}
+
+/// 自分で描く図の中の物（棒・升目の行 など）を、描いた所 b に置く（描く中で呼ぶ）。
+pub fn place(id: impl Into<ElementId>, b: Bounds<Pixels>, spot: Spot, w: &mut Window) {
+    place_key(hash(&id.into()), b, spot, w);
+}
+
+fn place_key(key: u64, b: Bounds<Pixels>, spot: Spot, w: &mut Window) {
+    let clip = w.content_mask().bounds;
+    let mask = spot.within.unwrap_or(clip);
+    let ring = with(|s| {
+        let c = b.center();
+        let region = s.regions.iter().rposition(|r| r.b.contains(&c) || overlap(&r.b, &b))?;
+        let root = root_of(s, region);
+        let ring = s.show && root == active(s) && s.cur.get(&s.regions[root].id) == Some(&key);
+        s.items.push(Item { key, b, mask, region, spot });
+        Some(ring)
+    });
+    if ring == Some(true) {
+        // 小さい物（チェック・色の見本）は、枠を外へ離す（物の色と紛れない）
+        let edge = b.dilate(px(if b.size.height < px(20.) { 4. } else { 1. })).intersect(&clip);
+        // 淡い青を重ねる（枠のある札やボタンの中でも、印の付いた 1 つが面で見分けられる）
+        w.paint_quad(gpui::fill(edge, gpui::rgba((pal::ACC << 8) | 0x20)).corner_radii(px(4.)));
+        // 濃い線の内に白い線（青いボタンの上でも、濃い線が地に沈まない。Windows の印と同じ形）
+        let line = |b, r: f32, t: f32, c| quad(b, px(r), gpui::transparent_black(), px(t), rgb(c), gpui::BorderStyle::Solid);
+        w.paint_quad(line(edge.dilate(px(-2.)), 2., 1., pal::PANE));
+        w.paint_quad(line(edge, 4., 2., pal::KEY));
     }
 }
 
@@ -486,6 +500,7 @@ pub fn pressed(at: Point<Pixels>) -> bool {
             return false;
         }
         s.reading = None;
+        s.mouse = true;
         s.at = s.regions.iter().rev().find(|r| r.b.contains(&at)).map(|r| (at, r.id.clone()));
         let was = (std::mem::take(&mut s.show), s.zone.clone());
         let Some(i) = s.regions.iter().rposition(|r| r.b.contains(&at)) else {
@@ -613,6 +628,21 @@ fn corner(b: &Bounds<Pixels>) -> f32 {
 /// 印の付いた物の真ん中（小窓を添える所）。
 pub fn marked_at() -> Option<Point<Pixels>> {
     look().and_then(|l| l.cur.map(|c| l.items[c].1.center()))
+}
+
+/// 印を見せている物の真ん中（図の棒・行の内訳を、マウスで指したときと同じに出す所）。
+pub fn pointed() -> Option<Point<Pixels>> {
+    marked().then(marked_at).flatten()
+}
+
+/// キーを押した（どのキーも、受ける物より先に知らせる）。
+pub fn keyed() {
+    with(|s| s.mouse = false);
+}
+
+/// 最後の操作はマウスか。
+pub fn by_mouse() -> bool {
+    with(|s| s.mouse)
 }
 
 fn spot_of(key: u64) -> Option<(Bounds<Pixels>, Bounds<Pixels>, Spot)> {
