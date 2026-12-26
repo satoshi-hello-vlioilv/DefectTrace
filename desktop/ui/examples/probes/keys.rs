@@ -9,6 +9,8 @@
 //!
 //! `--scene 場面 --keys @60:262,down,enter --name 名前` で、押す所（@x:y。窓の px）とキーを順に流した後を 1 枚撮る。
 //!
+//! 1 回ごとに、押してから描き終えるまでの長さも出す（速さは --release で測る）。
+//!
 //! `--only 名前,名前` で画面を絞る（通しだけなら `--only flows`）。`--part 1/4` で 4 つに分けて並べて流す。
 
 use super::*;
@@ -78,13 +80,24 @@ const CASES: &[Case] = &[
     ("絞り込みの項目を選ぶ並び", "filter-cols", None, UD),
 ];
 
-fn press_key(cx: &mut HeadlessAppContext, win: AnyWindowHandle, k: &'static str) {
+/// キーを 1 回流す。（押してから描き終えるまで, 何もせずに描く 1 回）の ms を返す。
+fn press_key(cx: &mut HeadlessAppContext, win: AnyWindowHandle, k: &'static str) -> (f32, f32) {
     let k = Keystroke::parse(k).expect("キーの名前");
+    let draw = |cx: &mut HeadlessAppContext| {
+        let t = Instant::now();
+        cx.update_window(win, |_, w, cx| w.draw(cx).clear(cx)).expect("描けません");
+        t.elapsed().as_secs_f32() * 1000.
+    };
+    draw(cx);
+    let idle = draw(cx);
+    let t = Instant::now();
     cx.update_window(win, |_, window, cx| {
         window.dispatch_keystroke(k, cx);
     })
     .expect("キーを流せません");
+    let took = t.elapsed().as_secs_f32() * 1000. + draw(cx);
     pump(cx, Duration::from_millis(120), &|_| false);
+    (took, idle)
 }
 
 fn look(cx: &mut HeadlessAppContext, win: AnyWindowHandle) -> image::RgbaImage {
@@ -308,7 +321,7 @@ fn flows(
         let s0 = cx.update(|cx| state(cx));
         for s in f.steps {
             match *s {
-                K(k) => press_key(&mut cx, win, k),
+                K(k) => drop(press_key(&mut cx, win, k)),
                 T(x, y) => tap(&mut cx, win, x, y),
             }
         }
@@ -339,7 +352,10 @@ pub fn run(backend: &Arc<dyn dt_ui::Backend>, lot: &std::path::Path, home: &std:
         for k in keys.split(',').filter(|k| !k.is_empty()) {
             match k.strip_prefix('@').and_then(|p| p.split_once(':')) {
                 Some((x, y)) => tap(&mut cx, win, x.parse().expect("x"), y.parse().expect("y")),
-                None => press_key(&mut cx, win, k),
+                None => {
+                    let (took, idle) = press_key(&mut cx, win, k);
+                    println!("{k}: {took:.1} ms（何もせずに描く 1 回 {idle:.1} ms）");
+                }
             }
         }
         pump(&mut cx, Duration::from_millis(700), &|_| false);
