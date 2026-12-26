@@ -1650,6 +1650,7 @@ impl LotTable {
         if let Some(ta) = ta {
             out.push(
                 div()
+                    .key_context("DtKeep")
                     .h(u(150.))
                     .child(Textarea::new(&ta).h(u(150.)).text_size(u(fs::MD)).font_family(crate::theme::mono_font()))
                     .into_any_element(),

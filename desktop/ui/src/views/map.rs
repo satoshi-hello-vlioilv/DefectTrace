@@ -1094,3 +1094,21 @@ pub fn scenes() -> Vec<Scene> {
         },
     ]
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn arrows_pick_the_defect_ahead() {
+        let pts = [(0, 100., 100.), (1, 110., 200.), (2, 300., 130.), (3, 100., 400.), (4, 20., 90.), (5, 250., 110.)];
+        let go = |k: usize, d| ahead(&pts, pts[k], d);
+        assert_eq!(go(0, Dir::Down), Some(1), "まっすぐ下に近い物");
+        assert_eq!(go(1, Dir::Down), Some(3));
+        assert_eq!(go(3, Dir::Up), Some(1));
+        assert_eq!(go(0, Dir::Right), Some(5));
+        assert_eq!(go(0, Dir::Left), Some(4));
+        assert_eq!(go(3, Dir::Down), None, "先に無ければ動かない");
+        assert_eq!(go(2, Dir::Up), Some(5), "斜めでも、その向きにあれば選ぶ");
+    }
+}

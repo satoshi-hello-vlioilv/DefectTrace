@@ -7,6 +7,8 @@
 //!
 //! 続けて「通し」（`FLOWS`）で、正しい所へ動いたか・Enter で開いたかまで確かめる。
 //!
+//! `--scene 場面 --keys @60:262,down,enter --name 名前` で、押す所（@x:y。窓の px）とキーを順に流した後を 1 枚撮る。
+//!
 //! `--only 名前,名前` で画面を絞る（通しだけなら `--only flows`）。`--part 1/4` で 4 つに分けて並べて流す。
 
 use super::*;
@@ -285,6 +287,25 @@ pub fn run(backend: &Arc<dyn dt_ui::Backend>, lot: &std::path::Path, home: &std:
     let (part, parts) =
         arg("--part").and_then(|s| s.split_once('/').map(|(a, b)| (a.parse().unwrap(), b.parse().unwrap()))).unwrap_or((1, 1));
     let shot = args.iter().any(|a| a == "--shots");
+    // 好きなキーを流して 1 枚撮る
+    if let Some(keys) = arg("--keys").map(|k| &*k.leak()) {
+        let scene = arg("--scene").unwrap_or_else(|| "lot".into());
+        let Some((mut cx, win)) = open(backend, lot, home, font, 900, &scene) else {
+            eprintln!("場面 {scene} がありません");
+            return false;
+        };
+        for k in keys.split(',').filter(|k| !k.is_empty()) {
+            match k.strip_prefix('@').and_then(|p| p.split_once(':')) {
+                Some((x, y)) => tap(&mut cx, win, x.parse().expect("x"), y.parse().expect("y")),
+                None => press_key(&mut cx, win, k),
+            }
+        }
+        pump(&mut cx, Duration::from_millis(700), &|_| false);
+        let f = out.join(format!("{}.png", arg("--name").unwrap_or_else(|| "play".into())));
+        look(&mut cx, win).save(&f).expect("画像を書けません");
+        println!("{}", f.display());
+        return true;
+    }
     let (mut hit, mut all, mut back, mut backs, mut hidden) = (0, 0, 0, 0, 0);
     for (i, &(name, scene, at, keys)) in CASES.iter().enumerate() {
         if i % parts != part - 1 || only.as_ref().is_some_and(|o| !o.iter().any(|x| x == scene || x == name)) {

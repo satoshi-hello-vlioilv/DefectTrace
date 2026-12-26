@@ -20,6 +20,8 @@ pub const WIDE: f32 = 1600.0;
 
 /// Ctrl+P・Ctrl+K を受ける所: 画面全体（入力欄に字を打っているときは受けない。入力欄の中の Ctrl+K・Ctrl+P を奪わない）。
 pub const KEYS_OUTSIDE_INPUT: &str = "DtMain && !Input";
+/// 1 行の欄に打っている間（複数行の欄は `DtKeep` で囲み、↑ ↓ を行の間の動きに残す）。
+pub const KEYS_IN_LINE: &str = "(DtMain > Input) && !DtKeep";
 
 /// Ctrl+K の行き先（計算の画面にいれば画像を見るへ、ほかからは計算の画面へ）。
 pub fn calc_toggle_target(now: Mode) -> Mode {
@@ -51,8 +53,8 @@ pub fn bind_keys(cx: &mut App) {
     }
     cx.bind_keys([
         // 打っている欄（1 行）から、↑ ↓ で並びへ移る
-        KeyBinding::new("up", Leave { dir: Dir::Up }, Some("DtMain > Input")),
-        KeyBinding::new("down", Leave { dir: Dir::Down }, Some("DtMain > Input")),
+        KeyBinding::new("up", Leave { dir: Dir::Up }, Some(KEYS_IN_LINE)),
+        KeyBinding::new("down", Leave { dir: Dir::Down }, Some(KEYS_IN_LINE)),
         KeyBinding::new("space", PressSpot, Some(KEYS_OUTSIDE_INPUT)),
     ]);
     cx.bind_keys([
@@ -835,5 +837,16 @@ mod tests {
         let input = KeyContext::parse("Input mode=editor").unwrap();
         assert!(p.depth_of(std::slice::from_ref(&main)).is_some());
         assert!(p.depth_of(&[main, input]).is_none());
+    }
+
+    /// ↑ ↓: 1 行の欄からは並びへ移り、複数行の欄では行の間の動きに残す。
+    #[test]
+    fn up_and_down_leave_only_one_line_inputs() {
+        let p = KeyBindingContextPredicate::parse(KEYS_IN_LINE).unwrap();
+        let c = |s| KeyContext::parse(s).unwrap();
+        assert!(p.depth_of(&[c("DtMain"), c("Input")]).is_some());
+        assert!(p.depth_of(&[c("DtMain"), c("LotTableOverlay"), c("Input")]).is_some());
+        assert!(p.depth_of(&[c("DtMain"), c("DtKeep"), c("Input")]).is_none());
+        assert!(p.depth_of(&[c("DtMain")]).is_none());
     }
 }

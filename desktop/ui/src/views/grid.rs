@@ -1492,3 +1492,29 @@ pub fn scenes() -> Vec<Scene> {
         },
     ]
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 5 列・2 段目は 3 枚で終わり・3 段目からは次の CAB。
+    #[test]
+    fn arrows_move_over_the_cards() {
+        let rows: [Vec<usize>; 4] = [vec![0, 1, 2, 3, 4], vec![5, 6, 7], vec![8, 9, 10, 11, 12], vec![13]];
+        let rows: Vec<&Vec<usize>> = rows.iter().collect();
+        let go = |cur, col, d| next_card(&rows, Some(cur), col, d, 2).unwrap();
+        assert_eq!(go(3, None, Dir::Down), (7, 3), "短い段では近い列へ寄せ、列は覚える");
+        assert_eq!(go(7, Some(3), Dir::Down), (11, 3), "元の列へ戻る");
+        assert_eq!(go(11, Some(3), Dir::Up), (7, 3));
+        assert_eq!(go(1, None, Dir::Up).0, 1, "上の端で止まる");
+        assert_eq!(go(13, None, Dir::Down).0, 13, "下の端で止まる");
+        assert_eq!(go(4, None, Dir::Right), (5, 0), "段の終わりからは次の段の頭へ");
+        assert_eq!(go(5, None, Dir::Left), (4, 4));
+        assert_eq!(go(0, None, Dir::Left).0, 0);
+        assert_eq!(go(13, None, Dir::Right).0, 13);
+        assert_eq!(go(1, None, Dir::PageDown), (9, 1));
+        assert_eq!((go(6, None, Dir::Home).0, go(6, None, Dir::End).0), (0, 13));
+        assert_eq!(next_card(&rows, None, None, Dir::Down, 2), Some((0, 0)), "選んでいなければ初めから");
+        assert_eq!(next_card(&[], None, None, Dir::Down, 2), None);
+    }
+}

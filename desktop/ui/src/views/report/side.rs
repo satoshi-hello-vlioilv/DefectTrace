@@ -177,7 +177,7 @@ impl ReportWindow {
                     .items_start()
                     .gap(u(8.))
                     .child(div().keep().w(u(LABEL_W)).pt(u(4.)).text_size(u(fs::SM)).text_color(rgb(pal::SUB)).child("書き込み"))
-                    .child(div().flex_1().min_w_0().child(Textarea::new(&self.note).h(u(68.)))),
+                    .child(div().key_context("DtKeep").flex_1().min_w_0().child(Textarea::new(&self.note).h(u(68.)))),
             );
         div()
             .flex()
