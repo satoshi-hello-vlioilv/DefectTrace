@@ -112,6 +112,8 @@ impl MainView {
         cx.observe(&layout, |_, _, cx| cx.notify()).detach();
         // 見出しの道筋に計算しているロットを出す（取り込んだら描き直す）
         cx.observe(&views.calc, |_, _, cx| cx.notify()).detach();
+        // 使用を止められた・許可された（心拍の答え）
+        cx.observe(&views.desktop_bars, |_, _, cx| cx.notify()).detach();
         // 新着の知らせ・印
         cx.observe(&views.tree, |_, _, cx| cx.notify()).detach();
         cx.observe(&crate::marks::marks(cx), |_, _, cx| cx.notify()).detach();
@@ -135,6 +137,49 @@ impl MainView {
     }
 
     // ------------------------------------------------------------ 見出し帯
+    /// 使用を止められている間の画面: 見出し（名前と版・更新）と断りの面だけ。受けるキーは、面の中のボタンを選ぶ・押すだけ。
+    fn blocked(&self, cover: AnyElement, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        if !self.focus.is_focused(window) {
+            window.focus(&self.focus, cx);
+        }
+        div()
+            .id("dt-main")
+            .key_context("DtMain")
+            .track_focus(&self.focus)
+            .relative()
+            .flex()
+            .flex_col()
+            .size_full()
+            .bg(rgb(pal::BG))
+            .text_color(rgb(pal::TXT))
+            .text_size(u(fs::MD))
+            .font_family(crate::theme::ui_font())
+            .on_action(cx.listener(|_, g: &Go, w, cx| {
+                let g = g.clone();
+                w.defer(cx, move |w, cx| arrow(g.dir, g.extend, w, cx));
+            }))
+            .on_action(|_: &PressSpot, w, cx| {
+                w.defer(cx, |w, cx| {
+                    keys::press(w, cx);
+                })
+            })
+            .child(keys::begin())
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .h(u(44.))
+                    .px(u(12.))
+                    .bg(rgb(pal::HEAD))
+                    .text_color(rgb(pal::PANE))
+                    .text_size(u(fs::LG))
+                    .child(dt_core::brand::brand().name.clone()),
+            )
+            .child(cover)
+            .into_any_element()
+    }
+
     fn header(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let m = model(cx);
         // 転写・ピッチ計算のときは、開いているロットでなく、計算しているロット（LotDsp から取り込んだ物）を枠の札「計算 L7150C0」で出す。
@@ -825,6 +870,10 @@ impl Render for MainView {
             self.ready = true;
             crate::api::api(cx).send(cx, "POST", "/__desktop/ready", serde_json::json!({})).detach();
         }
+        // 使用を止められている間は、画面の代わりに断りの面だけを出す（中の状態は残るので、許可されれば開いていた所に戻る）
+        if let Some(c) = self.views.desktop_bars.clone().update(cx, |b, cx| b.cover(cx)) {
+            return self.blocked(c, window, cx);
+        }
         let cols = self.columns(f32::from(window.viewport_size().width), cx);
         let w_of = |c: &str| cols.iter().find(|x| x.0 == c).map(|x| x.1);
         let (left, col2, right) = (w_of("left"), w_of("col2"), w_of("right"));
@@ -917,6 +966,7 @@ impl Render for MainView {
             .child(v.data_items.clone())
             .child(v.layout_menu.clone())
             .child(v.report.clone())
+            .into_any_element()
     }
 }
 

@@ -18,7 +18,7 @@ use crate::theme::{fs, pal, u};
 use crate::views::layout::{block, layout_state};
 use crate::views::{views, Scene};
 use crate::widgets::{btn_mini, measure, seg, seg_btn, tip, DragEnd, Squeeze};
-use data::{col, shape_of, MapState, Shape};
+use data::{col, shape_of, MapState, Mark, Shape};
 use draw::{HitIndex, Win};
 use dt_core::text::{num_text, text_of};
 use gpui::prelude::*;
@@ -517,7 +517,7 @@ fn mark_bar(st: &Entity<MapState>, inline: bool, window: &mut Window, cx: &mut A
     }
     let lab = |t: &'static str| div().flex_none().min_w(u(40.)).text_color(rgb(pal::SUB)).child(t);
     let val = |t: String| div().flex_none().min_w(u(if inline { 34. } else { 40. })).font_weight(FontWeight::SEMIBOLD).child(t);
-    let sw = if inline { 64. } else { 84. };
+    let sw = if inline { 56. } else { 84. };
     let size_row = div()
         .id("mk-size")
         .flex()
@@ -536,25 +536,32 @@ fn mark_bar(st: &Entity<MapState>, inline: bool, window: &mut Window, cx: &mut A
         .child(lab("濃さ"))
         .child(div().w(u(sw)).child(parts::slider(&sa)))
         .child(val(format!("{}%", (alpha * 100.0).round())));
-    let st1 = st.clone();
-    let auto = div()
-        .id("markAuto")
-        .flex_none()
-        .px(u(10.))
-        .py(u(1.))
-        .rounded(u(10.))
-        .border_1()
-        .whitespace_nowrap()
-        .cursor_pointer()
-        .tooltip(tip("点の数に合わせて大きさと濃さを決めます（少ないと大きく濃く、多いと小さく薄く）。つまみを動かすと手で決め、押すと自動に戻ります"))
-        .on_click(move |_, _, cx| st1.update(cx, |s, cx| s.set_mark(|m| m.auto = true, cx)))
-        .map(|d| {
-            if mk.auto {
-                d.bg(rgb(pal::ACCBG)).border_color(rgb(pal::ACC)).text_color(rgb(pal::ACC)).font_weight(FontWeight::SEMIBOLD).child("✓ 自動")
-            } else {
-                d.bg(rgb(pal::PANE)).border_color(rgb(pal::LINE)).hover(|s| s.border_color(rgb(pal::ACC))).child("自動")
-            }
-        });
+    // 大きさ・濃さの決め方（つまみを動かして手で決めた間は、どちらも選ばれていない）
+    let pick = |id: &'static str, name: &'static str, on: bool, why: String, f: fn(&mut Mark)| {
+        let st = st.clone();
+        seg_btn(id, name, on).px(u(8.)).py(u(1.)).text_size(u(fs::SM)).tooltip(tip(why)).on_click(move |_, _, cx| {
+            st.update(cx, |s, cx| s.set_mark(f, cx));
+        })
+    };
+    let (px3, half) = data::STANDARD;
+    let by = seg()
+        .child(
+            pick(
+                "markStd",
+                "標準",
+                mk.standard(),
+                format!("大きさ {}px・濃さ {}%（既定）に戻します。つまみを動かすと手で決められます", trim(px3), half * 100.0),
+                Mark::to_standard,
+            )
+            .border_l_0(),
+        )
+        .child(pick(
+            "markAuto",
+            "自動",
+            mk.auto,
+            "点の数に合わせて大きさと濃さを決めます（少ないと大きく濃く、多いと小さく薄く）".into(),
+            |m| m.auto = true,
+        ));
     let choice = |id: &'static str, items: &[(&'static str, &'static str, Option<&'static str>)], cur: &str, is_look: bool| {
         let mut d = seg();
         for (i, (v, t, tp)) in items.iter().enumerate() {
@@ -608,7 +615,7 @@ fn mark_bar(st: &Entity<MapState>, inline: bool, window: &mut Window, cx: &mut A
             .gap_y(u(6.))
             .child(size_row)
             .child(alpha_row)
-            .child(auto)
+            .child(by)
             .child(look)
             .child(shape);
     }
@@ -631,7 +638,7 @@ fn mark_bar(st: &Entity<MapState>, inline: bool, window: &mut Window, cx: &mut A
                         .child(size_row)
                         .child(alpha_row),
                 )
-                .child(auto),
+                .child(by),
         )
         .child(div().flex().flex_wrap().items_center().gap(u(12.)).child(look).child(shape))
 }

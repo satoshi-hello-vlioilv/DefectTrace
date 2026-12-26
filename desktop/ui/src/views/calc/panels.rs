@@ -1,11 +1,12 @@
 //! 左の欄の部品: 基本情報（取り込んだロットの項目。直さない）・解析条件（発見設備・発見板厚・発見ピッチ・汚れ位置 A/B・誤差）・
-//! 結果（実転写距離・一致工程数・最有力の起点／候補ロール数）。
+//! 結果（実転写距離・一致工程数・最有力の起点／合うロールの数）。
 
 use super::{data, CalcMode, CalcView};
+use crate::keys::{KeySpot, Spot};
 use crate::theme::{fs, mono_font, pal, u};
 use crate::widgets::{btn_link, flag, select_box, select_field, select_opt, tip, Tone};
 use gpui::prelude::*;
-use gpui::{div, rgb, AnyElement, App, Context, Div, Entity, FontWeight, Window};
+use gpui::{div, rgb, AnyElement, Context, Div, Entity, FontWeight, Window};
 use gpui_component::input::InputState;
 use serde_json::Value;
 
@@ -259,7 +260,15 @@ impl CalcView {
     pub fn summary_el(&mut self, _cx: &mut Context<Self>) -> AnyElement {
         // ④ 結果: ロットがあれば開く（無ければ見出しと「出ます」の字だけ）
         if self.lot.is_none() {
-            return self.step_card(4, None, vec!["ロットを引いて条件を入れると出ます".into()], None, None, _cx).into_any_element();
+            // ロットを引かずにピッチだけで比べているときは、その結果を言う（右の表と食い違わない）
+            let line = match self.compare.as_ref().filter(|_| self.mode == CalcMode::Pitch) {
+                Some(c) => {
+                    let hit: Vec<_> = c.groups.iter().filter(|g| g.hits > 0).collect();
+                    format!("合うロール {} 本・{} 設備（右に一覧）", hit.iter().map(|g| g.hits).sum::<usize>(), hit.len())
+                }
+                None => "ロットを引いて条件を入れると出ます".into(),
+            };
+            return self.step_card(4, None, vec![line], None, None, _cx).into_any_element();
         }
         let body = self.result_body(_cx);
         self.step_card(4, None, vec![], None, None, _cx)
@@ -280,7 +289,7 @@ impl CalcView {
         }
     }
 
-    fn result_inner(&mut self, cx: &App) -> Div {
+    fn result_inner(&mut self, cx: &mut Context<Self>) -> Div {
         let tile = |label: &'static str, value: String, unit: &'static str, big: bool| {
             div()
                 .flex()
@@ -371,12 +380,35 @@ impl CalcView {
         } else {
             let cands: usize = procs.iter().map(|p| p["roll_candidates"].as_array().map_or(0, Vec::len)).sum();
             let with = procs.iter().filter(|p| p["roll_candidates"].as_array().is_some_and(|a| !a.is_empty())).count();
-            body = body.child(div().flex().gap(u(6.)).child(tile("候補ロール数", cands.to_string(), "本", true)).child(tile(
-                "候補のある工程",
-                with.to_string(),
-                "工程",
-                false,
-            )));
+            let tiles = div()
+                .flex()
+                .flex_wrap()
+                .bg(rgb(pal::SURFACE_2))
+                .child(tile("合うロール", cands.to_string(), "本", true))
+                .child(tile("合うロールのある工程", with.to_string(), "工程", true));
+            let tiles = tiles.child(
+                div()
+                    .w_full()
+                    .px(u(8.))
+                    .pb(u(5.))
+                    .bg(rgb(pal::SURFACE_2))
+                    .text_size(u(fs::SM))
+                    .text_color(rgb(pal::ACC))
+                    .child("右に一覧を出す ▸"),
+            );
+            // 押すと、合うロールの全部（どの工程のどのロールか）を右に出す
+            body = body.child(
+                tiles
+                    .id("calcResultHits")
+                    .key_spot("calcResultHits", Spot::default())
+                    .cursor_pointer()
+                    .rounded(u(4.))
+                    .border_1()
+                    .border_color(rgb(pal::LINE))
+                    .hover(|s| s.border_color(rgb(pal::ACC)))
+                    .tooltip(crate::widgets::tip("押すと、合うロールの全部を右に出します"))
+                    .on_click(cx.listener(|me, _, _, cx| me.pick_roll_sel(super::rolls::Sel::Hits, cx))),
+            );
         }
         body
     }

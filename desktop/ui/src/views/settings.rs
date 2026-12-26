@@ -8,9 +8,11 @@
 //!
 //! 頁ごとの中身は下位のファイル: fleet（使用状況・使用の履歴）・release（配布の頁と、この PC の版・更新・ショートカット）。
 
+pub(crate) mod access;
 mod convs;
 mod fleet;
 mod housekeep;
+mod order;
 mod release;
 mod roles;
 mod sources;
@@ -70,6 +72,12 @@ pub struct SettingsWindow {
     fleet: Option<Value>,
     /// 使用状況の絞り込み（all・active・behind）
     filter: &'static str,
+    /// 使用を止める欄（相手・いつまで）と、理由
+    stop: Option<access::Stop>,
+    /// 字の幅の物差し（長い名前を 2 段に分ける所を決める）
+    ruler: crate::widgets::Ruler,
+
+    stop_why: Entity<InputState>,
     /// 使用の履歴（/api/presence/sessions）と、PC での絞り込み
     hist: Option<Res<Value>>,
     pc_filter: String,
@@ -183,6 +191,8 @@ enum Tag {
     Dev,
     On,
     Me,
+    /// 使用を止めている
+    Stop,
 }
 
 fn tag(kind: Tag, text: impl Into<SharedString>) -> Div {
@@ -192,6 +202,7 @@ fn tag(kind: Tag, text: impl Into<SharedString>) -> Div {
         Tag::Dev => (dev::BG, dev::LINE, dev::INK),
         Tag::On => (pal::ACCBG, 0xb7cdee, pal::ACC),
         Tag::Me => (pal::PINBG, pal::PIN_LINE, pal::PIN),
+        Tag::Stop => (pal::DANGER, pal::DANGER, pal::PANE),
     };
     div()
         .flex_none()
@@ -282,8 +293,10 @@ fn filter_seg() -> Div {
     div().flex().flex_none().flex_wrap().border_1().border_color(rgb(pal::LINE)).rounded(u(6.)).overflow_hidden()
 }
 fn filter_btn(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>, on: bool) -> Stateful<Div> {
+    let id = id.into();
     let d = div()
-        .id(id)
+        .id(id.clone())
+        .key_spot(id, Spot::default().on(on))
         .px(u(12.))
         .py(u(4.))
         .border_r_1()
@@ -305,15 +318,16 @@ fn op_btn(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>, primar
 }
 /// 使っているか（緑の点・灰の点と字）。
 fn state(active: bool) -> Div {
-    dot(active, if active { "使用中" } else { "使っていない" })
+    let (ink, t) = if active { (pal::OK, "使用中") } else { (0xb9c1ca, "使っていない") };
+    dot(ink, t)
 }
-fn dot(active: bool, t: impl Into<SharedString>) -> Div {
+fn dot(ink: u32, t: impl Into<SharedString>) -> Div {
     div()
         .flex()
         .items_center()
         .gap(u(5.))
         .whitespace_nowrap()
-        .child(div().flex_none().size(u(8.)).rounded(u(4.)).bg(rgb(if active { pal::OK } else { 0xb9c1ca })))
+        .child(div().flex_none().size(u(8.)).rounded(u(4.)).bg(rgb(ink)))
         .child(t.into())
 }
 /// 誤り（赤字）。
@@ -328,6 +342,8 @@ impl SettingsWindow {
         cx.set_global(BadgeHandle(badge));
         let days = cx.new(|cx| InputState::new(window, cx).default_value("365"));
         let role_input = cx.new(|cx| InputState::new(window, cx).placeholder("ログイン名"));
+        let stop_why =
+            cx.new(|cx| InputState::new(window, cx).placeholder("任意。相手の画面に出ます（例: 版が古いため、更新してください）"));
         cx.observe(&role_input, |_, _, cx| cx.notify()).detach();
         // 管理者は、開いて 1.5 秒後と 5 分ごとに使用状況を読み、要更新の数を見出しのボタンに出す
         let poll = cx.spawn(async move |this, cx| {
@@ -352,6 +368,10 @@ impl SettingsWindow {
             me: Value::Null,
             fleet: None,
             filter: "all",
+            stop: None,
+            ruler: Default::default(),
+
+            stop_why,
             hist: None,
             pc_filter: String::new(),
             mine: None,
@@ -426,6 +446,9 @@ impl SettingsWindow {
     /// 頁を出す（開発者でなければ「この PC」「データ元」だけ）。中身を読み直す。
     pub fn show(&mut self, page: Page, cx: &mut Context<Self>) {
         let page = if self.developer() || matches!(page, Page::Sources | Page::Convs) { page } else { Page::Pc };
+        if page != self.page {
+            self.stop = None;
+        }
         self.page = page;
         self.rec = None;
         self.scroll.set_offset(gpui::point(px(0.), px(0.)));
@@ -1031,6 +1054,33 @@ pub fn scenes() -> Vec<Scene> {
         // 下まで送り、ロット番号の合わせ方を開いた所
         Scene { name: "settings-sources-lot", run: |_, cx| sources(true, cx), settle_ms: 2200 },
         Scene { name: "fleet", run: |_, cx| open_at(Page::Fleet, cx), settle_ms: 900 },
+        // 使用を止める欄・見出しで並べ替えた所
+        Scene {
+            name: "fleet-stop",
+            run: |_, cx| {
+                open_at(Page::Fleet, cx);
+                views(cx).settings.update(cx, |s, cx| s.demo_stop("検査PC-01@ito", cx));
+            },
+            settle_ms: 900,
+        },
+        // 開発者をまだ決めていないので、禁止できない所
+        Scene {
+            name: "fleet-stop-nobody",
+            run: |_, cx| {
+                open_at(Page::Fleet, cx);
+                views(cx).settings.update(cx, |s, cx| s.demo_stop("検査PC-01@ito", cx));
+                views(cx).settings.update(cx, |s, _| s.stop.iter_mut().for_each(|x| x.nobody = true));
+            },
+            settle_ms: 900,
+        },
+        Scene {
+            name: "fleet-sorted",
+            run: |_, cx| {
+                crate::prefs::set_pref(cx, "dt.sort.fleet", Some(("time", true)));
+                open_at(Page::Fleet, cx)
+            },
+            settle_ms: 900,
+        },
         Scene { name: "release", run: |_, cx| open_at(Page::Release, cx), settle_ms: 1200 },
         // ZIP を置いている所・置いた後・まだたどっている所・届かない所
         Scene { name: "release-place", run: |_, cx| release::demo("place", cx), settle_ms: 1400 },

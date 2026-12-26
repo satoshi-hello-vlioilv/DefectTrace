@@ -18,6 +18,8 @@ mod fit;
 pub mod link;
 mod origins;
 mod panels;
+mod pitch;
+pub mod rolls;
 mod search;
 mod steps;
 mod table;
@@ -92,6 +94,17 @@ pub struct CalcView {
     result: Option<Value>,
     calc_err: Option<String>,
     calc_seq: u64,
+    /// ロールマスタとの比較（ロットがあれば計算の答えの物・無ければ発見ピッチだけで比べた物）
+    compare: Option<std::sync::Arc<rolls::Compare>>,
+    /// 比べている工程か設備（None は、まだ選んでいない）・並び（登録の順か、差の小さい順か）・表の送り
+    roll_sel: Option<rolls::Sel>,
+    rolls_line: bool,
+    rolls_y: ScrollHandle,
+    list_y: ScrollHandle,
+    rolls_w: std::rc::Rc<std::cell::Cell<f32>>,
+    /// 点検から来たロール（表の行に印を付ける）
+    roll_mark: Option<usize>,
+
     // ---- 見方
     mode: CalcMode,
     cols_ov: HashMap<CalcMode, Map<String, Value>>,
@@ -224,6 +237,14 @@ impl CalcView {
             result: None,
             calc_err: None,
             calc_seq: 0,
+            compare: None,
+            roll_sel: None,
+            rolls_line: false,
+            rolls_y: ScrollHandle::new(),
+            list_y: ScrollHandle::new(),
+            rolls_w: Default::default(),
+            roll_mark: None,
+
             mode,
             cols_ov,
             col_menu: false,
@@ -585,6 +606,7 @@ impl CalcView {
                             }
                         }
                         me.masters = Some(v);
+                        me.recalc(cx);
                         cx.notify();
                     }
                 });
@@ -632,6 +654,7 @@ impl CalcView {
         if procs.is_empty() {
             self.result = None;
             self.calc_err = None;
+            self.compare_only(seq, cx);
             cx.notify();
             return;
         }
@@ -663,12 +686,31 @@ impl CalcView {
                 }
                 match r {
                     Ok(v) => {
+                        me.compare = rolls::Compare::parse(&v["roll_compare"]);
                         me.result = Some(v);
                         me.calc_err = None;
                     }
                     Err(e) => me.calc_err = Some(e),
                 }
                 cx.notify();
+            });
+        }));
+    }
+
+    /// ロットが無いとき: 発見ピッチを、全部の設備のロールと比べる（板厚の変化は見ない）。
+    fn compare_only(&mut self, seq: u64, cx: &mut Context<Self>) {
+        let body = json!({
+            "pitch": self.input_num(&self.pitch, cx).unwrap_or(0.0),
+            "tol": self.input_num(&self.tol, cx).unwrap_or(5.0),
+        });
+        let t = api(cx).send(cx, "POST", "/api/calc/compare", body);
+        self.calc_task = Some(cx.spawn(async move |this, cx| {
+            let r = t.await;
+            let _ = this.update(cx, |me, cx| {
+                if me.calc_seq == seq {
+                    me.compare = r.ok().as_ref().and_then(rolls::Compare::parse);
+                    cx.notify();
+                }
             });
         }));
     }
@@ -685,6 +727,11 @@ impl CalcView {
         let Some(row) = self.rows.get(ri) else { return };
         let v = data::text(row.get(key));
         self.editing = Some((ri, key));
+        // ピッチの見方では、直している工程のロールを右に出す（次の行へ移っても、右が前の工程のままにならない）
+        let sel = rolls::Sel::Group(pitch::key_of(row));
+        if self.mode == CalcMode::Pitch && self.roll_sel() != Some(sel.clone()) {
+            self.pick_roll_sel(sel, cx);
+        }
         crate::keys::aim(crate::keys::CENTER, gpui::SharedString::from(format!("calcCell-{ri}-{key}")));
         self.edit_err = None;
         self.menu = None;
@@ -910,6 +957,7 @@ impl Render for CalcView {
             .children(lbar);
         let (bg, bbar) = crate::widgets::vbar_auto(&self.body_y);
         let stale = self.stale_lot();
+        let body = self.pitch_body(window, cx);
         let right = div()
             .flex()
             .flex_col()
@@ -918,7 +966,9 @@ impl Render for CalcView {
             .min_h_0()
             .bg(rgb(pal::PANE))
             .child(self.toolbar_el(window, cx))
-            .child(
+            .child(if let Some(b) = body {
+                b
+            } else {
                 div()
                     .relative()
                     .flex_1()
@@ -942,8 +992,9 @@ impl Render for CalcView {
                                     .child(self.origins_el(cx)),
                             ),
                     )
-                    .children(bbar),
-            )
+                    .children(bbar)
+                    .into_any_element()
+            })
             // 下部: 検査計の転写候補（画像つき。押すと汚れ位置 A・B に入る）。表と起点を送っても下に留まる
             .children(self.cands_dock(f32::from(window.viewport_size().height) < cands::LOW_H, cx));
         div()
@@ -1212,6 +1263,59 @@ pub fn scenes() -> Vec<Scene> {
                 import_fixture(w, cx);
                 let c = crate::views::views(cx).calc;
                 c.update(cx, |c, cx| c.set_found_pitch(628.3, w, cx));
+            },
+            settle_ms: 1500,
+        },
+        // ピッチ計算で、入側のロールの合う工程を選んだ・点検・ロットなし
+        Scene {
+            name: "calc-pitch-pick",
+            run: |w, cx| {
+                open_calc(cx);
+                import_fixture(w, cx);
+                let c = crate::views::views(cx).calc;
+                c.update(cx, |c, cx| {
+                    c.set_found_pitch(1700.0, w, cx);
+                    c.pick_roll_sel(rolls::Sel::Group("6:L-2".into()), cx);
+                });
+            },
+            settle_ms: 1500,
+        },
+        Scene {
+            name: "calc-pitch-check",
+            run: |w, cx| {
+                open_calc(cx);
+                import_fixture(w, cx);
+                let c = crate::views::views(cx).calc;
+                c.update(cx, |c, cx| {
+                    c.set_found_pitch(628.3, w, cx);
+                    c.pick_roll_sel(rolls::Sel::Check, cx);
+                });
+            },
+            settle_ms: 1500,
+        },
+        // 工程の表も開いた（覚えた開き方は、ほかの場面へ残さない）
+        Scene {
+            name: "calc-pitch-table",
+            run: |w, cx| {
+                open_calc(cx);
+                import_fixture(w, cx);
+                let c = crate::views::views(cx).calc;
+                c.update(cx, |c, cx| {
+                    c.set_found_pitch(628.3, w, cx);
+                    crate::prefs::set_pref(cx, pitch::TABLE, true);
+                });
+            },
+            settle_ms: 1500,
+        },
+        Scene {
+            name: "calc-pitch-nolot",
+            run: |w, cx| {
+                open_calc(cx);
+                let c = crate::views::views(cx).calc;
+                c.update(cx, |c, cx| {
+                    c.set_found_pitch(628.3, w, cx);
+                    c.pick_roll_sel(rolls::Sel::Group(":TLV".into()), cx);
+                });
             },
             settle_ms: 1500,
         },

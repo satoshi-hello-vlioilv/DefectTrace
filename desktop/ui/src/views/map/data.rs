@@ -165,11 +165,18 @@ pub struct Mark {
     pub shape: String,
     /// 重なりの数で地を塗る（画面の部品には無い。案を撮る道具が使う）
     pub density: bool,
+    /// 覚えた形の版（0 は、既定が「自動」だった頃の物。`Mark::renew` が読み替える）
+    pub form: u8,
 }
+
+/// 標準の大きさ（px）と濃さ（利用者の決め 2026-12-26: 3px・50%。前の既定は「自動」）
+pub const STANDARD: (f32, f32) = (3.0, 0.5);
+const MARK_FORM: u8 = 1;
 
 impl Default for Mark {
     fn default() -> Self {
-        Mark { auto: true, size: 4.0, alpha: 0.55, look: "fill".into(), shape: "kind".into(), density: false }
+        let (size, alpha) = STANDARD;
+        Mark { auto: false, size, alpha, look: "fill".into(), shape: "kind".into(), density: false, form: 0 }
     }
 }
 
@@ -195,9 +202,28 @@ impl Mark {
             (self.size, self.alpha)
         }
     }
+    /// 標準の大きさと濃さか。
+    pub fn standard(&self) -> bool {
+        !self.auto && (self.size, self.alpha) == STANDARD
+    }
+    /// 標準の大きさと濃さにする（描き方と形は変えない）。
+    pub fn to_standard(&mut self) {
+        self.auto = false;
+        (self.size, self.alpha) = STANDARD;
+    }
+    /// 前の版が覚えた形を、いまの形に。前の既定の「自動」のままだった PC は、新しい標準にする（手で決めた大きさ・濃さは残す）。
+    fn renew(mut self, kept: &serde_json::Value) -> Mark {
+        if self.form < MARK_FORM {
+            if kept.get("auto").and_then(serde_json::Value::as_bool) != Some(false) {
+                self.to_standard();
+            }
+            self.form = MARK_FORM;
+        }
+        self
+    }
     /// 手で決めた値を範囲に収める（版 4.14 の setMark）。
     fn clamp(&mut self) {
-        self.size = if self.size.is_finite() && self.size > 0.0 { self.size.clamp(1.0, 28.0) } else { 4.0 };
+        self.size = if self.size.is_finite() && self.size > 0.0 { self.size.clamp(1.0, 28.0) } else { STANDARD.0 };
         self.alpha = if self.alpha.is_finite() && self.alpha > 0.0 { self.alpha.clamp(0.05, 1.0) } else { 1.0 };
     }
 }
@@ -247,7 +273,8 @@ const MARK_KEY: &str = "mapMarkStyle";
 
 impl MapState {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let mk = pref::<Mark>(cx, MARK_KEY).unwrap_or_default();
+        let kept = pref::<serde_json::Value>(cx, MARK_KEY).unwrap_or_default();
+        let mk = serde_json::from_value::<Mark>(kept.clone()).unwrap_or_default().renew(&kept);
         let size_slider = cx.new(|_| SliderState::new().min(1.0).max(28.0).step(0.5).default_value(mk.size));
         let alpha_slider = cx.new(|_| SliderState::new().min(5.0).max(100.0).step(5.0).default_value(mk.alpha * 100.0));
         // つまみを動かしたら、手で決めた大きさ・濃さにする（自動を外す）
@@ -508,7 +535,7 @@ mod tests {
 
     #[test]
     fn marks_follow_the_point_count_when_auto() {
-        let m = Mark::default();
+        let m = Mark { auto: true, ..Mark::default() };
         assert_eq!(m.look_of(10), (7.0, 0.85));
         assert_eq!(m.look_of(5000), (2.5, 0.25));
         let mut h = Mark { auto: false, size: 50.0, alpha: 0.0, ..Mark::default() };
@@ -517,7 +544,21 @@ mod tests {
         assert_eq!(h.look_of(10), (28.0, 1.0));
         // 覚えた形が欠けていても読める
         let r: Mark = serde_json::from_value(json!({"size": 9})).unwrap();
-        assert!(r.auto && r.size == 9.0 && r.look == "fill");
+        assert!(!r.auto && r.size == 9.0 && r.look == "fill");
+    }
+
+    #[test]
+    fn marks_start_at_three_px_and_half() {
+        assert_eq!(Mark::default().look_of(10), (3.0, 0.5));
+        assert_eq!(Mark::default().look_of(50_000), (3.0, 0.5), "点の数で変わらない");
+        let read = |v: serde_json::Value| serde_json::from_value::<Mark>(v.clone()).unwrap().renew(&v);
+        // 前の既定（自動）のまま、描き方だけ変えて覚えていた PC: 標準になり、描き方は残る
+        let old = read(json!({"auto": true, "size": 4.0, "alpha": 0.55, "look": "line", "shape": "kind"}));
+        assert!(old.standard() && old.look == "line");
+        // 手で決めた大きさ・濃さは残す
+        assert_eq!(read(json!({"auto": false, "size": 5.0, "alpha": 0.3})).look_of(10), (5.0, 0.3));
+        // いまの版で「自動」を選んだ物は、次に開いても自動
+        assert!(read(json!({"auto": true, "form": 1})).auto);
     }
 
     #[test]

@@ -197,6 +197,9 @@ struct State {
     regions: Vec<Region>,
     /// 枠（受ける所）ごとの、印の付いた物
     cur: HashMap<SharedString, u64>,
+    /// 前のこまで受けていた枠。印を描く所は 1 つだけにする（描く途中では、後から重なる小窓がまだ届いていない）
+    top: Option<SharedString>,
+
     /// 押した欄（None = 中央）
     zone: Option<SharedString>,
     /// 印を見せる（キーで動かしている間。マウスを押すと消す）
@@ -267,10 +270,14 @@ pub fn begin() -> impl IntoElement {
             }
         });
         // 窓・小窓が開いた・閉じた・打つ欄が替わったら、下の案内と欄の線を描き直す（枠の届けは、描き終えてそろう）
-        let was = (modal_open(), with(|s| s.typing.take()), typing_now(), with(|s| s.typed), wide());
+        let top = with(|s| {
+            s.top = active_id(s);
+            s.top.clone()
+        });
+        let was = (top, with(|s| s.typing.take()), typing_now(), with(|s| s.typed), wide());
         w.defer(cx, move |w, _| {
             let kind = Typing::read(w);
-            let now = (modal_open(), with(|s| s.typing.clone()), kind, with(|s| s.typed), wide());
+            let now = (with(|s| active_id(s)), with(|s| s.typing.clone()), kind, with(|s| s.typed), wide());
             with(|s| {
                 s.kind = kind;
                 if was.1 != s.typing || kind != was.2 || s.typed != was.3 {
@@ -281,7 +288,7 @@ pub fn begin() -> impl IntoElement {
                 return;
             }
             // Tab や Enter で打つ欄へ移ったときも、その欄が受けている物として見せる
-            if let (false, Some(at), ..) = &now {
+            if let (Some(at), false) = (&now.1, modal_open()) {
                 with(|s| s.zone = Some(at.clone()).filter(|z| z != CENTER));
             }
             // 打ち始めたら、黒い枠は消す（打つ欄は、その欄の青い枠で示す）
@@ -404,7 +411,8 @@ fn place_key(key: u64, b: Bounds<Pixels>, spot: Spot, w: &mut Window) {
         let c = b.center();
         let region = s.regions.iter().rposition(|r| r.b.contains(&c) || overlap(&r.b, &b))?;
         let root = root_of(s, region);
-        let ring = s.show && root == active(s) && s.cur.get(&s.regions[root].id) == Some(&key);
+        let id = &s.regions[root].id;
+        let ring = s.show && root == active(s) && s.top.as_ref().is_none_or(|t| t == id) && s.cur.get(id) == Some(&key);
         s.items.push(Item { key, b, mask, region, spot });
         Some(ring)
     });
@@ -465,6 +473,11 @@ pub fn fault() -> Option<String> {
 fn active(s: &State) -> usize {
     let find = |id: &str| s.regions.iter().position(|r| !r.modal && r.id == id);
     s.regions.iter().rposition(|r| r.modal).or_else(|| s.zone.as_ref().and_then(|z| find(z))).or_else(|| find(CENTER)).unwrap_or(usize::MAX)
+}
+
+/// その枠の名前。
+fn active_id(s: &State) -> Option<SharedString> {
+    s.regions.get(active(s)).map(|r| r.id.clone())
 }
 
 /// 枠 i を受け持つ所（窓の中の枠は、その窓。欄は自分）。
