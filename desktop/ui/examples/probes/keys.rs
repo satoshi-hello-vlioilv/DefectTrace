@@ -262,6 +262,20 @@ const FLOWS: &[Flow] = &[
         ok: |cx, s| state(cx).lot != s.lot,
     },
     Flow {
+        name: "木の行を押してすぐ Enter を押しても、画像の拡大は開かない（木の行に効く）",
+        scene: "lot",
+        steps: &[T(60., 320.), K("enter")],
+        want: "拡大は開かない・木がキーを受けている",
+        ok: |cx, _| !viewer(cx) && dt_ui::keys::zone().as_deref() == Some("tree") && dt_ui::keys::marked(),
+    },
+    Flow {
+        name: "木の行を押してすぐ ← で親の行へ",
+        scene: "lot",
+        steps: &[T(60., 340.), K("left"), K("left")],
+        want: "印が上へ動く",
+        ok: |_, _| dt_ui::keys::marked_at().is_some_and(|p| f32::from(p.y) < 325.),
+    },
+    Flow {
         name: "木から Esc で画像へ戻る",
         scene: "lot",
         steps: &[T(60., 262.), K("down"), K("escape"), K("down")],
@@ -271,7 +285,7 @@ const FLOWS: &[Flow] = &[
     Flow {
         name: "探す欄から ↓ で木へ・空白は欄に入る",
         scene: "lot",
-        steps: &[T(60., 172.), K("space"), K("down"), K("enter")],
+        steps: &[T(60., 247.), K("space"), K("down"), K("enter")],
         want: "画像はそのまま",
         ok: |cx, s| state(cx).cur == s.cur && !viewer(cx),
     },

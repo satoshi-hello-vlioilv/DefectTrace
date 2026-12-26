@@ -275,7 +275,7 @@ pub fn checkbox(id: impl Into<ElementId>, on: Option<bool>) -> Stateful<Div> {
 /// 矢印で止まれる入力欄（Enter で打ち始め、↑ ↓ で離れる）。
 pub fn field(st: &Entity<InputState>, input: impl IntoElement) -> Div {
     let to = st.clone();
-    let spot = Spot::default().run(move |w, cx| to.update(cx, |s, cx| s.focus(w, cx)));
+    let spot = Spot::default().typed().run(move |w, cx| to.update(cx, |s, cx| s.focus(w, cx)));
     div().child(input).key_spot(("field", st.entity_id()), spot)
 }
 

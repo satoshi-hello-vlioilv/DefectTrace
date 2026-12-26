@@ -72,6 +72,8 @@ pub struct Spot {
     first: bool,
     /// 印が来たら押す（頁の並び・一覧の選び。選びが印に付いてくる）
     follow: bool,
+    /// 字を打つ欄（押したときは、打つ所の線だけを見せる）
+    typed: bool,
     /// 押す代わりにすること（表の行を開く など）
     run: Option<Run>,
     /// 並びの見える枠（行が自分で切る一覧は、描く切り取りからは枠が分からないので渡す）
@@ -83,6 +85,10 @@ pub struct Spot {
 impl Spot {
     pub fn on(mut self, on: bool) -> Self {
         self.on = on;
+        self
+    }
+    pub fn typed(mut self) -> Self {
+        self.typed = true;
         self
     }
     pub fn first(mut self, first: bool) -> Self {
@@ -237,7 +243,8 @@ pub trait KeySpot: ParentElement + Sized {
                 Some(ring)
             });
             if ring == Some(true) {
-                let edge = b.dilate(px(1.)).intersect(&clip);
+                // 小さい物（チェック・色の見本）は、枠を外へ離す（物の色と紛れない）
+                let edge = b.dilate(px(if b.size.height < px(20.) { 4. } else { 1. })).intersect(&clip);
                 // 淡い青を重ねる（枠のある札やボタンの中でも、印の付いた 1 つが面で見分けられる）
                 w.paint_quad(gpui::fill(edge, gpui::rgba((pal::ACC << 8) | 0x20)).corner_radii(px(4.)));
                 // 濃い線の内に白い線（青いボタンの上でも、濃い線が地に沈まない。Windows の印と同じ形）
@@ -286,7 +293,10 @@ pub fn zone_only_scrolls() -> bool {
 
 /// キーを受ける欄を替える（None = 中央）。替わったら true。
 pub fn set_zone(z: Option<SharedString>) -> bool {
-    with(|s| std::mem::replace(&mut s.zone, z.clone()) != z)
+    with(|s| {
+        s.show &= z.is_some();
+        std::mem::replace(&mut s.zone, z.clone()) != z
+    })
 }
 
 /// 印を見せているか（Enter を印の物に使うか）。
@@ -299,7 +309,7 @@ pub fn marked() -> bool {
 
 /// マウスを押した: 押した欄がキーを受ける。押した物から動き始める。描き直しが要るなら true。
 pub fn pressed(at: Point<Pixels>) -> bool {
-    with(|s| {
+    let changed = with(|s| {
         if s.synth {
             return false;
         }
@@ -323,8 +333,22 @@ pub fn pressed(at: Point<Pixels>) -> bool {
             Some(k) => s.cur.insert(id, k),
             None => s.cur.remove(&id),
         };
-        was != (false, s.zone.clone())
-    })
+        // 左右の欄は、押した所に印を出す（Enter・← → が、すぐその物に効く）。字を打つ欄と MAP（印でなく欠陥を選ぶ）は出さない
+        s.show = s.zone.as_deref().is_some_and(|z| z != "map") && !hit.is_some_and(|k| s.items.iter().any(|i| i.key == k && i.spot.typed));
+        was != (s.show, s.zone.clone())
+    });
+    arrive();
+    changed
+}
+
+/// 欄に着いた: まだ印が無ければ、初めの物（選んでいる物・押した所のすぐ下）に印を置く。
+fn arrive() {
+    if zone().is_none() || !with(|s| s.show) {
+        return;
+    }
+    if let Some(Look { root, items, cur: None, start: Some((i, _)), .. }) = look() {
+        with(|s| s.cur.insert(root, items[i].0));
+    }
 }
 
 // ------------------------------------------------------------ 動く
@@ -412,7 +436,7 @@ fn look() -> Option<Look> {
 
 /// 左上への近さ（上を重く見る）。
 fn corner(b: &Bounds<Pixels>) -> f32 {
-    f32::from(b.top()) + f32::from(b.left()) * 0.5
+    f32::from(b.top()) + f32::from(b.left()) * 0.25
 }
 
 /// 印の付いた物の真ん中（小窓を添える所）。

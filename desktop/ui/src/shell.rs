@@ -602,7 +602,7 @@ impl MainView {
         }
         let back = if mode == Mode::Images { "Esc 画像へ戻る" } else { "Esc 表へ戻る" };
         match keys::zone().as_deref() {
-            Some("tree") => return format!("↑↓ ロットの木を動く / → 開く・← たたむ / Enter 押す / {back}"),
+            Some("tree") => return format!("↑↓ ロットの木を動く / → 開く / ← たたむ / Enter 開く / {back}"),
             Some("map") if mode == Mode::Images && view == View::Grid => return format!("↑↓←→ 近い欠陥へ / Enter 拡大 / {back}"),
             Some(_) if keys::zone_only_scrolls() => return format!("↑↓ この欄を送る / ←→ 画像を送る / {back}"),
             Some(_) => return format!("↑↓←→ この欄を動く / Enter 押す / {back}"),
@@ -623,7 +623,7 @@ impl MainView {
             .into(),
             (_, View::Map) => format!("↑↓←→ 近い欠陥へ / Enter 拡大 / {lots}"),
             (_, View::Pairs) => format!("↑↓ 候補を選ぶ / Enter 並べて見る / {lots}"),
-            (_, View::Pitch) => format!("↑↓ 候補・←→ その中の欠陥 / Enter 拡大 / {lots}"),
+            (_, View::Pitch) => format!("↑↓ 候補 / ←→ その中の欠陥 / Enter 拡大 / {lots}"),
             (_, View::Compare) => format!("↑↓ 行を選ぶ / Enter 押す / {lots}"),
             _ => format!("↑↓←→ 画像を選ぶ（Shift 続けて選ぶ） / Enter 拡大 / {lots} / Ctrl+C コピー / Ctrl+P 印刷"),
         }
@@ -800,7 +800,8 @@ impl Render for MainView {
                     .child(self.center(cx))
                     .when_some(right, |d, w| d.child(self.splitter("right", true, cx)).child(self.column("right", w, cx))),
             )
-            .child(self.footer(cx))
+            // 窓を開いている間は、窓の幕より上に描く（いま使えるキーの案内が沈まない。小窓〈priority 2・3〉よりは下）
+            .map(|d| if keys::modal_open() { d.child(gpui::deferred(self.footer(cx)).with_priority(1)) } else { d.child(self.footer(cx)) })
             // 重ねて出す窓（後に描く物が上。閉じているときは何も描かない）
             .child(v.viewer.clone())
             .child(v.pair_viewer.clone())
