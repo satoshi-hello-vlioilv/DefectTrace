@@ -603,6 +603,7 @@ impl MainView {
         match keys::zone().as_deref() {
             Some("tree") => return format!("↑↓ ロットの木を動く / → 開く・← たたむ / Enter 押す / {back}"),
             Some("map") if mode == Mode::Images && view == View::Grid => return format!("↑↓←→ 近い欠陥へ / Enter 拡大 / {back}"),
+            Some(_) if keys::zone_only_scrolls() => return format!("↑↓ この欄を送る / ←→ 画像を送る / {back}"),
             Some(_) => return format!("↑↓←→ この欄を動く / Enter 押す / {back}"),
             None => {}
         }

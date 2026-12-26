@@ -120,6 +120,13 @@ struct Region {
     close: Option<Run>,
 }
 
+impl Region {
+    /// 送る中身があるか
+    fn scrolls(&self) -> bool {
+        self.scroll.as_ref().is_some_and(|h| h.max_offset().y > px(0.5) || h.max_offset().x > px(0.5))
+    }
+}
+
 #[derive(Default)]
 struct State {
     items: Vec<Item>,
@@ -254,6 +261,11 @@ pub fn zone() -> Option<SharedString> {
     with(|s| s.zone.clone().filter(|z| s.regions.iter().any(|r| !r.modal && r.id == *z)))
 }
 
+/// 押した欄が、送るだけの欄か（選ぶ物が無い。← → は中央が受ける）。
+pub fn zone_only_scrolls() -> bool {
+    with(|s| s.zone.is_some() && !s.items.iter().any(|i| root_of(s, i.region) == active(s)))
+}
+
 /// キーを受ける欄を替える（None = 中央）。替わったら true。
 pub fn set_zone(z: Option<SharedString>) -> bool {
     with(|s| std::mem::replace(&mut s.zone, z.clone()) != z)
@@ -285,7 +297,9 @@ pub fn pressed(at: Point<Pixels>) -> bool {
         let hit = s.items.iter().rev().find(|x| x.region >= root && x.b.contains(&at) && x.mask.contains(&at)).map(|x| x.key);
         let id = s.regions[root].id.clone();
         if !s.regions[root].modal {
-            s.zone = Some(id.clone()).filter(|z| z != CENTER);
+            // 動く物も送る物も無い欄は受けない（中央が受け続ける）
+            let takes = s.items.iter().any(|x| root_of(s, x.region) == root) || s.regions[root].scrolls();
+            s.zone = Some(id.clone()).filter(|z| z != CENTER && takes);
         }
         match hit {
             Some(k) => s.cur.insert(id, k),
