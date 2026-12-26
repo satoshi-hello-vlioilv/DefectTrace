@@ -9,7 +9,6 @@ use gpui::{
     anchored, canvas, deferred, div, px, rgb, rgba, AnyElement, App, Div, ElementId, Entity, FontWeight, Pixels, SharedString, Stateful,
     Window,
 };
-use gpui_component::input::InputState;
 
 /// 字の説明（指を乗せると出る）。`.tooltip(tip("…"))`
 pub fn tip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView + 'static {
@@ -273,10 +272,8 @@ pub fn checkbox(id: impl Into<ElementId>, on: Option<bool>) -> Stateful<Div> {
 }
 
 /// 矢印で止まれる入力欄（Enter で打ち始め、↑ ↓ で離れる）。
-pub fn field(st: &Entity<InputState>, input: impl IntoElement) -> Div {
-    let to = st.clone();
-    let spot = Spot::default().typed().run(move |w, cx| to.update(cx, |s, cx| s.focus(w, cx)));
-    div().relative().child(input).child(crate::keys::typing(st)).key_spot(crate::keys::field_id(st), spot)
+pub fn field<T: gpui::Focusable + 'static>(st: &Entity<T>, input: impl IntoElement) -> Div {
+    div().relative().child(input).child(crate::keys::typing(st)).key_spot(crate::keys::field_id(st), crate::keys::typed_spot(st))
 }
 
 /// チェックの印だけ（行ごと押せる所の中に置く。方向キーは行が受ける）。

@@ -126,6 +126,11 @@ impl LotTable {
     }
 
     /// この列でまとめる（いまの段の下に足す）・外す。
+    /// 列の値でまとめているか（下の案内）。
+    pub fn grouped(&self) -> bool {
+        !self.arr.levels.is_empty()
+    }
+
     pub(super) fn group_by(&mut self, c: &str, on: bool, cx: &mut Context<Self>) {
         let mut lv = self.arr.levels.clone();
         if on {

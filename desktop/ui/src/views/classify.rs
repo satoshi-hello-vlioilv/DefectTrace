@@ -492,7 +492,10 @@ impl ClassifyView {
             }
         });
         self._subs.push(sub);
-        st.update(cx, |s, cx| s.select_all(window, cx));
+        st.update(cx, |s, cx| {
+            s.focus(window, cx);
+            s.select_all(window, cx);
+        });
         self.edit = Some((gid, st));
         cx.notify();
     }

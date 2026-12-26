@@ -748,9 +748,11 @@ impl CalcView {
 
     /// 表の欄を直すのを終える（Esc）。直していなければ false。
     pub fn end_edit(&mut self, cx: &mut Context<Self>) -> bool {
-        let was = self.is_editing();
+        let Some((ri, key)) = self.editing else { return false };
         self.finish_edit(cx);
-        was
+        // 直した欄に印を戻す（続けて矢印で隣へ動ける）
+        crate::keys::mark(crate::keys::CENTER, gpui::SharedString::from(format!("calcCell-{ri}-{key}")));
+        true
     }
 
     fn finish_edit(&mut self, cx: &mut Context<Self>) {
@@ -874,6 +876,10 @@ const STEPS_W: f32 = 300.;
 
 impl Render for CalcView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // 表の欄を離れてほかの欄を打ち始めたら、直すのを終える（橙の枠と下の案内を、打っている欄に合わせる）
+        if self.is_editing() && !self.editor.read(cx).focus_handle(cx).is_focused(window) {
+            self.finish_edit(cx);
+        }
         // 左: 番号の段 ① ロットを引く → ② 何のロットか → ③ 解析条件 → ④ 結果（steps.rs。済んだ ① ② は要約に畳む。③ は畳まない）
         let (lg, lbar) = crate::widgets::vbar_auto(&self.left_y);
         let left = div()

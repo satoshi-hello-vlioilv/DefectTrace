@@ -311,6 +311,27 @@ const FLOWS: &[Flow] = &[
         ok: |_, _| dt_ui::keys::marked_at().is_some_and(|p| (240. ..270.).contains(&f32::from(p.y))),
     },
     Flow {
+        name: "計算: 直している途中で左の欄へ Tab したら、↓ は表の行へ飛ばない",
+        scene: "calc-linked",
+        steps: &[K("down"), K("down"), K("enter"), K("5"), K("tab"), K("9"), K("down")],
+        want: "表の欄を打っていない",
+        ok: |cx, _| !dt_ui::views::views(cx).calc.read(cx).is_editing(),
+    },
+    Flow {
+        name: "設定: 登録を押した後の ↓ は、その並びから（頁は替わらない）",
+        scene: "settings-sources",
+        steps: &[T(420., 215.), K("down")],
+        want: "印は登録の並び",
+        ok: |_, _| dt_ui::keys::marked_at().is_some_and(|p| (320. ..540.).contains(&f32::from(p.x))),
+    },
+    Flow {
+        name: "データ項目: 分類を押した後の ↓ は、次の分類へ",
+        scene: "data-items",
+        steps: &[T(300., 254.), K("down")],
+        want: "印は左の分類",
+        ok: |_, _| dt_ui::keys::marked_at().is_some_and(|p| f32::from(p.x) < 500.),
+    },
+    Flow {
         name: "拡大の窓: Tab は所見へ・後ろの欄へは行かない",
         scene: "viewer-open",
         steps: &[K("tab"), K("escape"), K("down")],
@@ -365,6 +386,17 @@ const FLOWS: &[Flow] = &[
         steps: &[K("down"), K("enter"), K("escape")],
         want: "小窓が閉じ、画像はそのまま",
         ok: |cx, s| state(cx).cur == s.cur && !viewer(cx) && dt_ui::keys::modal_open(),
+    },
+    Flow {
+        name: "仕分け: グループを作ると、続けて名前を打てる・Enter で決まり、続きから矢印で動ける",
+        scene: "lot",
+        steps: &[T(200., 762.), K("down"), K("enter"), K("a"), K("enter"), K("down")],
+        want: "名前は「a」・拡大は開かない・印は仕分けの欄",
+        ok: |cx, _| {
+            dt_ui::views::classify::group_head(0, cx).is_some_and(|h| h.2 == "a")
+                && !viewer(cx)
+                && dt_ui::keys::marked_at().is_some_and(|p| p.x < gpui::px(300.))
+        },
     },
 ];
 

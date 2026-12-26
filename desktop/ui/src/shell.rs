@@ -608,8 +608,8 @@ impl MainView {
         use crate::views::lottable::LookAs;
         let (mode, view) = (model(cx).read(cx).mode, model(cx).read(cx).view);
         match (typing, keys::modal_open()) {
-            (Some(Typing::Lines), true) => return "↑↓ 行を動く / Enter 次の行 / Esc 閉じる".into(),
-            (Some(Typing::Line), true) => return "↑↓ ほかの項目へ / Enter 決める / Esc 閉じる".into(),
+            (Some(Typing::Lines), true) => return "↑↓ 行を動く / Enter 改行 / Esc 閉じる".into(),
+            (Some(Typing::Line), true) => return "↑↓ ほかの項目へ / Tab 次の字の欄 / Esc 閉じる".into(),
             (None, true) => return "↑↓←→ 選ぶ / Enter 押す / Esc 閉じる".into(),
             _ => {}
         }
@@ -621,8 +621,8 @@ impl MainView {
             return match keys::zone().as_deref() {
                 Some("tree") => format!("↑↓ ロットの木へ / Enter 1 件なら開く・ほかの日からも探す / {back}"),
                 Some("img") => format!("Enter 所見を残す / ↑↓ 上下の画像へ（書いた字は残ります） / {back}"),
-                Some(_) => format!("Enter 決める / ↑↓ この欄を動く / {back}"),
-                None => format!("Enter 決める / ↑↓ 下の並びへ / {back}"),
+                Some(_) => format!("↑↓ この欄を動く / {back}"),
+                None => format!("↑↓ 下の並びへ / {back}"),
             };
         }
         match keys::zone().as_deref() {
@@ -633,9 +633,15 @@ impl MainView {
             None => {}
         }
         let done = crate::views::lotnav::done_label(cx);
+        let grouped = "↑↓ 行を選ぶ / ←→ 横に送る / Enter まとまりを開閉・行ならロットを開く / 見出しを押す 並べ替え";
         let lots = format!("Ctrl+↑↓ 前後のロット / Ctrl+Enter {done}");
         match (mode, view) {
             (Mode::Calc, _) => "↑↓←→ 欄を選ぶ / Enter 直す（直している間は Enter で下の行へ） / Ctrl+K 画像を見るへ".into(),
+            (Mode::Quality, _) if self.views.quality.read(cx).grouped() => grouped.into(),
+            (Mode::Work, _) if self.views.work.read(cx).grouped() => grouped.into(),
+            (Mode::Table, _) if self.views.lot_table.read(cx).grouped() && self.views.lot_table.read(cx).look_as == LookAs::Table => {
+                grouped.into()
+            }
             (Mode::Quality | Mode::Work, _) => {
                 "↑↓ 行を選ぶ / ←→ 横に送る / Enter そのロットの計算へ / 見出しを押す 並べ替え・右押し 絞る".into()
             }
@@ -854,11 +860,6 @@ impl Render for MainView {
                     }
                 })
             }))
-            .capture_any_mouse_down(|e, w, _| {
-                if keys::pressed(e.position) {
-                    w.refresh();
-                }
-            })
             .on_action(|_: &NextInput, w, cx| w.defer(cx, |w, cx| keys::next_input(false, w, cx)))
             .on_action(|_: &PrevInput, w, cx| w.defer(cx, |w, cx| keys::next_input(true, w, cx)))
             .on_action(cx.listener(|_, _: &ToggleCalc, _, cx| {

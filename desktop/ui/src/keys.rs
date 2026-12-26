@@ -199,6 +199,14 @@ fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
 }
 
 impl State {
+    /// 欄を離れたら、打っていた欄から動き始める（矢印で止まれる欄だけ。表の中の欄は、表が自分で決める〈aim〉）。
+    fn start_at_typed(&mut self) {
+        let is_spot = self.items.iter().any(|i| i.key == self.typed);
+        if let Some(id) = self.typing.clone().filter(|_| is_spot && self.kind.is_some()) {
+            self.cur.insert(id, self.typed);
+        }
+    }
+
     /// 届けを捨てる（描き始め・後ろを隠す窓）。
     fn forget(&mut self) {
         self.regions.clear();
@@ -219,23 +227,34 @@ fn cover(paint: impl FnOnce(Bounds<Pixels>, &mut Window, &mut App) + 'static) ->
 /// 描き始め（画面のいちばん初めに置く）: 前のこまの届けを捨てる。無くなった小窓の印も忘れる。
 pub fn begin() -> impl IntoElement {
     cover(|_, w, cx| {
+        // 欄を開いたまま、ほかの物を押してから打ち直したら、また欄から動き始める
+        w.on_key_event(|e: &gpui::KeyDownEvent, phase, _, _| {
+            if phase == gpui::DispatchPhase::Capture && e.keystroke.key_char.is_some() {
+                with(State::start_at_typed);
+            }
+        });
+        // 押した所を覚える。画面の要素で受けると、重ねた窓の中で押した事が届かないので、窓から直に受ける
+        w.on_mouse_event(|e: &MouseDownEvent, phase, w, _| {
+            if phase == gpui::DispatchPhase::Capture && pressed(e.position) {
+                w.refresh();
+            }
+        });
         // 窓・小窓が開いた・閉じた・打つ欄が替わったら、下の案内と欄の線を描き直す（枠の届けは、描き終えてそろう）
-        let was = (modal_open(), with(|s| s.typing.take()), typing_now());
+        let was = (modal_open(), with(|s| s.typing.take()), typing_now(), with(|s| s.typed));
         w.defer(cx, move |w, _| {
             let kind = Typing::read(w);
-            let now = (modal_open(), with(|s| s.typing.clone()), kind);
+            let now = (modal_open(), with(|s| s.typing.clone()), kind, with(|s| s.typed));
             with(|s| {
                 s.kind = kind;
-                // 欄を離れたら、この欄から動き始める（矢印で止まれる欄だけ。表の中の欄は、表が自分で決める〈aim〉）
-                if let Some(id) = s.typing.clone().filter(|_| s.items.iter().any(|i| i.key == s.typed)) {
-                    s.cur.insert(id, s.typed);
+                if was.1 != s.typing || kind != was.2 || s.typed != was.3 {
+                    s.start_at_typed();
                 }
             });
             if was == now {
                 return;
             }
             // Tab や Enter で打つ欄へ移ったときも、その欄が受けている物として見せる
-            if let (false, Some(at), _) = &now {
+            if let (false, Some(at), ..) = &now {
                 with(|s| s.zone = Some(at.clone()).filter(|z| z != CENTER));
             }
             // 打ち始めたら、黒い枠は消す（打つ欄は、その欄の青い枠で示す）
@@ -445,7 +464,10 @@ pub fn pressed(at: Point<Pixels>) -> bool {
             None => s.cur.remove(&id),
         };
         // 左右の欄は、押した所に印を出す（Enter・← → が、すぐその物に効く）。字を打つ欄と MAP（印でなく欠陥を選ぶ）は出さない
-        s.show = s.zone.as_deref().is_some_and(|z| z != "map") && !hit.is_some_and(|k| s.items.iter().any(|i| i.key == k && i.spot.typed));
+        // 窓の中では、押した物が動き始めになるだけ（選んだ事は、その物の色で見える）
+        s.show = !s.regions[root].modal
+            && s.zone.as_deref().is_some_and(|z| z != "map")
+            && !hit.is_some_and(|k| s.items.iter().any(|i| i.key == k && i.spot.typed));
         was != (s.show, s.zone.clone())
     });
     arrive();
@@ -454,7 +476,7 @@ pub fn pressed(at: Point<Pixels>) -> bool {
 
 /// 欄に着いた: まだ印が無ければ、初めの物（選んでいる物・押した所のすぐ下）に印を置く。
 fn arrive() {
-    if zone().is_none() || !with(|s| s.show) {
+    if zone().is_none() || modal_open() || !with(|s| s.show) {
         return;
     }
     if let Some(Look { root, items, cur: None, start: Some((i, _)), .. }) = look() {
@@ -719,7 +741,10 @@ pub fn go(dir: Dir, w: &mut Window, cx: &mut App) -> bool {
                 Dir::Right => (120.0, 0.0),
                 _ => (0.0, step * dir.sign() as f32),
             };
-            wheel(w, cx, at, dx, dy);
+            // 横は、物が枠からはみ出しているときだけ（縦にだけ送る並びは、横のホイールも縦の送りに使ってしまう）
+            if !dir.sideways() || b.left() < mask.left() || b.right() > mask.right() {
+                wheel(w, cx, at, dx, dy);
+            }
             let Some(n) = look() else { return false };
             if dir.sideways() {
                 with(|s| s.show = true);
@@ -779,6 +804,15 @@ pub fn mark(root: impl Into<SharedString>, id: impl Into<ElementId>) {
 pub fn aim(root: impl Into<SharedString>, id: impl Into<ElementId>) {
     let key = hash(&id.into());
     with(|s| s.cur.insert(root.into(), key));
+}
+
+/// 打つ欄を、矢印で止まれる物にする（Enter で打ち始める）。
+pub fn typed_spot<T: Focusable + 'static>(st: &gpui::Entity<T>) -> Spot {
+    let to = st.clone();
+    Spot::default().typed().run(move |w, cx| {
+        let f = to.read(cx).focus_handle(cx);
+        w.focus(&f, cx)
+    })
 }
 
 /// 印の付いた物を押す（無ければ false）。

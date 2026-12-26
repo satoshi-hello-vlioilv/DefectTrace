@@ -853,8 +853,9 @@ impl PairsView {
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
             .relative()
-            .child(measure(self.list_w.clone(), true, who))
+            // 測る物は後ろに（送るときの番号〈scroll_to_item〉が、組の番号と合うように）
             .children(rows)
+            .child(measure(self.list_w.clone(), true, who))
             .into_any_element()
     }
 }

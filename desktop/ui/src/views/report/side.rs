@@ -185,8 +185,7 @@ impl ReportWindow {
                             .relative()
                             .flex_1()
                             .min_w_0()
-                            .child(Textarea::new(&self.note).h(u(68.)))
-                            .child(crate::keys::typing(&self.note)),
+                            .child(crate::widgets::field(&self.note, Textarea::new(&self.note).h(u(68.)))),
                     ),
             );
         div()
