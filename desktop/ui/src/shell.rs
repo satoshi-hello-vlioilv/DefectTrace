@@ -629,6 +629,26 @@ impl MainView {
         }
     }
 
+    /// いま方向キーを受けている所の名前（下の案内の頭に出す）。
+    fn receiver(&self, cx: &App) -> (&'static str, bool) {
+        if keys::modal_open() {
+            return ("窓", true);
+        }
+        if let Some(z) = keys::zone() {
+            let name = crate::views::layout::BLOCKS.iter().find(|b| b.0 == &*z).map_or("欄", |b| b.1);
+            return (name, true);
+        }
+        let m = model(cx).read(cx);
+        let name = match (m.mode, m.view) {
+            (Mode::Calc, _) => "計算",
+            (Mode::Images, View::Grid | View::Compare) => "画像",
+            (Mode::Images, View::Map) => "MAP",
+            (Mode::Images, _) => "候補",
+            _ => "表",
+        };
+        (name, false)
+    }
+
     fn footer(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let m = model(cx).read(cx);
         div()
@@ -643,9 +663,48 @@ impl MainView {
             .border_color(rgb(pal::LINE))
             .text_size(u(fs::SM))
             .child(div().text_color(if m.status_err { rgb(pal::NG) } else { rgb(pal::TXT) }).child(m.status.clone()))
-            .child(div().flex_1())
-            .child(div().text_color(rgb(pal::SUB)).whitespace_nowrap().overflow_hidden().child(SharedString::from(self.key_hint(cx))))
+            .child(hint_line(self.receiver(cx), &self.key_hint(cx)))
     }
+}
+
+/// 下の案内の行: 受けている所の名前 ＋ キー（キーの形）と、すること。入りきらない分は後ろから丸ごと落とす（字の途中で切らない）。
+fn hint_line((who, moved): (&'static str, bool), hint: &str) -> gpui::Div {
+    let name = div()
+        .flex_none()
+        .px(u(7.))
+        .rounded(u(4.))
+        .font_weight(gpui::FontWeight::BOLD)
+        .map(|d| if moved { d.bg(rgb(pal::ACC)).text_color(rgb(pal::PANE)) } else { d.bg(rgb(pal::ACCBG)).text_color(rgb(pal::ACC)) })
+        .child(who);
+    let one = |s: &str| {
+        let row = div().flex().flex_none().items_center().gap(u(4.)).h(u(26.)).whitespace_nowrap();
+        match s.split_once(' ').filter(|(k, _)| k.starts_with(|c: char| c.is_ascii() || "↑↓←→".contains(c))) {
+            Some((k, what)) => row
+                .child(
+                    div()
+                        .px(u(5.))
+                        .rounded(u(3.))
+                        .border_1()
+                        .border_color(rgb(pal::LINE))
+                        .bg(rgb(pal::BG))
+                        .text_color(rgb(pal::TXT))
+                        .line_height(u(17.))
+                        .child(k.to_string()),
+                )
+                .child(what.to_string()),
+            None => row.child(s.to_string()),
+        }
+    };
+    div()
+        .flex()
+        .flex_1()
+        .min_w_0()
+        .items_center()
+        .justify_end()
+        .gap(u(10.))
+        .text_color(rgb(pal::SUB))
+        .child(name)
+        .child(div().flex().flex_wrap().min_w_0().h(u(26.)).overflow_hidden().gap_x(u(12.)).children(hint.split(" / ").map(one)))
 }
 
 /// 方向キーの行き先: いちばん上の窓・小窓 → 拡大・比べる窓 → 押した欄 → 中央（見えている画面だけが動く）。
