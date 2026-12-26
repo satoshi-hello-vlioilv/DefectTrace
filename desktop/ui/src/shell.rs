@@ -653,6 +653,9 @@ impl MainView {
                 LookAs::Table => rows("Enter そのロットを開く / 見出しを押す 並べ替え / Ctrl+K 計算"),
                 LookAs::Flow => rows("Enter そのロットを開く / 設備の札を押す その設備で絞る / Ctrl+K 計算"),
                 LookAs::Trend => "↑↓←→ 棒・凡例・分け方を選ぶ / Enter 押す（棒ならそのロットを開く） / Ctrl+K 計算".into(),
+                LookAs::Pos if self.views.lot_table.read(cx).pos.as_ref().is_some_and(|p| p.read(cx).on_streak()) => {
+                    "↑↓ 幅位置を選ぶ（図で目立ちます） / Enter 目立たせる・戻す / ← ロットへ / Ctrl+K 計算".into()
+                }
                 LookAs::Pos => "↑↓←→ ロット・続いている幅位置を選ぶ / Enter そのロットを開く / Ctrl+K 計算".into(),
             },
             (_, View::Map) => format!("↑↓←→ 近い欠陥へ / Enter 拡大 / {lots}"),

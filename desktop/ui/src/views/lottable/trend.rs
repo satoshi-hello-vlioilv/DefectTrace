@@ -375,10 +375,17 @@ impl TrendView {
             }
             many => {
                 self.drill = Some((b.label.clone(), many.iter().map(|&k| ls[k].path.clone()).collect()));
-                self.rebuild(cx);
+                self.restart(cx);
                 cx.notify();
             }
         }
+    }
+
+    /// 棒を開いた・戻った: 図を作り直し、矢印は新しい側の棒から動き始める
+    fn restart(&mut self, cx: &App) {
+        self.rebuild(cx);
+        let last = self.trend.as_ref().map_or(0, |t| t.bins.len().saturating_sub(1));
+        crate::keys::aim(crate::keys::CENTER, ("tr-bin", last));
     }
 
     /// 「通った設備」で分けるときの、分ける物の欄（工程ごとの設備・選んだ設備の実績の項目）
@@ -556,7 +563,7 @@ impl TrendView {
                         .gap(u(8.))
                         .child(btn_link("tr-back", "‹ 範囲の全体へ戻る").text_color(rgb(pal::ACC)).on_click(cx.listener(|me, _, _, cx| {
                             me.drill = None;
-                            me.rebuild(cx);
+                            me.restart(cx);
                             cx.notify();
                         })))
                         .child(div().font_weight(FontWeight::BOLD).child(format!("{name} のロット"))),
@@ -979,7 +986,7 @@ fn paint(b: Bounds<Pixels>, t: &Trend, shown: &[usize], metric: Metric, hover: O
     let view = Bounds::new(at(v0 + left, 0.0), size(px(v1 - v0 - left - right), px(h)));
     for i in 0..n {
         let bar = Bounds::new(at(left + i as f32 * slot, TOP), size(px(slot), px(ph + names_h)));
-        crate::keys::place(("tr-bin", i), bar, Spot::default().first(i + 1 == n).within_box(view), window);
+        crate::keys::place(("tr-bin", i), bar, Spot::default().first(i + 1 == n).across().within_box(view), window);
     }
     Hit { b: Some(b), left, slot, n }
 }

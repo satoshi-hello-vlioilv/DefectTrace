@@ -239,12 +239,19 @@ impl PosView {
         cx.notify();
     }
 
-    /// 指している升目（矢印の印の行が先。無ければマウス）
+    /// 指している升目（矢印の印の行が先〈升目は無し。内訳は図の右の端に出す〉。無ければマウス）
     fn pointed(&self) -> Option<((usize, usize), Point<Pixels>)> {
         let hit = self.hit.borrow();
-        let left = |p: Point<Pixels>| Some(point(hit.b?.left() + px(LEFT / 2.0), p.y));
-        let key = crate::keys::pointed().filter(|p| hit.cell(*p).is_some()).and_then(left);
-        key.and_then(|p| Some((hit.cell(p)?, p))).or(self.hover)
+        let key = crate::keys::pointed().and_then(|p| {
+            let (row, _) = hit.cell(p)?;
+            Some(((row, hit.cols), point(hit.b?.left() + px(LEFT + hit.cw * hit.cols as f32), p.y)))
+        });
+        key.or(self.hover)
+    }
+
+    /// 「続いている幅位置」の札に印があるか（下の案内を替える）
+    pub fn on_streak(&self) -> bool {
+        (0..self.streaks.len().min(STREAKS)).any(|i| crate::keys::marked_on(("pv-st", i)))
     }
 
     fn open(&self, i: usize, cx: &mut Context<Self>) {
@@ -532,6 +539,7 @@ impl PosView {
         let i = self.lots.len().checked_sub(row + 1)?;
         let l = self.lots.get(i)?;
         // 上の方の行では下へ出す（図の上の切り替えのボタンを隠さない）
+        let left = at.x > self.scroll.bounds().center().x;
         let below = at.y - self.scroll.bounds().top() < px(100.);
         let g = &self.grid;
         let cells = g.rows.get(i)?;
@@ -563,9 +571,14 @@ impl PosView {
         Some(
             gpui::deferred(
                 gpui::anchored()
-                    .anchor(if below { gpui::Anchor::TopLeft } else { gpui::Anchor::BottomLeft })
+                    .anchor(match (below, left) {
+                        (true, false) => gpui::Anchor::TopLeft,
+                        (true, true) => gpui::Anchor::TopRight,
+                        (false, false) => gpui::Anchor::BottomLeft,
+                        (false, true) => gpui::Anchor::BottomRight,
+                    })
                     .snap_to_window_with_margin(px(8.))
-                    .position(point(at.x + px(14.), at.y + px(if below { 14. } else { -10. })))
+                    .position(point(at.x + px(if left { -14. } else { 14. }), at.y + px(if below { 14. } else { -10. })))
                     .child(body),
             )
             .with_priority(2)

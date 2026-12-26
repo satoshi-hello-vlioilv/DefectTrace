@@ -436,6 +436,30 @@ const FLOWS: &[Flow] = &[
         ok: |_, _| dt_ui::keys::marked_at().is_some_and(|p| f32::from(p.x) > 300. && f32::from(p.y) > 900.),
     },
     Flow {
+        name: "棒の図の Home は左の端の棒へ（上のボタンへ行かない）",
+        scene: "hist-trend-machine",
+        steps: &[K("left"), K("home")],
+        want: "左の端の棒",
+        ok: |_, _| dt_ui::keys::marked_on(("tr-bin", 0usize)),
+    },
+    Flow {
+        name: "棒の図の End は右の端の棒へ",
+        scene: "hist-trend-machine",
+        steps: &[K("left"), K("home"), K("end"), K("left")],
+        want: "右の端の 1 つ左の棒",
+        ok: |_, _| dt_ui::keys::marked_at().is_some_and(|p| f32::from(p.x) > 1600.),
+    },
+    Flow {
+        name: "150 本の棒を End・Home で行き来しても、印の棒まで送られる",
+        scene: "hist-trend-machine",
+        steps: &[T(445., 177.), K("left"), K("end"), K("home"), K("end")],
+        want: "右の端の棒（図の中）",
+        ok: |_, _| {
+            dt_ui::keys::marked_on(("tr-bin", 149usize))
+                && dt_ui::keys::marked_at().is_some_and(|p| (1600. ..1680.).contains(&f32::from(p.x)))
+        },
+    },
+    Flow {
         name: "木のロットを押して開いたら、すぐ → で画像が進む",
         scene: "lot",
         steps: &[T(100., 400.), T(100., 380.), K("right")],

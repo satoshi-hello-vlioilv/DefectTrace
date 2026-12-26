@@ -43,6 +43,10 @@ impl Dir {
     pub fn sideways(self) -> bool {
         matches!(self, Dir::Left | Dir::Right)
     }
+    /// 1 画面分・端まで一度に動くキー
+    fn jumps(self) -> bool {
+        matches!(self, Dir::PageUp | Dir::PageDown | Dir::Home | Dir::End)
+    }
 }
 
 /// 方向キーを押した（extend: Shift を押しながら＝選びを広げる）。
@@ -78,6 +82,8 @@ pub struct Spot {
     run: Option<Run>,
     /// 並びの見える枠（行が自分で切る一覧は、描く切り取りからは枠が分からないので渡す）
     within: Option<Bounds<Pixels>>,
+    /// 横に並ぶ図の棒（Home・End は左右の端、PageUp・PageDown は 1 画面分の横へ）
+    across: bool,
     /// ← → のときにすること（木をたたむ・開く。true = 済んだ）
     side: Option<Side>,
 }
@@ -108,6 +114,10 @@ impl Spot {
     }
     pub fn follow(mut self) -> Self {
         self.follow = true;
+        self
+    }
+    pub fn across(mut self) -> Self {
+        self.across = true;
         self
     }
     /// 印が来ただけでは押さない（探した字が消える など、押すと失う物があるときは Enter で）
@@ -640,6 +650,12 @@ pub fn keyed() {
     with(|s| s.mouse = false);
 }
 
+/// 物 id に印を見せているか。
+pub fn marked_on(id: impl Into<ElementId>) -> bool {
+    let key = hash(&id.into());
+    marked() && with(|s| s.regions.get(active(s)).and_then(|r| s.cur.get(&r.id)) == Some(&key))
+}
+
 /// 最後の操作はマウスか。
 pub fn by_mouse() -> bool {
     with(|s| s.mouse)
@@ -707,9 +723,9 @@ fn grip(b: Bounds<Pixels>, reg: usize) -> Option<Point<Pixels>> {
 
 /// 物が隠れていれば、見える所まで送る。
 fn show_all(key: u64, view: Bounds<Pixels>, w: &mut Window, cx: &mut App) {
-    let Some((b, mask, _)) = spot_of(key) else { return };
-    // 見える枠（隠れきった物は、枠が分からないので欄の枠で測る）
-    let m = if overlap(&mask, &b) { mask.intersect(&view) } else { view };
+    let Some((b, mask, sp)) = spot_of(key) else { return };
+    // 見える枠（隠れきった物は、渡された枠が無ければ分からないので、欄の枠で測る）
+    let m = if sp.within.is_some() || overlap(&mask, &b) { mask.intersect(&view) } else { view };
     let over = |lo: Pixels, hi: Pixels, a: Pixels, z: Pixels| {
         // 枠より大きい物は、頭をそろえる
         if lo < a || hi - lo > z - a {
@@ -803,6 +819,17 @@ pub fn go(dir: Dir, w: &mut Window, cx: &mut App) -> bool {
     let (key, b, reg) = l.items[from];
     let mask = spot_of(key).map_or(l.b, |x| if overlap(&x.1, &x.0) { x.1.intersect(&l.b) } else { l.b });
     let Some(at) = grip(b, reg) else { return false };
+    if let (true, Some((_, _, Spot { across: true, .. }))) = (dir.jumps(), spot_of(key)) {
+        // 棒の並び: 右（下）へ動く量を x で比べ、行き先にいちばん近い棒へ
+        let page = f32::from(mask.size.width) - f32::from(b.size.width);
+        let to = f32::from(b.left()) + dir.sign() as f32 * if matches!(dir, Dir::Home | Dir::End) { 1e6 } else { page };
+        let line = l.items.iter().filter(|i| i.2 == reg && i.1.top() == b.top() && i.1.bottom() == b.bottom());
+        let off = |i: &(u64, Bounds<Pixels>, usize)| (f32::from(i.1.left()) - to).abs();
+        if let Some(t) = line.min_by(|x, y| off(x).total_cmp(&off(y))) {
+            put(&l.root, t.0, l.b, w, cx);
+        }
+        return true;
+    }
     match dir {
         Dir::PageUp | Dir::PageDown | Dir::Home | Dir::End => {
             let page = f32::from(mask.size.height) - f32::from(b.size.height);
