@@ -17,8 +17,8 @@ use crate::widgets::{btn, btn_primary, check_label, empty, measure, seg, seg_btn
 use dt_core::text::{num_text, text_of};
 use gpui::prelude::*;
 use gpui::{
-    actions, div, px, rgb, AnyElement, App, AppContext, Context, Div, Entity, EntityId, FocusHandle, FontWeight, KeyBinding, ScrollHandle,
-    SharedString, Task, Window,
+    div, px, rgb, AnyElement, App, AppContext, Context, Div, Entity, EntityId, FocusHandle, FontWeight, ScrollHandle, SharedString, Task,
+    Window,
 };
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::slider::{SliderEvent, SliderState};
@@ -26,8 +26,6 @@ use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
-
-actions!(dt_pairs, [PairPrev, PairNext, PairOpen]);
 
 /// 表と裏の欠陥の番号の組。
 pub type Pair = (i64, i64);
@@ -229,13 +227,6 @@ impl PairsView {
     }
 
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        cx.bind_keys([
-            KeyBinding::new("left", PairPrev, Some("DtPairs")),
-            KeyBinding::new("up", PairPrev, Some("DtPairs")),
-            KeyBinding::new("right", PairNext, Some("DtPairs")),
-            KeyBinding::new("down", PairNext, Some("DtPairs")),
-            KeyBinding::new("enter", PairOpen, Some("DtPairs")),
-        ]);
         let tol0 = remembered("pTol", "5", cx);
         let tol = num_input(&tol0, "", window, cx);
         let tol_r = cx.new(|_| SliderState::new().min(0.0).max(30.0).step(0.5).default_value(tol0.parse::<f32>().unwrap_or(5.0)));
@@ -972,20 +963,7 @@ impl Render for PairsView {
         let bar = self.bar(window, cx);
         let sum = self.summary(cx);
         let list = self.list(cx);
-        div()
-            .id("pairView")
-            .key_context("DtPairs")
-            .track_focus(&self.focus)
-            .flex()
-            .flex_col()
-            .size_full()
-            .min_h_0()
-            .on_action(cx.listener(|me, _: &PairPrev, _, cx| me.step(-1, cx)))
-            .on_action(cx.listener(|me, _: &PairNext, _, cx| me.step(1, cx)))
-            .on_action(cx.listener(|me, _: &PairOpen, w, cx| me.open_viewer(w, cx)))
-            .child(bar)
-            .children(sum)
-            .child(list)
+        div().id("pairView").track_focus(&self.focus).flex().flex_col().size_full().min_h_0().child(bar).children(sum).child(list)
     }
 }
 

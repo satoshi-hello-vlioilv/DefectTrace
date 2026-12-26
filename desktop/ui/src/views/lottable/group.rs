@@ -7,6 +7,7 @@
 
 use super::arrange::{self, Arrange, Deco, Ent, Kind, Level, LOOKS, LOT_ORDER, MAX_COLLAPSED, MAX_LEVELS};
 use super::*;
+use crate::keys::{KeySpot, Spot};
 
 /// 段の深さ 1 つぶんの字下げ（px。LotScope の --ind × 16px）
 pub(super) const IND: f32 = 16.;
@@ -457,6 +458,11 @@ impl LotTable {
             }
         }
         let key = e.key.clone();
+        // Enter はたたむ・開く（木の行と違い、← → は表を横に送るのに使う）
+        let (me, k2) = (cx.entity().downgrade(), e.key.clone());
+        let spot = Spot::default().run(move |_, cx| {
+            let _ = me.update(cx, |this, cx| this.toggle_group(&k2, cx));
+        });
         div()
             .id(SharedString::from(format!("lg:{}", e.key)))
             .group("lghead")
@@ -480,6 +486,7 @@ impl LotTable {
                 }])
             }))
             .child(div().absolute().top_0().left_0().right_0().h(px(1.)).bg(rgb(LAST_LINE)))
+            .key_spot(SharedString::from(format!("lg:{}", e.key)), spot)
             .into_any_element()
     }
 

@@ -196,6 +196,10 @@ impl HitIndex {
         let b = self.bounds?;
         Some((self.geom.as_ref()?, f32::from(pos.x - b.origin.x), f32::from(pos.y - b.origin.y)))
     }
+    /// 描いた点の全部（points の位置と、枠の中の位置）。
+    pub fn spots(&self) -> impl Iterator<Item = (usize, f32, f32)> + '_ {
+        self.pts.iter().copied()
+    }
     /// 点（points の位置 k）を描いた、窓の上の位置。
     pub fn pos_of(&self, k: usize) -> Option<Point<Pixels>> {
         let b = self.bounds?;

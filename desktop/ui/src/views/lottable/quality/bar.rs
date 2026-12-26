@@ -1012,6 +1012,14 @@ impl LotTable {
                 }
             }))
             .child(body);
+        let me = cx.entity().downgrade();
+        let shut = move |_: &mut Window, cx: &mut App| {
+            let _ = me.update(cx, |this, cx| {
+                this.q_close_pop();
+                cx.notify();
+            });
+        };
+        let card = crate::keys::popup("qPop", shut, card);
         let pop = deferred(anchored().position(at).snap_to_window_with_margin(px(8.)).child(card)).with_priority(2).into_any_element();
         Some(match modal {
             Some(m) => div().child(pop).child(m).into_any_element(),

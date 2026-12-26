@@ -1,0 +1,646 @@
+//! 方向キーの共通の仕組み。
+//!
+//! どの画面でも同じ決まりで動くように、「押せる物・並びの行」は描くときに自分の場所を届け出て（[`KeySpot::key_spot`]）、
+//! 「欄・窓」は自分の枠を届け出る（[`pane`]・[`modal`]）。矢印はその届けの中から、向きの先でいちばん近い物へ印（青い枠）を移す。
+//! 並びの続きが隠れていれば、その分だけ送る。Enter・Space は印の付いた物を押す。画面ごとの作り込みは要らず、
+//! 新しいボタンや小窓も、共通の部品（widgets.rs）で作れば矢印が効く。
+//!
+//! 受ける所の順: いちばん上の窓・小窓（重ねた物の後ろは動かさない）→ 押した欄 → 中央。
+//! 自分の選びを持つ画面（画像一覧・MAP・転写・ピッチ）は、shell が向きを渡す。
+
+use crate::theme::pal;
+use gpui::prelude::*;
+use gpui::{
+    canvas, div, point, px, quad, rgb, Action, App, Bounds, ElementId, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, Pixels, PlatformInput, Point, ScrollDelta, ScrollEvent, ScrollHandle, SharedString, TouchPhase, Window,
+};
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
+use std::rc::Rc;
+
+/// 動く向き。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Dir {
+    Up,
+    Down,
+    Left,
+    Right,
+    PageUp,
+    PageDown,
+    Home,
+    End,
+}
+
+impl Dir {
+    /// 並びを 1 本とみたときの進み（前へ −1・次へ 1）。
+    pub fn sign(self) -> isize {
+        match self {
+            Dir::Up | Dir::Left | Dir::PageUp | Dir::Home => -1,
+            _ => 1,
+        }
+    }
+    pub fn sideways(self) -> bool {
+        matches!(self, Dir::Left | Dir::Right)
+    }
+}
+
+/// 方向キーを押した（extend: Shift を押しながら＝選びを広げる）。
+#[derive(Clone, Debug, PartialEq, Action)]
+#[action(namespace = dt, no_json)]
+pub struct Go {
+    pub dir: Dir,
+    pub extend: bool,
+}
+
+/// 入力欄に字を打っている間の ↑ ↓（欄から並びへ移る）。
+#[derive(Clone, Debug, PartialEq, Action)]
+#[action(namespace = dt, no_json)]
+pub struct Leave {
+    pub dir: Dir,
+}
+
+type Run = Rc<dyn Fn(&mut Window, &mut App)>;
+type Side = Rc<dyn Fn(bool, &mut Window, &mut App) -> bool>;
+
+/// 印を置ける物の性質。
+#[derive(Clone, Default)]
+pub struct Spot {
+    /// 今の値・選んでいる物（初めはここから動く）
+    on: bool,
+    /// 初めに印を置く物
+    first: bool,
+    /// 印が来たら押す（頁の並び・一覧の選び。選びが印に付いてくる）
+    follow: bool,
+    /// Enter のとき、押す代わりにすること（表の行を開く など）
+    run: Option<Run>,
+    /// ← → のときにすること（木をたたむ・開く。true = 済んだ）
+    side: Option<Side>,
+}
+
+impl Spot {
+    pub fn on(mut self, on: bool) -> Self {
+        self.on = on;
+        self
+    }
+    pub fn first(mut self, first: bool) -> Self {
+        self.first = first;
+        self
+    }
+    pub fn follow(mut self) -> Self {
+        self.follow = true;
+        self
+    }
+    pub fn run(mut self, f: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.run = Some(Rc::new(f));
+        self
+    }
+    pub fn side(mut self, f: impl Fn(bool, &mut Window, &mut App) -> bool + 'static) -> Self {
+        self.side = Some(Rc::new(f));
+        self
+    }
+}
+
+struct Item {
+    key: u64,
+    b: Bounds<Pixels>,
+    mask: Bounds<Pixels>,
+    /// 入っている枠（regions の位置）
+    region: usize,
+    spot: Spot,
+}
+
+struct Region {
+    id: SharedString,
+    b: Bounds<Pixels>,
+    modal: bool,
+    /// 欄の中身の送り（行の無い欄は、矢印でこれを送る）
+    scroll: Option<ScrollHandle>,
+    /// Esc で閉じるとき
+    close: Option<Run>,
+}
+
+#[derive(Default)]
+struct State {
+    items: Vec<Item>,
+    regions: Vec<Region>,
+    /// 枠（受ける所）ごとの、印の付いた物
+    cur: HashMap<SharedString, u64>,
+    /// 押した欄（None = 中央）
+    zone: Option<SharedString>,
+    /// 印を見せる（キーで動かしている間。マウスを押すと消す）
+    show: bool,
+    /// 最後に押した所と、その枠
+    at: Option<(Point<Pixels>, SharedString)>,
+    /// 自分で流したマウスの出来事（人が押したとみなさない）
+    synth: bool,
+}
+
+thread_local!(static ST: RefCell<State> = RefCell::default());
+
+fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
+    ST.with(|s| f(&mut s.borrow_mut()))
+}
+
+/// 中央の枠の名前。
+pub const CENTER: &str = "center";
+
+// ------------------------------------------------------------ 届け出（描くとき）
+
+fn cover(paint: impl FnOnce(Bounds<Pixels>, &mut Window, &mut App) + 'static) -> impl IntoElement {
+    canvas(|_, _, _| {}, move |b, _, w, cx| paint(b, w, cx)).absolute().top_0().left_0().size_full()
+}
+
+/// 描き始め（画面のいちばん初めに置く）: 前のこまの届けを捨てる。無くなった小窓の印も忘れる。
+pub fn begin() -> impl IntoElement {
+    cover(|_, _, _| {
+        with(|s| {
+            let State { regions, cur, items, .. } = s;
+            cur.retain(|id, _| regions.iter().any(|r| r.id == *id));
+            regions.clear();
+            items.clear();
+        })
+    })
+}
+
+fn region(id: impl Into<SharedString>, modal: bool, scroll: Option<ScrollHandle>, close: Option<Run>) -> impl IntoElement {
+    let id = id.into();
+    cover(move |b, _, _| with(|s| s.regions.push(Region { id, b, modal, scroll, close })))
+}
+
+/// 欄の枠（送らない入れ物の、いちばん初めの子に置く）。
+pub fn pane(id: impl Into<SharedString>) -> impl IntoElement {
+    region(id, false, None, None)
+}
+
+/// 中身を送る欄の枠（行が無い欄は、矢印で中身を送る）。
+pub fn scroll_pane(id: impl Into<SharedString>, scroll: ScrollHandle) -> impl IntoElement {
+    region(id, false, Some(scroll), None)
+}
+
+/// 重ねた窓・小窓の枠（開いている間、後ろの画面はキーを受けない）。
+pub fn modal(id: impl Into<SharedString>) -> impl IntoElement {
+    region(id, true, None, None)
+}
+
+/// 重ねた小窓の枠（Esc で close を呼ぶ）。
+pub fn modal_closing(id: impl Into<SharedString>, close: impl Fn(&mut Window, &mut App) + 'static) -> impl IntoElement {
+    region(id, true, None, Some(Rc::new(close)))
+}
+
+/// 幕（`widgets::dismiss`）を持たない小窓を、枠ごと包む（中を送る小窓でも、枠は動かない）。
+pub fn popup(id: impl Into<SharedString>, close: impl Fn(&mut Window, &mut App) + 'static, body: impl IntoElement) -> gpui::Div {
+    div().relative().child(modal_closing(id, close)).child(body)
+}
+
+fn hash(id: &ElementId) -> u64 {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    id.hash(&mut h);
+    h.finish()
+}
+
+/// 矢印で印を移せる物（ボタン・選ぶ行・チェック など）。
+pub trait KeySpot: ParentElement + Sized {
+    fn key_spot(self, id: impl Into<ElementId>, spot: Spot) -> Self {
+        let key = hash(&id.into());
+        self.child(cover(move |b, w, _| {
+            let mask = w.content_mask().bounds;
+            let ring = with(|s| {
+                let c = b.center();
+                let region = s.regions.iter().rposition(|r| r.b.contains(&c) || overlap(&r.b, &b))?;
+                let root = root_of(s, region);
+                let ring = s.show && root == active(s) && s.cur.get(&s.regions[root].id) == Some(&key);
+                s.items.push(Item { key, b, mask, region, spot });
+                Some(ring)
+            });
+            if ring == Some(true) {
+                let edge = b.dilate(px(1.)).intersect(&mask);
+                // 濃い線の内に白い線（青いボタンの上でも、濃い線が地に沈まない。Windows の印と同じ形）
+                let line = |b, r: f32, t: f32, c| quad(b, px(r), gpui::transparent_black(), px(t), rgb(c), gpui::BorderStyle::Solid);
+                w.paint_quad(line(edge.dilate(px(-2.)), 2., 1., pal::PANE));
+                w.paint_quad(line(edge, 4., 2., pal::KEY));
+            }
+        }))
+    }
+}
+
+impl<T: ParentElement + Sized> KeySpot for T {}
+
+// ------------------------------------------------------------ 受ける所
+
+fn overlap(a: &Bounds<Pixels>, b: &Bounds<Pixels>) -> bool {
+    let i = a.intersect(b);
+    i.size.width > px(0.) && i.size.height > px(0.)
+}
+
+/// いま受ける枠（いちばん上の窓 → 押した欄 → 中央）。
+fn active(s: &State) -> usize {
+    let find = |id: &str| s.regions.iter().position(|r| !r.modal && r.id == id);
+    s.regions.iter().rposition(|r| r.modal).or_else(|| s.zone.as_ref().and_then(|z| find(z))).or_else(|| find(CENTER)).unwrap_or(usize::MAX)
+}
+
+/// 枠 i を受け持つ所（窓の中の枠は、その窓。欄は自分）。
+fn root_of(s: &State, i: usize) -> usize {
+    s.regions[..=i].iter().rposition(|r| r.modal).unwrap_or(i)
+}
+
+/// 窓・小窓が開いているか。
+pub fn modal_open() -> bool {
+    with(|s| s.regions.iter().any(|r| r.modal))
+}
+
+/// 押した欄（中央なら None）。
+pub fn zone() -> Option<SharedString> {
+    with(|s| s.zone.clone().filter(|z| s.regions.iter().any(|r| !r.modal && r.id == *z)))
+}
+
+/// キーを受ける欄を替える（None = 中央）。替わったら true。
+pub fn set_zone(z: Option<SharedString>) -> bool {
+    with(|s| std::mem::replace(&mut s.zone, z.clone()) != z)
+}
+
+/// 印を見せているか（Enter を印の物に使うか）。
+pub fn marked() -> bool {
+    with(|s| {
+        let a = active(s);
+        s.show && s.regions.get(a).and_then(|r| s.cur.get(&r.id)).is_some_and(|k| s.items.iter().any(|i| i.key == *k))
+    })
+}
+
+/// マウスを押した: 押した欄がキーを受ける。押した物から動き始める。描き直しが要るなら true。
+pub fn pressed(at: Point<Pixels>) -> bool {
+    with(|s| {
+        if s.synth {
+            return false;
+        }
+        s.at = s.regions.iter().rev().find(|r| r.b.contains(&at)).map(|r| (at, r.id.clone()));
+        let was = (std::mem::take(&mut s.show), s.zone.clone());
+        let Some(i) = s.regions.iter().rposition(|r| r.b.contains(&at)) else {
+            if !s.regions.iter().any(|r| r.modal) {
+                s.zone = None;
+            }
+            return was != (false, s.zone.clone());
+        };
+        let root = root_of(s, i);
+        let hit = s.items.iter().rev().find(|x| x.region >= root && x.b.contains(&at) && x.mask.contains(&at)).map(|x| x.key);
+        let id = s.regions[root].id.clone();
+        if !s.regions[root].modal {
+            s.zone = Some(id.clone()).filter(|z| z != CENTER);
+        }
+        match hit {
+            Some(k) => s.cur.insert(id, k),
+            None => s.cur.remove(&id),
+        };
+        was != (false, s.zone.clone())
+    })
+}
+
+// ------------------------------------------------------------ 動く
+
+/// 向きの先の、いちばん近い物。上下は横の位置が重なる物を先に、無ければ同じ枠の中の次の段。
+fn next_of(items: &[(u64, Bounds<Pixels>, usize)], from: usize, dir: Dir) -> Option<usize> {
+    let (_, f, fr) = items[from];
+    let v = |p: Pixels| f32::from(p);
+    let score = |b: &Bounds<Pixels>| -> Option<(f32, f32)> {
+        // along: 向きの先への隔たり・gap: 横へのずれ（重なっていれば 0）・off: 真ん中どうしのずれ
+        let (c, k) = (b.center(), f.center());
+        let (along, gap, off, ahead) = match dir {
+            Dir::Down => (v(b.top() - f.bottom()), v((b.left() - f.right()).max(f.left() - b.right())), v(b.left() - f.left()), c.y > k.y),
+            Dir::Up => (v(f.top() - b.bottom()), v((b.left() - f.right()).max(f.left() - b.right())), v(b.left() - f.left()), c.y < k.y),
+            Dir::Right => (v(b.left() - f.right()), v((b.top() - f.bottom()).max(f.top() - b.bottom())), v(c.y - k.y), c.x > k.x),
+            _ => (v(f.left() - b.right()), v((b.top() - f.bottom()).max(f.top() - b.bottom())), v(c.y - k.y), c.x < k.x),
+        };
+        (ahead && along > -4.0).then_some((along.max(0.0) + off.abs() * 0.05, gap.max(0.0)))
+    };
+    let all: Vec<(usize, f32, f32, bool)> = items
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| *i != from)
+        .filter_map(|(i, (_, b, r))| score(b).map(|(a, g)| (i, a, g, *r == fr)))
+        .collect();
+    let best = |it: &mut dyn Iterator<Item = &(usize, f32, f32, bool)>, cross: f32| {
+        it.min_by(|x, y| (x.1 + x.2 * cross).total_cmp(&(y.1 + y.2 * cross))).map(|x| x.0)
+    };
+    // まっすぐ先（同じ枠 → ほかの枠）→ 同じ枠の、ずれた所
+    best(&mut all.iter().filter(|x| x.2 <= 0.0 && x.3), 0.0)
+        .or_else(|| best(&mut all.iter().filter(|x| x.2 <= 0.0 && dir.sideways()), 0.0))
+        .or_else(|| best(&mut all.iter().filter(|x| x.3 && !dir.sideways()), 0.2))
+        .or_else(|| best(&mut all.iter().filter(|x| dir.sideways() && x.1 < 60.0), 3.0))
+}
+
+/// いま受ける枠の中の物（鍵・場所・入っている枠）と、印の位置。
+struct Look {
+    root: SharedString,
+    b: Bounds<Pixels>,
+    items: Vec<(u64, Bounds<Pixels>, usize)>,
+    cur: Option<usize>,
+    /// 印が無いとき、初めに置く物（on の物は「そこから動く」）
+    start: Option<(usize, bool)>,
+    scroll: Option<ScrollHandle>,
+}
+
+fn look() -> Option<Look> {
+    with(|s| {
+        let a = active(s);
+        let r = s.regions.get(a)?;
+        let own: Vec<&Item> = s.items.iter().filter(|i| root_of(s, i.region) == a).collect();
+        // 半分より多く見えている（横に長い表の行は、縦だけで見る）
+        let shown = |i: &Item| {
+            let y = i.b.center().y;
+            overlap(&i.mask, &i.b) && i.mask.top() <= y && y <= i.mask.bottom()
+        };
+        let items: Vec<_> = own.iter().map(|i| (i.key, i.b, i.region)).collect();
+        let cur = s.cur.get(&r.id).and_then(|k| own.iter().position(|i| i.key == *k));
+        // 押した所（この窓・欄の中で押したときだけ。窓を開いたボタンの位置は使わない）
+        let at = s.at.as_ref().filter(|(_, id)| own.iter().any(|i| s.regions[i.region].id == *id));
+        let near = |i: &Item| at.is_some_and(|(_, id)| s.regions[i.region].id == *id);
+        let at = at.map(|a| a.0);
+        // 初めの印: 選んでいる物（押した枠の中を先に） → 決めてある物 → 押した所のすぐ下 → 見えている初めの物
+        let start = own
+            .iter()
+            .position(|i| i.spot.on && near(i))
+            .or_else(|| own.iter().position(|i| i.spot.on))
+            .map(|i| (i, true))
+            .or_else(|| own.iter().position(|i| i.spot.first && shown(i)).map(|i| (i, false)))
+            .or_else(|| {
+                let below = |i: &&Item| at.is_none_or(|p| i.b.bottom() > p.y);
+                let pick = |f: &dyn Fn(&&Item) -> bool| {
+                    own.iter()
+                        .enumerate()
+                        .filter(|(_, i)| shown(i) && f(i))
+                        .min_by(|(_, x), (_, y)| (x.b.top(), x.b.left()).partial_cmp(&(y.b.top(), y.b.left())).unwrap())
+                        .map(|(i, _)| (i, false))
+                };
+                pick(&below).or_else(|| pick(&|_| true))
+            });
+        Some(Look { root: r.id.clone(), b: r.b, items, cur, start, scroll: r.scroll.clone() })
+    })
+}
+
+fn spot_of(key: u64) -> Option<(Bounds<Pixels>, Bounds<Pixels>, Spot)> {
+    with(|s| s.items.iter().rev().find(|i| i.key == key).map(|i| (i.b, i.mask, i.spot.clone())))
+}
+
+/// 自分でマウスの出来事を流す（人が押したとはみなさない）。終わったら、指していた所へ戻す。
+fn send(w: &mut Window, cx: &mut App, evs: Vec<PlatformInput>) {
+    let back = w.mouse_position();
+    with(|s| s.synth = true);
+    for e in evs {
+        w.dispatch_event(e, cx);
+    }
+    w.dispatch_event(
+        PlatformInput::MouseMove(MouseMoveEvent { position: back, pressed_button: None, modifiers: Modifiers::default() }),
+        cx,
+    );
+    with(|s| s.synth = false);
+}
+
+/// 押す（クリックと同じ道を通す）。
+fn click(w: &mut Window, cx: &mut App, at: Point<Pixels>) {
+    let (button, modifiers, click_count) = (MouseButton::Left, Modifiers::default(), 1);
+    send(
+        w,
+        cx,
+        vec![
+            PlatformInput::MouseMove(MouseMoveEvent { position: at, pressed_button: None, modifiers }),
+            PlatformInput::MouseDown(MouseDownEvent { button, position: at, modifiers, click_count, first_mouse: false }),
+            PlatformInput::MouseUp(MouseUpEvent { button, position: at, modifiers, click_count }),
+        ],
+    );
+}
+
+/// 送る（ホイールと同じ道を通し、描き直して新しい場所を届けさせる）。
+fn wheel(w: &mut Window, cx: &mut App, at: Point<Pixels>, dx: f32, dy: f32) {
+    let delta = ScrollDelta::Pixels(point(px(-dx), px(-dy)));
+    send(
+        w,
+        cx,
+        vec![PlatformInput::Scroll(ScrollEvent {
+            position: at,
+            delta,
+            modifiers: Modifiers::default(),
+            touch_phase: TouchPhase::Moved,
+            source: Default::default(),
+        })],
+    );
+    w.draw(cx).clear(cx);
+}
+
+/// 物が隠れていれば、見える所まで送る。
+fn show_all(key: u64, view: Bounds<Pixels>, w: &mut Window, cx: &mut App) {
+    let Some((b, mask, _)) = spot_of(key) else { return };
+    // 見える枠（隠れきった物は、枠が分からないので欄の枠で測る）
+    let m = if overlap(&mask, &b) { mask.intersect(&view) } else { view };
+    let over = |lo: Pixels, hi: Pixels, a: Pixels, z: Pixels| {
+        // 枠より大きい物は、頭をそろえる
+        if lo < a || hi - lo > z - a {
+            f32::from(lo - a)
+        } else {
+            f32::from(hi - z).max(0.0)
+        }
+    };
+    let dy = over(b.top(), b.bottom(), m.top(), m.bottom());
+    // 横は、枠より広い物（表の行）では動かさない
+    let dx = if b.size.width > m.size.width { 0.0 } else { over(b.left(), b.right(), m.left(), m.right()) };
+    if dy.abs() > 1.0 || dx.abs() > 1.0 {
+        wheel(w, cx, m.center(), dx, dy);
+    }
+}
+
+fn put(root: &SharedString, key: u64, view: Bounds<Pixels>, w: &mut Window, cx: &mut App) {
+    with(|s| {
+        s.cur.insert(root.clone(), key);
+        s.show = true;
+    });
+    show_all(key, view, w, cx);
+    if let Some((b, mask, sp)) = spot_of(key) {
+        if sp.follow && !sp.on {
+            click(w, cx, b.intersect(&mask).center());
+        }
+    }
+    w.refresh();
+}
+
+/// 向きへ動く。動いた・送ったら true（何も無ければ false。呼ぶ側が次の受け手へ渡す）。
+pub fn go(dir: Dir, w: &mut Window, cx: &mut App) -> bool {
+    let Some(l) = look() else { return false };
+    if l.items.is_empty() {
+        return scroll_by(&l, dir, w);
+    }
+    // 印のある物が自分で受ける（木の開閉）
+    if let (true, Some(c)) = (dir.sideways(), l.cur) {
+        if let Some((_, _, Spot { side: Some(f), .. })) = spot_of(l.items[c].0) {
+            return f(dir == Dir::Right, w, cx);
+        }
+    }
+    let from = match (l.cur, l.start) {
+        (Some(c), _) => c,
+        (None, Some((i, true))) => i,
+        (None, Some((i, false))) if !matches!(dir, Dir::Home | Dir::End) => {
+            put(&l.root, l.items[i].0, l.b, w, cx);
+            return true;
+        }
+        (None, Some((i, _))) => i,
+        (None, None) => return false,
+    };
+    let (key, b, reg) = l.items[from];
+    let mask = spot_of(key).map_or(l.b, |x| if overlap(&x.1, &x.0) { x.1.intersect(&l.b) } else { l.b });
+    match dir {
+        Dir::PageUp | Dir::PageDown | Dir::Home | Dir::End => {
+            let page = f32::from(mask.size.height) - f32::from(b.size.height);
+            let d = if matches!(dir, Dir::Home | Dir::End) { 1e6 } else { page.max(24.0) };
+            wheel(w, cx, mask.center(), 0.0, d * dir.sign() as f32);
+            let Some(n) = look() else { return false };
+            // 同じ枠・同じ縦の並びの中で、送りきった先の端か、画面の上の同じ高さの物
+            let line = n.items.iter().filter(|i| i.2 == reg && i.1.left() < b.right() && b.left() < i.1.right());
+            let moved = n.items.iter().find(|i| i.0 == key).is_none_or(|i| i.1 != b);
+            let end = matches!(dir, Dir::Home | Dir::End) || !moved;
+            let seen = line.filter(|i| end || overlap(&i.1, &mask));
+            let to = if end {
+                seen.max_by(|x, y| (x.1.top() * dir.sign() as f32).partial_cmp(&(y.1.top() * dir.sign() as f32)).unwrap())
+            } else {
+                seen.min_by(|x, y| f32::from((x.1.top() - b.top()).abs()).total_cmp(&f32::from((y.1.top() - b.top()).abs())))
+            };
+            if let Some(t) = to {
+                put(&n.root, t.0, n.b, w, cx);
+            }
+            true
+        }
+        _ => {
+            if let Some(i) = next_of(&l.items, from, dir) {
+                put(&l.root, l.items[i].0, l.b, w, cx);
+                return true;
+            }
+            // 並びの続きが隠れている（見えている分しか描かない一覧）か、行より広い表: 送ってから探し直す
+            let step = f32::from(b.size.height).max(24.0);
+            let (dx, dy) = match dir {
+                Dir::Left => (-120.0, 0.0),
+                Dir::Right => (120.0, 0.0),
+                _ => (0.0, step * dir.sign() as f32),
+            };
+            wheel(w, cx, mask.center(), dx, dy);
+            let Some(n) = look() else { return false };
+            if dir.sideways() {
+                with(|s| s.show = true);
+                w.refresh();
+                return true;
+            }
+            let Some(c) = n.items.iter().position(|i| i.0 == key) else { return true };
+            match next_of(&n.items, c, dir) {
+                Some(i) => put(&n.root, n.items[i].0, n.b, w, cx),
+                // 端: 印を見せて、見える所に留める
+                None => put(&n.root, key, n.b, w, cx),
+            }
+            true
+        }
+    }
+}
+
+/// 行の無い欄: 中身を送る。
+fn scroll_by(l: &Look, dir: Dir, w: &mut Window) -> bool {
+    let Some(h) = &l.scroll else { return false };
+    let o = h.offset();
+    // 横だけに送る欄（傾向の図）は、どの矢印も横へ
+    let across = f32::from(h.max_offset().y) <= 0.5;
+    if dir.sideways() != across && dir.sideways() {
+        return false;
+    }
+    let (max, page, y) = if across {
+        (f32::from(h.max_offset().x), f32::from(h.bounds().size.width) * 0.9, -f32::from(o.x))
+    } else {
+        (f32::from(h.max_offset().y), f32::from(h.bounds().size.height) * 0.9, -f32::from(o.y))
+    };
+    let to = match dir {
+        Dir::Up | Dir::Down | Dir::Left | Dir::Right => y + if across { 96.0 } else { 48.0 } * dir.sign() as f32,
+        Dir::PageUp | Dir::PageDown => y + page * dir.sign() as f32,
+        Dir::Home => 0.0,
+        Dir::End => max,
+    };
+    if max <= 0.5 {
+        return false;
+    }
+    let to = px(-to.clamp(0.0, max));
+    h.set_offset(if across { point(to, o.y) } else { point(o.x, to) });
+    w.refresh();
+    true
+}
+
+/// 枠 root の印を、物 id へ移す（画面が自分で行き先を決めるとき）。
+pub fn mark(root: impl Into<SharedString>, id: impl Into<ElementId>) {
+    let key = hash(&id.into());
+    with(|s| {
+        s.cur.insert(root.into(), key);
+        s.show = true;
+    })
+}
+
+/// 印の付いた物を押す（無ければ false）。
+pub fn press(w: &mut Window, cx: &mut App) -> bool {
+    if !marked() {
+        return false;
+    }
+    let Some(k) = look().and_then(|l| l.cur.map(|c| l.items[c].0)) else { return false };
+    let Some((b, mask, sp)) = spot_of(k) else { return false };
+    match sp.run {
+        Some(f) => f(w, cx),
+        None => click(w, cx, b.intersect(&mask).center()),
+    }
+    w.refresh();
+    true
+}
+
+/// Esc: いちばん上の小窓を閉じる・押した欄から中央へ戻す（どちらも無ければ false）。
+pub fn escape(w: &mut Window, cx: &mut App) -> bool {
+    let top = with(|s| s.regions.iter().rev().find(|r| r.modal).map(|r| r.close.clone()));
+    match top {
+        Some(Some(f)) => {
+            f(w, cx);
+            w.refresh();
+            true
+        }
+        _ => false,
+    }
+}
+
+/// キーを受けている欄の目印（見出しの上の青い線）。
+pub fn zone_mark(id: &str) -> Option<gpui::Div> {
+    with(|s| s.zone.as_deref() == Some(id)).then(|| div().absolute().top_0().left_0().right_0().h(px(3.)).bg(rgb(pal::ACC)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::size;
+
+    fn at(k: u64, x: f32, y: f32, w: f32, r: usize) -> (u64, Bounds<Pixels>, usize) {
+        (k, Bounds { origin: point(px(x), px(y)), size: size(px(w), px(20.)) }, r)
+    }
+
+    /// 並び（左の頁）と中身（右のボタン）: 上下は同じ並び・左右は隣の枠へ。
+    #[test]
+    fn moves_to_the_nearest_ahead() {
+        let it =
+            [at(1, 0., 0., 100., 1), at(2, 0., 30., 100., 1), at(3, 200., 10., 60., 2), at(4, 300., 10., 60., 2), at(5, 200., 80., 60., 2)];
+        let go = |from: usize, d| next_of(&it, from, d).map(|i| it[i].0);
+        assert_eq!(go(0, Dir::Down), Some(2));
+        assert_eq!(go(1, Dir::Up), Some(1));
+        assert_eq!(go(1, Dir::Down), None, "左の並びの端から、右の中身へは跳ばない");
+        assert_eq!(go(0, Dir::Right), Some(3));
+        assert_eq!(go(2, Dir::Right), Some(4));
+        assert_eq!(go(3, Dir::Down), Some(5), "真下に無ければ、同じ枠の次の段");
+        assert_eq!(go(2, Dir::Left), Some(1));
+        assert_eq!(go(3, Dir::Right), None);
+    }
+
+    /// 升目は、真下・真上へ動く。
+    #[test]
+    fn keeps_the_column_in_a_grid() {
+        let it: Vec<_> = (0..9).map(|i| at(i, (i % 3) as f32 * 50., (i / 3) as f32 * 24., 46., 0)).collect();
+        for c in 0..3 {
+            assert_eq!(next_of(&it, c, Dir::Down), Some(c + 3));
+            assert_eq!(next_of(&it, c + 6, Dir::Up), Some(c + 3));
+        }
+        assert_eq!(next_of(&it, 4, Dir::Left), Some(3));
+        assert_eq!(next_of(&it, 4, Dir::Right), Some(5));
+    }
+}

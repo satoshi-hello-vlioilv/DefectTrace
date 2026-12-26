@@ -322,6 +322,15 @@ impl LotTable {
             }))
             .child(div().id("lookPopBody").max_h(room).overflow_y_scroll().track_scroll(&scroll).p(u(14.)).pr(u(14.) + gutter).child(body))
             .children(bars);
+        let me = cx.entity().downgrade();
+        let shut = move |_: &mut Window, cx: &mut App| {
+            let _ = me.update(cx, |me, cx| {
+                me.look_open = false;
+                me.look_pop = None;
+                cx.notify();
+            });
+        };
+        let card = crate::keys::popup("lookPop", shut, card);
         Some(
             deferred(anchored().anchor(Anchor::TopRight).position(at).snap_to_window_with_margin(px(8.)).child(card))
                 .with_priority(2)

@@ -9,6 +9,7 @@
 //! グループは この PC の作業場所の classes.json に残す。見本は特徴の値ごと残すので、ほかのロットにも使える。
 
 use crate::api::{api, q, Outbox, Res};
+use crate::keys::{KeySpot, Spot};
 use crate::model::{model, ModelEvent, Ph};
 use crate::theme::{css_color, fs, mono_font, pal, u};
 use crate::views::layout::block;
@@ -821,6 +822,7 @@ impl ClassifyView {
         let gid6 = gid.clone();
         let mut row = div()
             .id(SharedString::from(format!("cls-g-{gid}")))
+            .key_spot(SharedString::from(format!("cls-g-{gid}")), Spot::default().on(on))
             .flex()
             .flex_col()
             .gap(px(2.))

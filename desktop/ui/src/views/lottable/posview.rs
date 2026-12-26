@@ -5,6 +5,7 @@
 
 use super::{LotRef, Scope};
 use crate::api::api;
+use crate::keys::{KeySpot, Spot};
 use crate::model::{model, Lot, Mode};
 use crate::prefs::{pref, set_pref};
 use crate::theme::{fs, mono_font, pal, u};
@@ -448,6 +449,7 @@ impl PosView {
             .child(
                 div()
                     .relative()
+                    .child(crate::keys::pane(crate::keys::CENTER))
                     .flex_1()
                     .min_h_0()
                     .child(
@@ -474,6 +476,7 @@ impl PosView {
         let at = |r: usize| self.lots.get(r).map(|l| l.at.clone()).unwrap_or_default();
         div()
             .id(("pv-st", i))
+            .key_spot(("pv-st", i), Spot::default().on(on).follow())
             .flex()
             .flex_col()
             .gap(u(2.))

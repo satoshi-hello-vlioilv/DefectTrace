@@ -4,6 +4,7 @@
 //! 設備ごとに分かれた数十のファイルは「フォルダの中を名前の決まりで」1 つにまとめて登録し、工程のまとまりで階層にする。
 
 use super::*;
+use crate::keys::{KeySpot, Spot};
 use crate::widgets::{btn_mini, btn_off, check_label, flag, seg, seg_btn, select_box, select_field, select_opt, Tone};
 use dt_core::quality::source::Role;
 use gpui::{PathPromptOptions, Subscription};
@@ -263,6 +264,7 @@ impl SettingsWindow {
                 let bad = x2["error"].is_string();
                 div()
                     .id(("srcRow", i))
+                    .key_spot(("srcRow", i), Spot::default().on(on).follow())
                     .flex()
                     .flex_col()
                     .gap(u(4.))

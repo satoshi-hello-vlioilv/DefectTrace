@@ -12,6 +12,7 @@ pub mod data;
 pub mod draw;
 pub mod parts;
 
+use crate::keys::Dir;
 use crate::model::{model, View};
 use crate::theme::{fs, pal, u};
 use crate::views::layout::{block, layout_state};
@@ -118,14 +119,7 @@ fn scene(st: &MapState, hover: Option<usize>, drawing: Option<Win>, cx: &App) ->
     let v = views(cx);
     let (pairs_ok, soft, sel_line) = v.pairs.read(cx).map_lines();
     let (chains, sel_chain) = v.pitch.read(cx).map_lines();
-    let box_blue = if matches!(view, View::Grid | View::Map) {
-        m.current().and_then(|it| {
-            let key = it.mkey();
-            d.points.iter().position(|p| p.img.as_deref() == Some(key.as_str()))
-        })
-    } else {
-        None
-    };
+    let box_blue = if matches!(view, View::Grid | View::Map) { current_point(&d.points, m) } else { None };
     Some(draw::Scene {
         data: d,
         visible: st.visible.clone(),
@@ -372,6 +366,65 @@ pub fn clear_region(cx: &mut App) {
     if model(cx).read(cx).rk.is_some() {
         map_state(cx).update(cx, |s, cx| s.set_region(None, cx));
     }
+}
+
+/// 方向キー: 選んでいる欠陥から、向きの先でいちばん近い（画像のある）欠陥へ。big: 中央の MAP（false = 右の MAP）。
+/// 図が描けていない・選びが図に無いときは、並びの前後へ送る。
+pub fn go(dir: Dir, big: bool, window: &mut Window, cx: &mut App) {
+    let v = views(cx);
+    let hit = if big { v.big_map.read(cx).t.hit.clone() } else { v.map.read(cx).t.hit.clone() };
+    let st = map_state(cx);
+    let data = st.read(cx).data.clone();
+    let picked = model(cx).read(cx).current().is_some();
+    let to = data.as_ref().and_then(|d| {
+        let pts: Vec<(usize, f32, f32)> = hit.borrow().spots().filter(|p| d.points.get(p.0).is_some_and(|p| p.img.is_some())).collect();
+        let cur = current_point(&d.points, model(cx).read(cx));
+        match pts.iter().find(|p| Some(p.0) == cur) {
+            Some(from) => ahead(&pts, *from, dir),
+            // 選んでいる画像が図に無い: 図のいちばん上の欠陥から
+            None => pts.iter().min_by(|a, b| a.2.total_cmp(&b.2)).map(|p| p.0),
+        }
+        .map(|k| d.points[k].clone())
+    });
+    match (to, dir) {
+        (Some(p), _) => pick(&p, window, cx),
+        (None, Dir::Home | Dir::End) => model(cx).update(cx, |m, cx| m.step(dir.sign() * m.items.len() as isize, cx)),
+        (None, _) if !picked => model(cx).update(cx, |m, cx| m.step(1, cx)),
+        _ => {}
+    }
+}
+
+/// 選んでいる画像の欠陥（points の位置）。1 つの欠陥に画像が何枚もあると、MAP の点が持つのは 1 枚だけなので、
+/// 画像の名前で見つからなければ、欠陥の番号と面で探す。
+fn current_point(points: &[data::Pt], m: &crate::model::LotModel) -> Option<usize> {
+    let key = m.current()?.mkey();
+    points.iter().position(|p| p.img.as_deref() == Some(key.as_str())).or_else(|| {
+        let it = m.imap.get(&key)?;
+        let (no, side) = (dt_core::text::text_of(&it["no"]), crate::model::key_of(&it["side"]));
+        points.iter().position(|p| p.img.is_some() && p.no == no && p.side == side)
+    })
+}
+
+/// from から向き dir の先（前へ 45 度ずつの範囲を先に、無ければ前の半分）で、いちばん近い点。
+fn ahead(pts: &[(usize, f32, f32)], from: (usize, f32, f32), dir: Dir) -> Option<usize> {
+    let near = |wide: bool| {
+        pts.iter()
+            .filter(|p| p.0 != from.0)
+            .filter_map(|&(k, x, y)| {
+                let (dx, dy) = (x - from.1, y - from.2);
+                let (a, c) = match dir {
+                    Dir::Up => (-dy, dx),
+                    Dir::Down => (dy, dx),
+                    Dir::Left => (-dx, dy),
+                    Dir::Right => (dx, dy),
+                    _ => return None,
+                };
+                (a > 0.5 && (wide || c.abs() <= a)).then_some((k, a + 2.0 * c.abs()))
+            })
+            .min_by(|p, q| p.1.total_cmp(&q.1))
+            .map(|p| p.0)
+    };
+    near(false).or_else(|| near(true))
 }
 
 /// 押した・ダブルクリックした（版 4.14 の bindMap）。押す・ダブルクリックは、浮かせる札と同じ点を使う（札で見た欠陥と選ばれる欠陥をずらさない）。

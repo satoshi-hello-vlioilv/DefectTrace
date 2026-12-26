@@ -1,6 +1,7 @@
 //! 変換表の頁を描く（一覧・判定表・セルの小窓・実データ・履歴・取り込み）。状態と操作は親（convs.rs）。
 
 use super::*;
+use crate::keys::{KeySpot, Spot};
 use crate::shell::CloseTop;
 
 /// セルの小窓に出す実データの値の数・まだ表に無い値の数
@@ -168,6 +169,7 @@ impl SettingsWindow {
                 d = d.child(
                     div()
                         .id(SharedString::from(format!("cv-{id}")))
+                        .key_spot(SharedString::from(format!("cv-{id}")), Spot::default().on(on).follow())
                         .relative()
                         .flex()
                         .flex_col()
@@ -421,6 +423,7 @@ impl SettingsWindow {
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .hover(|s| s.border_color(rgb(pal::ACC)).bg(rgb(pal::PANE)))
+                .key_spot(SharedString::from(format!("cvc-{at:?}")), Spot::default())
                 .on_click(cx.listener(move |me, _, w, cx| me.conv_edit(at, w, cx)))
                 .child(shown);
         };

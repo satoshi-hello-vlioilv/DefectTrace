@@ -3,6 +3,7 @@
 
 use super::work::{at, Op};
 use super::*;
+use crate::keys::{KeySpot, Spot};
 
 /// 行の高さ・左のロットの欄の幅・工程の欄の幅（日付と時刻が入る幅・狭いときの日付だけの幅）
 const ROW: f32 = 40.;
@@ -119,8 +120,13 @@ impl LotTable {
                 rows.into_iter()
                     .map(|(i, l, no, ops)| {
                         let p = l.path.clone();
+                        let (me2, open) = (cx.entity().downgrade(), l.path.clone());
+                        let spot = Spot::default().run(move |w, cx| {
+                            let _ = me2.update(cx, |me, cx| me.open_lot(&open, w, cx));
+                        });
                         let mut r = div()
                             .id(("flr", i))
+                            .key_spot(("flr", i), spot)
                             .flex()
                             .h(u(ROW))
                             .w_full()
@@ -197,6 +203,7 @@ impl LotTable {
         .w_full();
         div()
             .relative()
+            .child(crate::keys::pane(crate::keys::CENTER))
             .flex()
             .flex_col()
             .flex_1()

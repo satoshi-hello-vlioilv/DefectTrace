@@ -18,6 +18,7 @@ pub use band::LoadBand;
 pub use sort::Sort;
 
 use crate::clip;
+use crate::keys::Dir;
 use crate::model::{key_of, model, Item, ModelEvent, View};
 use crate::prefs::{pref, set_pref};
 use crate::theme::{fs, mono_font, pal, u, ui_font};
@@ -146,6 +147,8 @@ pub struct GridView {
     loading: HashSet<String>,
     /// 選んだ画像（cab/name）。1 枚だけのときは空か cur だけ
     picked: HashSet<String>,
+    /// 上下に動くときの列（短い段を通っても、元の列へ戻る）
+    col: Option<usize>,
     /// Shift の範囲の起点
     anchor: Option<String>,
     /// この一覧のクリックで選んだ画像（その知らせでは選びを崩さない）
@@ -231,6 +234,7 @@ impl GridView {
             loading: HashSet::new(),
             picked: HashSet::new(),
             anchor: None,
+            col: None,
             expect: None,
             watching: vec![],
             copy_menu: false,
@@ -451,6 +455,11 @@ impl GridView {
             }
             keep && matches!(thumbs.get(k), Some(Thumb::Loading(_)))
         });
+    }
+
+    /// 選んでいる枚数。
+    pub fn picked_count(&self) -> usize {
+        self.picked.len()
     }
 
     fn is_picked(&self, key: &str, cur: Option<&str>) -> bool {
@@ -756,6 +765,7 @@ impl GridView {
             (it.mkey(), m.current().map(Item::mkey))
         };
         let mods = e.modifiers();
+        self.col = None;
         if matches!(e, ClickEvent::Mouse(x) if x.down.click_count >= 2) {
             self.picked = HashSet::from([key.clone()]);
             self.expect = Some(key);
@@ -803,6 +813,42 @@ impl GridView {
         let tk = m.read(cx).items.get(target).map(Item::mkey);
         self.expect = tk;
         m.update(cx, |m, cx| m.select(target, cx));
+        cx.notify();
+    }
+
+    /// 方向キー: ↑ ↓ は同じ列の上下の段・← → は並びの前後・PageUp/Down は 1 画面・Home/End は端。
+    /// extend（Shift）: 起点からの範囲を選ぶ（クリックの Shift と同じ）。段の端では、隣の段の近い列へ寄せ、列は覚えておく。
+    pub fn go(&mut self, dir: Dir, extend: bool, cx: &mut Context<Self>) {
+        if self.dirty {
+            self.rebuild(cx);
+        }
+        let m = model(cx);
+        let cur = m.read(cx).cur.filter(|c| self.row_of.contains_key(c));
+        let cards: Vec<&Vec<usize>> = self.rows.iter().filter_map(|r| if let Row::Cards(v) = r { Some(v) } else { None }).collect();
+        // 1 画面に入る段の数（1 段は重ねて、続きだと分かるように）
+        let page = ((f32::from(self.scroll.bounds().size.height) - SELECT_BAR_ROOM) / self.row_h(&Row::Cards(vec![]))) as usize;
+        let Some((to, col)) = next_card(&cards, cur, self.col, dir, page.saturating_sub(1).max(1)) else { return };
+        self.col = Some(col);
+        let key = {
+            let items = &m.read(cx).items;
+            let key = items[to].mkey();
+            if extend {
+                let a = self.anchor.clone().or_else(|| cur.map(|c| items[c].mkey())).unwrap_or_else(|| key.clone());
+                let pos = |k: &str| self.order.iter().position(|&j| items[j].mkey() == k);
+                if let (Some(p), Some(q)) = (pos(&a), pos(&key)) {
+                    self.picked = self.order[p.min(q)..=p.max(q)].iter().map(|&j| items[j].mkey()).collect();
+                }
+                self.anchor = Some(a);
+            } else {
+                self.picked = HashSet::from([key.clone()]);
+                self.anchor = Some(key.clone());
+            }
+            key
+        };
+        self.expect = Some(key);
+        m.update(cx, |m, cx| m.select(to, cx));
+        // 端で動かなくても、選んだ画像は見せる（送って離れていたとき）
+        self.reveal(cx);
         cx.notify();
     }
 
@@ -1303,6 +1349,30 @@ impl Render for GridView {
 }
 
 // ================================================================ 並びのボタン・紙に出す入口
+/// カードの段 rows の中で、cur から向き dir へ動いた先の（画像の番号, 覚える列）。page: 1 画面の段の数。
+fn next_card(rows: &[&Vec<usize>], cur: Option<usize>, col: Option<usize>, dir: Dir, page: usize) -> Option<(usize, usize)> {
+    let first = *rows.first()?.first()?;
+    let at = cur.and_then(|c| rows.iter().enumerate().find_map(|(r, v)| v.iter().position(|&i| i == c).map(|k| (r, k))));
+    // 選んでいないとき（絞り込みで隠れたとき）は、初めの画像から
+    let Some((r, k)) = at else { return Some((first, 0)) };
+    let want = col.unwrap_or(k).max(k);
+    let row = |r: usize| rows[r].get(want).or(rows[r].last()).map(|&i| (i, want));
+    let last = rows.len() - 1;
+    match dir {
+        Dir::Up => row(r.saturating_sub(1)),
+        Dir::Down => row((r + 1).min(last)),
+        Dir::PageUp => row(r.saturating_sub(page)),
+        Dir::PageDown => row((r + page).min(last)),
+        Dir::Left if k > 0 => Some((rows[r][k - 1], k - 1)),
+        Dir::Left if r > 0 => rows[r - 1].last().map(|&i| (i, rows[r - 1].len() - 1)),
+        Dir::Right if k + 1 < rows[r].len() => Some((rows[r][k + 1], k + 1)),
+        Dir::Right if r < last => rows[r + 1].first().map(|&i| (i, 0)),
+        Dir::Home => Some((first, 0)),
+        Dir::End => rows[last].last().map(|&i| (i, rows[last].len() - 1)),
+        _ => Some((rows[r][k], k)),
+    }
+}
+
 /// 並びを横に並べたボタンで。面積などは、もう一度押すと向きが逆になる（表の見出しと同じ）。
 pub fn sort_seg(now: Sort, cx: &App) -> gpui::Div {
     let mut b = vec![("cab", "CAB", Sort::Cab, Sort::Cab, "CAB の順（取り込んだ順）")];

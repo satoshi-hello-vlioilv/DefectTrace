@@ -730,6 +730,16 @@ impl CalcView {
         }
     }
 
+    /// ↑ ↓: 上下の行の同じ列へ（表計算と同じ。端の行・読めない値では動かない）。打っていなければ false。
+    pub fn edit_move(&mut self, d: isize, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some((ri, key)) = self.editing else { return false };
+        let to = ri.saturating_add_signed(d).min(self.rows.len().saturating_sub(1));
+        if to != ri && self.edit_err.is_none() {
+            self.start_edit(to, key, window, cx);
+        }
+        true
+    }
+
     fn finish_edit(&mut self, cx: &mut Context<Self>) {
         if self.editing.take().is_some() {
             self.edit_err = None;
@@ -917,7 +927,16 @@ impl Render for CalcView {
             )
             // 下部: 検査計の転写候補（画像つき。押すと汚れ位置 A・B に入る）。表と起点を送っても下に留まる
             .children(self.cands_dock(f32::from(window.viewport_size().height) < cands::LOW_H, cx));
-        div().id("calcView").flex().size_full().min_h_0().text_size(u(fs::MD)).child(left).child(right)
+        div()
+            .id("calcView")
+            .relative()
+            .child(crate::keys::pane(crate::keys::CENTER))
+            .flex()
+            .size_full()
+            .min_h_0()
+            .text_size(u(fs::MD))
+            .child(left)
+            .child(right)
     }
 }
 

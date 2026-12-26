@@ -16,6 +16,7 @@ mod roles;
 mod sources;
 
 use crate::api::{api, Res};
+use crate::keys::{KeySpot, Spot};
 use crate::model::model;
 use crate::theme::{fs, mono_font, pal, u};
 use crate::views::desktop::desk;
@@ -611,6 +612,7 @@ impl SettingsWindow {
             };
             let d = div()
                 .id(SharedString::from(format!("tab-{p:?}").to_lowercase()))
+                .key_spot(SharedString::from(format!("tab-{p:?}")), Spot::default().on(on).follow())
                 .relative()
                 .flex()
                 .items_center()
@@ -631,6 +633,8 @@ impl SettingsWindow {
         let head = |t: &'static str| div().text_size(u(fs::XS)).text_color(rgb(pal::SUB)).font_weight(FontWeight::BOLD).child(t);
         let groups = self.pages();
         div()
+            .relative()
+            .child(crate::keys::pane("setTabs"))
             .flex()
             .flex_col()
             .flex_none()
@@ -897,6 +901,7 @@ impl Render for SettingsWindow {
             .flex()
             .items_center()
             .justify_center()
+            .child(crate::keys::modal("settings"))
             .child(
                 div()
                     .id("setModal")

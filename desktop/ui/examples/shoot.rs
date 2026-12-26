@@ -12,9 +12,12 @@
 //! 離した後に幅が手に付いてこないかを確かめる（付いてくれば終了コード 1）。`--scenes quality` と一緒に使う。
 //! `--probe scroll`: 画像の多いロットを少しずつ読ませ、送りの棒で最後の画像まで一気に行けるかを測る（probes/scroll.rs）。
 //! `--probe ahead`: 画像を見ている間に LotDsp から先に取り、計算の画面でどれだけ待つかを測る（probes/ahead.rs）。
+//! `--probe keys`: 画面ごとに方向キーを流し、反応するか・裏の選びを動かしていないかを数える（probes/keys.rs）。
 
 #[path = "probes/ahead.rs"]
 mod ahead;
+#[path = "probes/keys.rs"]
+mod keys;
 #[path = "probes/scroll.rs"]
 mod scroll;
 #[path = "probes/stage.rs"]
@@ -188,6 +191,7 @@ fn main() {
     let bench = match probe.as_deref() {
         Some("scroll") => Some(scroll::run(&core, &home, &work, &out, &font)),
         Some("ahead") => Some(ahead::run(&core, &home, &work, &out, &font)),
+        Some("keys") => Some(keys::run(&backend, &lot, &home, &out, &font)),
         _ => None,
     };
     if let Some(ok) = bench {

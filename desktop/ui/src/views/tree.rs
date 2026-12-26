@@ -13,6 +13,7 @@ mod watch;
 
 use self::find::Find;
 use crate::api::{api, q};
+use crate::keys::{KeySpot, Spot};
 use crate::marks::marks;
 use crate::model::{last_lot, model, Lot, Mode, ModelEvent};
 use crate::prefs::{pref, set_pref};
@@ -25,7 +26,7 @@ use dt_core::findlot::RECENT_DAYS;
 use dt_core::text::text_of;
 use gpui::prelude::*;
 use gpui::{
-    div, px, rgb, uniform_list, AnyElement, App, AppContext, Context, ElementId, Entity, FontWeight, ScrollStrategy, Task,
+    div, px, rgb, uniform_list, AnyElement, App, AppContext, Context, ElementId, Entity, FontWeight, ScrollStrategy, SharedString, Task,
     UniformListScrollHandle, Window,
 };
 use gpui_component::input::{Input, InputEvent, InputState};
@@ -719,7 +720,12 @@ impl TreeView {
                     )
                     .when(is_scope, |d| d.child(flag("表の範囲", Tone::Info).rounded(u(8.)).px(u(6.))))
                     .children(cnt);
-                div().w_full().px(u(4.)).child(row).into_any_element()
+                div()
+                    .w_full()
+                    .px(u(4.))
+                    .child(row)
+                    .key_spot(SharedString::from(format!("tr-{i}")), self.tree_spot(i, is_scope, cx))
+                    .into_any_element()
             }
         }
     }
@@ -823,7 +829,36 @@ impl TreeView {
             .pr(px(2.))
             .child(div().absolute().left_0().top_0().h_full().w(gutter - px(1.)).flex().items_center().justify_end().child(stamp))
             .child(row)
+            .key_spot(SharedString::from(format!("tl-{i}")), self.tree_spot(i, sel && model(cx).read(cx).mode == Mode::Images, cx))
             .into_any_element()
+    }
+
+    /// 木の行の矢印: ← たたむ（たたんであれば親の行へ）・→ 開く（開いていれば最初の子へ）。Enter は押すのと同じ。
+    fn tree_spot(&self, i: usize, on: bool, cx: &mut Context<Self>) -> Spot {
+        let me = cx.entity().downgrade();
+        Spot::default().on(on).side(move |open, w, cx| {
+            let to = me.update(cx, |me, cx| {
+                let n = &me.nodes[i];
+                if n.kind != Kind::Lot && n.open != open {
+                    me.toggle(i, Some(open), cx);
+                    return Some(None);
+                }
+                // 次の行・親の行へ
+                let to = if open { n.kids.as_ref().and_then(|k| k.first().copied()) } else { n.parent };
+                to.filter(|_| !(open && me.nodes[i].kind == Kind::Lot)).map(|t| {
+                    let ix = me.rows.iter().position(|r| matches!(r, Row::Node(x) if *x == t));
+                    if let Some(ix) = ix {
+                        me.scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
+                    }
+                    Some(format!("{}-{t}", if me.nodes[t].kind == Kind::Lot { "tl" } else { "tr" }))
+                })
+            });
+            if let Ok(Some(Some(id))) = to {
+                crate::keys::mark("tree", SharedString::from(id));
+            }
+            w.refresh();
+            true
+        })
     }
 }
 

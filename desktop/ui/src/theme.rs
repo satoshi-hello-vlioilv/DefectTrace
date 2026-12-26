@@ -21,6 +21,8 @@ pub mod pal {
     pub const FAINT: u32 = 0x8995a0;
     // 主の色（DefectTrace の青）と、その淡い地
     pub const ACC: u32 = 0x1e5aa8;
+    /// 方向キーの印（枠）。Windows の印と同じ濃い線（選んでいる青・地の色のどれとも重ならずに見える）
+    pub const KEY: u32 = 0x111827;
     pub const ACCBG: u32 = 0xe7effa;
     pub const FOCUS: u32 = 0x1e5aa8;
     // 良い・悪い

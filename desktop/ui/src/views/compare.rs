@@ -5,6 +5,7 @@
 //! A と B は色と形の両方で分ける（A＝青の丸・B＝橙の四角の枠）。
 
 use crate::api::api;
+use crate::keys::{KeySpot, Spot};
 use crate::model::{model, Lot, ModelEvent, View};
 use crate::theme::{fs, mono_font, pal, u};
 use crate::views::map::data::{col, Mark, Pt, Shape};
@@ -392,6 +393,7 @@ impl CompareView {
             let what = l.kind.clone().unwrap_or_else(|| "分類は混在".into());
             div()
                 .id(("cmp-l", i))
+                .key_spot(("cmp-l", i), Spot::default().on(on).follow())
                 .flex()
                 .flex_col()
                 .gap(u(4.))
@@ -465,6 +467,8 @@ impl CompareView {
                     }))
                     .child(hint("同じ面で、幅方向の位置がそろう欠陥が、両方のロットにある所（そろう数の多い順）")),
             )
+            .relative()
+            .child(crate::keys::pane(crate::keys::CENTER))
             .child(
                 div()
                     .id("cmp-lanes")

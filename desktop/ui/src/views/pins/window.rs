@@ -6,6 +6,7 @@
 use super::{
     auto_label, confirm_unpin, delete_pins, drag_source, dragging, drop_target, is_ini, ok, pin_call, place_chips, DataItems, PLACES,
 };
+use crate::keys::{KeySpot, Spot};
 use crate::model::model;
 use crate::theme::{fs, mono_font, pal, u};
 use crate::views::DragPin;
@@ -13,8 +14,8 @@ use crate::widgets::{btn_link, close_x, hint, tip};
 use dt_core::text::{repeat_all, text_of};
 use gpui::prelude::*;
 use gpui::{
-    div, px, relative, rgb, rgba, AnyElement, App, Bounds, Context, ElementId, FontWeight, Global, HighlightStyle, Pixels, StyledText,
-    Window,
+    div, px, relative, rgb, rgba, AnyElement, App, Bounds, Context, ElementId, FontWeight, Global, HighlightStyle, Pixels, SharedString,
+    StyledText, Window,
 };
 use gpui_component::input::Input;
 use serde_json::{json, Value};
@@ -301,6 +302,7 @@ impl DataItems {
                     let on = i == self.cat && f.is_empty();
                     div()
                         .id(ElementId::Name(format!("dcat-{i}").into()))
+                        .key_spot(SharedString::from(format!("dcat-{i}")), Spot::default().on(on).follow())
                         .flex()
                         .flex_none()
                         .justify_between()
@@ -495,6 +497,7 @@ impl DataItems {
                     .min_h_0()
                     .child(
                         div()
+                            .relative()
                             .id("srcCats")
                             .flex()
                             .flex_col()
@@ -571,6 +574,7 @@ impl DataItems {
                     cx.notify();
                 }),
             )
+            .child(crate::keys::modal("items"))
             .child(bx)
             .into_any_element()
     }
@@ -636,6 +640,7 @@ impl DataItems {
         let small = if !r.l.is_empty() && r.l != r.label { format!("{}・{}", r.key, r.l) } else { r.key.clone() };
         let row = div()
             .id(ElementId::Name(format!("drow-{gi}-{ri}").into()))
+            .key_spot(SharedString::from(format!("drow-{gi}-{ri}")), Spot::default())
             .flex()
             .flex_none()
             .items_center()

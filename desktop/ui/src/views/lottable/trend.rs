@@ -1021,7 +1021,18 @@ impl Render for TrendView {
         let none = t.series.iter().all(|s| s.total == 0);
         root.child(self.legend(&t, cx))
             .when(none, |d| d.child(empty("この範囲のロットに、欠陥はありません")))
-            .when(!none, |d| d.child(div().flex().flex_1().min_h_0().px(u(8.)).child(self.chart(t.clone(), window, cx))))
+            .when(!none, |d| {
+                d.child(
+                    div()
+                        .relative()
+                        .child(crate::keys::scroll_pane(crate::keys::CENTER, self.scroll.clone()))
+                        .flex()
+                        .flex_1()
+                        .min_h_0()
+                        .px(u(8.))
+                        .child(self.chart(t.clone(), window, cx)),
+                )
+            })
             .child(
                 hint("棒に指を乗せると内訳・押すとそのロット（まとまりなら中のロット）・凡例を押すと外せます")
                     .flex_none()

@@ -11,6 +11,7 @@ mod pop;
 mod window;
 
 use crate::api::api;
+use crate::keys::{KeySpot, Spot};
 use crate::model::{model, LotModel};
 use crate::prefs::{pref, set_pref};
 use crate::theme::{fs, mono_font, pal, u};
@@ -485,6 +486,7 @@ pub fn chip(pid: &str, label: &str, value: Option<String>, place: &'static str, 
     let id = pid.to_string();
     let mut c = div()
         .id(ElementId::Name(format!("chip-{place}-{pid}").into()))
+        .key_spot(SharedString::from(format!("chip-{place}-{pid}")), Spot::default())
         .relative()
         .flex()
         .flex_none()

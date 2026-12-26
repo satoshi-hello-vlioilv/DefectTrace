@@ -8,6 +8,7 @@
 use super::columns::{self, Format, Layout, Preset, Table, DATE_PRESETS, WIDTH_MODE_NOTE, W_MAX, W_MIN};
 use super::rules::Rule;
 use super::{overlay, Act, Ask, DragCol, DragLabel, LotTable};
+use crate::keys::{KeySpot, Spot};
 use crate::prefs::{pref, set_pref};
 use crate::theme::{fs, pal, u};
 use crate::widgets::{btn, btn_mini, btn_primary, checkbox, close_x, seg, seg_btn, tip};
@@ -80,6 +81,11 @@ impl LotTable {
     /// 字を打つ欄にいるか
     pub(super) fn typing(&self, window: &Window, cx: &App) -> bool {
         self.inputs.values().any(|(i, _)| i.read(cx).focus_handle(cx).is_focused(window))
+    }
+
+    /// 表示列の窓の並びが、矢印を自分で受けるか（上に小窓を重ねているときは、小窓が受ける）。
+    pub fn takes_arrows(&self) -> bool {
+        self.panel.as_ref().is_some_and(|p| p.menu.is_none()) && self.ask.is_none() && self.fx.is_none()
     }
 
     /// 一覧のキー（LotScope と同じ）: ↑↓ 選ぶ・Alt+↑↓ 並びを動かす・F2 表示名を直す・Delete 作った列を消す。
@@ -1678,6 +1684,7 @@ impl LotTable {
                     .when(act == "del" && on, |d| d.text_color(rgb(pal::DANGER)))
                     .when(!on, |d| d.text_color(rgb(pal::FAINT)))
                     .when(on, |d| {
+                        let d = d.key_spot(("rm", i), Spot::default());
                         d.cursor_pointer().hover(|s| s.bg(rgb(pal::ACCBG))).on_click(cx.listener(move |this, _, _, cx| {
                             if let Some(p) = &mut this.panel {
                                 p.menu = None;
@@ -1688,10 +1695,23 @@ impl LotTable {
                     .child(label),
             );
         }
+        let me = cx.entity().downgrade();
+        let shut = move |_: &mut Window, cx: &mut App| {
+            let _ = me.update(cx, |this, cx| {
+                if let Some(p) = &mut this.panel {
+                    p.menu = None;
+                }
+                cx.notify();
+            });
+        };
         Some(
-            gpui::deferred(gpui::anchored().position(at).snap_to_window_with_margin(px(8.)).child(body))
-                .with_priority(3)
-                .into_any_element(),
+            gpui::deferred(gpui::anchored().position(at).snap_to_window_with_margin(px(8.)).child(crate::keys::popup(
+                "lcRowMenu",
+                shut,
+                body,
+            )))
+            .with_priority(3)
+            .into_any_element(),
         )
     }
 

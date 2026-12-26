@@ -6,6 +6,7 @@
 //!   - shell: 画面の枠組み（見出し帯・欄とブロック・中央・下の状態・重ねる窓）
 //!   - views: 各部（1 ファイル 1 機能）
 //!   - theme・widgets: 色と文字・共通の部品（同じ物は同じ形・同じ色）
+//!   - keys: 方向キーの共通の仕組み（押せる物・欄・窓が場所を届け、矢印が近い物へ動く）
 //!   - convs: 変換表の窓口（表は中身の dt_core::conversions。替わったら全部の画面を描き直す）
 //!   - prefs: この PC の覚え
 //!
@@ -18,6 +19,7 @@ pub use gpui_kit_assets::Assets;
 pub mod api;
 pub mod clip;
 pub mod convs;
+pub mod keys;
 pub mod marks;
 pub mod model;
 /// 数の書式（中身 dt_core にある。印刷・PDF〈dt_core::report〉も画面と同じ書式で書くため）

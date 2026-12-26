@@ -1,0 +1,348 @@
+//! 方向キーが効くかを測る（`shoot --probe keys`）。
+//!
+//! 画面ごと（場面と、その前に押す所）に、本物のキーの出来事を流して、画面が変わったかを画像で見比べる。
+//! - 効いた: キーを押したら画面が変わった数（何も変わらない＝反応が無い）
+//! - 戻る: 逆のキー（↓ のあとの ↑ など）で、押す前の見た目へ戻った数
+//! - 裏で動いた: 見えていない画像の選びが変わった数（0 であること）
+//!
+//! 続けて「通し」（`FLOWS`）で、正しい所へ動いたか・Enter で開いたかまで確かめる。
+//!
+//! `--only 名前,名前` で画面を絞る（通しだけなら `--only flows`）。`--part 1/4` で 4 つに分けて並べて流す。
+
+use super::*;
+use dt_ui::model::Mode;
+use gpui::{App, Keystroke};
+
+/// 測る画面: 名前・場面（"lot" は画像の一覧）・先に押す所（1728×1152 の窓の px）・押すキーの組（行き・帰り。帰りが空なら行きだけ）
+type Case = (&'static str, &'static str, Option<(f32, f32)>, &'static [(&'static str, &'static str)]);
+
+const UD: &[(&str, &str)] = &[("down", "up")];
+const UDLR: &[(&str, &str)] = &[("down", "up"), ("right", "left")];
+const LIST: &[(&str, &str)] = &[("down", "up"), ("pagedown", ""), ("home", "end")];
+
+const CASES: &[Case] = &[
+    ("画像の一覧", "lot", None, &[("right", "left"), ("down", "up"), ("pagedown", ""), ("end", "home")]),
+    ("画像の一覧（続けて選ぶ）", "lot", None, &[("shift-down", ""), ("shift-right", "")]),
+    ("ロットの木", "lot", Some((60., 262.)), UD),
+    ("MAP（中央）", "view-map", None, UDLR),
+    ("転写候補", "pairs-list", None, LIST),
+    ("ピッチ", "view-pitch", None, &[("down", ""), ("right", "left")]),
+    ("ロット比較", "compare", None, UD),
+    ("拡大の窓", "viewer-open", None, UDLR),
+    ("転写候補を並べる窓", "pair-viewer", None, UDLR),
+    ("ロット表", "lot-table", None, UD),
+    ("ロット表（列が多い）", "lot-table-full", None, &[("down", "up"), ("right", "left")]),
+    ("品質異常", "quality", None, &[("down", "up"), ("pagedown", ""), ("end", "home")]),
+    ("品質異常（まとめ）", "quality-group", None, UD),
+    ("作業実績", "work", None, UD),
+    ("設備の流れ", "hist-flow", None, UD),
+    ("幅位置の推移", "pos-many", None, UD),
+    ("転写・ピッチ計算", "calc-linked", None, UD),
+    ("計算の表の欄", "calc-edit", None, UD),
+    ("設定（頁の並び）", "settings", None, UD),
+    ("データ元の並び", "settings-sources", Some((420., 300.)), UD),
+    ("変換表の並び", "convs", Some((420., 400.)), UD),
+    ("アプリの配布", "release", Some((1100., 600.)), UD),
+    ("使用状況", "fleet", Some((1100., 600.)), UD),
+    ("印刷の見本", "report-pages", None, UD),
+    ("フィルタの窓", "filter-win", None, UD),
+    ("データ項目の窓", "data-items", None, UD),
+    ("画像表示の小窓", "top-show", None, UD),
+    ("選んだ画像のコピーの並び", "grid-select", None, UD),
+    ("見出しの右押しの並び", "quality-headmenu", None, UD),
+    ("値で絞る並び", "quality-values", None, UD),
+    ("絞り込みの並び", "filter-pick", None, &[("down", "")]),
+    ("計算の列の並び", "calc-columns", None, UD),
+];
+
+fn press_key(cx: &mut HeadlessAppContext, win: AnyWindowHandle, k: &'static str) {
+    let k = Keystroke::parse(k).expect("キーの名前");
+    cx.update_window(win, |_, window, cx| {
+        window.dispatch_keystroke(k, cx);
+    })
+    .expect("キーを流せません");
+    pump(cx, Duration::from_millis(120), &|_| false);
+}
+
+fn look(cx: &mut HeadlessAppContext, win: AnyWindowHandle) -> image::RgbaImage {
+    cx.capture_screenshot(win).expect("撮れません")
+}
+
+/// 変わった画素の数（薄い揺れは数えない）
+fn moved(a: &image::RgbaImage, b: &image::RgbaImage) -> usize {
+    a.pixels().zip(b.pixels()).filter(|(p, q)| p.0.iter().zip(q.0).any(|(x, y)| x.abs_diff(y) > 24)).count()
+}
+
+/// 試験のロットを開き、場面まで進めた窓。場面が無ければ None。
+fn open(
+    backend: &Arc<dyn dt_ui::Backend>,
+    lot: &std::path::Path,
+    home: &std::path::Path,
+    font: &str,
+    i: usize,
+    scene: &str,
+) -> Option<(HeadlessAppContext, AnyWindowHandle)> {
+    let scenes = dt_ui::views::all_scenes();
+    let (mut cx, win) = probe_window(backend.clone(), home.join(format!("ui-prefs-keys-{i}.json")), font);
+    let l = Lot::from_path(&lot.to_string_lossy(), "LS3");
+    cx.update(|cx| model(cx).update(cx, |m, cx| m.open_lot(l, cx)));
+    let since = std::cell::Cell::new(None::<Instant>);
+    pump(&mut cx, Duration::from_secs(60), &|cx| {
+        let (all, base) = cx.update(|cx| {
+            let m = model(cx).read(cx);
+            (m.load().all, m.phase.link.fin() && m.st["finished"] == true)
+        });
+        if base && since.get().is_none() {
+            since.set(Some(Instant::now()));
+        }
+        all || since.get().is_some_and(|t| t.elapsed() > Duration::from_secs(3))
+    });
+    if scene != "lot" {
+        let s = scenes.iter().find(|s| s.name == scene)?;
+        cx.update_window(win, |_, window, cx| (s.run)(window, cx)).expect("場面を動かせません");
+        pump(&mut cx, Duration::from_millis(s.settle_ms), &|_| false);
+    }
+    Some((cx, win))
+}
+
+fn tap(cx: &mut HeadlessAppContext, win: AnyWindowHandle, x: f32, y: f32) {
+    let p = point(px(x), px(y));
+    send(cx, win, mv(p, false));
+    send(cx, win, press(p));
+    send(cx, win, release(p));
+    pump(cx, Duration::from_millis(120), &|_| false);
+}
+
+/// キーの通し: 場面・することの並び（k: キー・t: 押す所）・終わったときに確かめること。
+struct Flow {
+    name: &'static str,
+    scene: &'static str,
+    steps: &'static [Step],
+    want: &'static str,
+    ok: fn(&App, &State) -> bool,
+}
+
+enum Step {
+    K(&'static str),
+    T(f32, f32),
+}
+use Step::{K, T};
+
+/// 始めたときの様子（終わりと比べる）。
+struct State {
+    cur: Option<usize>,
+    lot: Option<String>,
+}
+
+fn state(cx: &App) -> State {
+    let m = model(cx).read(cx);
+    State { cur: m.cur, lot: m.lot.as_ref().map(|l| l.path.clone()) }
+}
+
+fn viewer(cx: &App) -> bool {
+    dt_ui::views::views(cx).viewer.read(cx).open
+}
+
+fn mode(cx: &App) -> Mode {
+    model(cx).read(cx).mode
+}
+
+const FLOWS: &[Flow] = &[
+    Flow {
+        name: "↓ は真下の画像へ（5 列なら 5 枚先）",
+        scene: "lot",
+        steps: &[K("down")],
+        want: "6 枚目",
+        ok: |cx, _| state(cx).cur == Some(5),
+    },
+    Flow {
+        name: "短い段を通っても、元の列へ戻る",
+        scene: "lot",
+        steps: &[K("right"), K("right"), K("right"), K("down"), K("down")],
+        want: "3 段目の 4 列目（12 枚目）",
+        ok: |cx, _| state(cx).cur == Some(11),
+    },
+    Flow {
+        name: "End は最後の画像・その先へは行かない",
+        scene: "lot",
+        steps: &[K("end"), K("down"), K("right")],
+        want: "24 枚目",
+        ok: |cx, _| state(cx).cur == Some(23),
+    },
+    Flow {
+        name: "Shift+↓ は続けて選ぶ",
+        scene: "lot",
+        steps: &[K("shift-down")],
+        want: "6 枚を選んでいる",
+        ok: |cx, _| dt_ui::views::views(cx).grid.read(cx).picked_count() == 6,
+    },
+    Flow {
+        name: "Enter で拡大・↓ で次の画像・Esc で閉じる",
+        scene: "lot",
+        steps: &[K("enter"), K("down"), K("escape")],
+        want: "2 枚目・拡大は閉じている",
+        ok: |cx, _| state(cx).cur == Some(1) && !viewer(cx),
+    },
+    Flow {
+        name: "ロット表: 行を選んで Enter でそのロットを開く",
+        scene: "lot-table",
+        steps: &[K("down"), K("down"), K("enter")],
+        want: "2 行目のロット・画像の画面",
+        ok: |cx, s| mode(cx) == Mode::Images && state(cx).lot != s.lot && !viewer(cx),
+    },
+    Flow {
+        name: "品質異常: 行を選ばずに Enter を押しても、裏の画像を開かない",
+        scene: "quality",
+        steps: &[K("enter")],
+        want: "拡大は開かない",
+        ok: |cx, _| mode(cx) == Mode::Quality && !viewer(cx),
+    },
+    Flow {
+        name: "品質異常: 行を選んで Enter でそのロットの計算へ",
+        scene: "quality",
+        steps: &[K("down"), K("enter")],
+        want: "計算の画面",
+        ok: |cx, _| mode(cx) == Mode::Calc,
+    },
+    Flow {
+        name: "小窓は Esc で閉じ、次の ↓ は画像へ",
+        scene: "filter-pick",
+        steps: &[K("down"), K("escape"), K("down")],
+        want: "6 枚目",
+        ok: |cx, _| state(cx).cur == Some(5),
+    },
+    Flow {
+        name: "木を押すと木が動き、画像は動かない",
+        scene: "lot",
+        steps: &[T(60., 262.), K("down"), K("up")],
+        want: "画像はそのまま",
+        ok: |cx, s| state(cx).cur == s.cur,
+    },
+    Flow {
+        name: "木で選んで Enter でロットを開く",
+        scene: "lot",
+        steps: &[T(60., 262.), K("down"), K("enter")],
+        want: "下のロット",
+        ok: |cx, s| state(cx).lot != s.lot,
+    },
+    Flow {
+        name: "木から Esc で画像へ戻る",
+        scene: "lot",
+        steps: &[T(60., 262.), K("down"), K("escape"), K("down")],
+        want: "画像が動く",
+        ok: |cx, s| state(cx).cur != s.cur && state(cx).lot == s.lot,
+    },
+    Flow {
+        name: "探す欄から ↓ で木へ・空白は欄に入る",
+        scene: "lot",
+        steps: &[T(60., 172.), K("space"), K("down"), K("enter")],
+        want: "画像はそのまま",
+        ok: |cx, s| state(cx).cur == s.cur && !viewer(cx),
+    },
+];
+
+/// 通しを流す（part/parts で分ける）。全部通れば true。
+fn flows(
+    backend: &Arc<dyn dt_ui::Backend>,
+    lot: &std::path::Path,
+    home: &std::path::Path,
+    font: &str,
+    part: usize,
+    parts: usize,
+    only: &Option<Vec<String>>,
+) -> bool {
+    let (mut ok, mut all) = (0, 0);
+    for (i, f) in FLOWS.iter().enumerate() {
+        if i % parts != part - 1 || only.as_ref().is_some_and(|o| !o.iter().any(|x| x == "flows")) {
+            continue;
+        }
+        let Some((mut cx, win)) = open(backend, lot, home, font, 100 + i, f.scene) else {
+            println!("| 通し: {} | 場面がありません |", f.name);
+            all += 1;
+            continue;
+        };
+        let s0 = cx.update(|cx| state(cx));
+        for s in f.steps {
+            match *s {
+                K(k) => press_key(&mut cx, win, k),
+                T(x, y) => tap(&mut cx, win, x, y),
+            }
+        }
+        pump(&mut cx, Duration::from_millis(500), &|_| false);
+        let good = cx.update(|cx| (f.ok)(cx, &s0));
+        println!("| 通し: {} | {} {} |", f.name, if good { "○" } else { "×" }, f.want);
+        all += 1;
+        ok += usize::from(good);
+    }
+    println!("合計（通し）: {ok}/{all}");
+    ok == all
+}
+
+pub fn run(backend: &Arc<dyn dt_ui::Backend>, lot: &std::path::Path, home: &std::path::Path, out: &std::path::Path, font: &str) -> bool {
+    let args: Vec<String> = std::env::args().collect();
+    let arg = |n: &str| args.iter().position(|a| a == n).and_then(|i| args.get(i + 1)).cloned();
+    let only: Option<Vec<String>> = arg("--only").map(|s| s.split(',').map(str::to_string).collect());
+    let (part, parts) =
+        arg("--part").and_then(|s| s.split_once('/').map(|(a, b)| (a.parse().unwrap(), b.parse().unwrap()))).unwrap_or((1, 1));
+    let shot = args.iter().any(|a| a == "--shots");
+    let (mut hit, mut all, mut back, mut backs, mut hidden) = (0, 0, 0, 0, 0);
+    for (i, &(name, scene, at, keys)) in CASES.iter().enumerate() {
+        if i % parts != part - 1 || only.as_ref().is_some_and(|o| !o.iter().any(|x| x == scene || x == name)) {
+            continue;
+        }
+        let Some((mut cx, win)) = open(backend, lot, home, font, i, scene) else {
+            println!("| {name} | 場面 {scene} がありません |");
+            continue;
+        };
+        if let Some((x, y)) = at {
+            tap(&mut cx, win, x, y);
+        }
+        pump(&mut cx, Duration::from_millis(400), &|_| false);
+        // 見えていない画像の選び: 画像の画面でないか、重ねた窓がある（拡大・転写候補の窓は、画像の選びを動かしてよい）
+        let state = |cx: &mut HeadlessAppContext| cx.update(|cx| (model(cx).read(cx).cur, model(cx).read(cx).mode));
+        let own = scene.contains("viewer") || (matches!(scene, "lot" | "grid-select") || scene.starts_with("view-"));
+        let mut line = vec![];
+        for (go, ret) in keys {
+            let (a, c0) = (look(&mut cx, win), state(&mut cx).0);
+            press_key(&mut cx, win, go);
+            let b = look(&mut cx, win);
+            let n = moved(&a, &b);
+            all += 1;
+            hit += usize::from(n > 0);
+            let mut t = format!("{go} {}", if n > 0 { "○" } else { "×" });
+            if !ret.is_empty() {
+                // 1 度目で並びの端に印が付くので、もう 1 つ進めてから戻す
+                press_key(&mut cx, win, go);
+                let b = look(&mut cx, win);
+                press_key(&mut cx, win, ret);
+                let ok = n > 0 && moved(&b, &look(&mut cx, win)) > 0;
+                backs += 1;
+                back += usize::from(ok);
+                t += &format!("・{ret} {}", if ok { "○" } else { "×" });
+            }
+            let (c1, mode) = state(&mut cx);
+            // 行って戻ると選びが元に戻るので、行きだけでも見る
+            let went = {
+                press_key(&mut cx, win, go);
+                let c = state(&mut cx).0;
+                if !ret.is_empty() {
+                    press_key(&mut cx, win, ret);
+                }
+                c
+            };
+            if (c0 != c1 || c1 != went) && (mode != Mode::Images || !own) {
+                hidden += 1;
+                t += "【裏の画像が動いた】";
+            }
+            if shot {
+                let f = out.join(format!("keys-{i:02}-{scene}-{go}.png"));
+                b.save(&f).expect("画像を書けません");
+            }
+            line.push(t);
+        }
+        println!("| {name} | {} |", line.join(" / "));
+    }
+    println!("合計: 効いた {hit}/{all}・戻る {back}/{backs}・裏で動いた {hidden}");
+    let good = flows(backend, lot, home, font, part, parts, &only);
+    good && hit == all && back == backs && hidden == 0
+}

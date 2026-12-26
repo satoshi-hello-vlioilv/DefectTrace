@@ -12,6 +12,7 @@ use super::formula::{self, Suggestion};
 use super::panel::{chip_code, unsaved_ask};
 use super::rules::{self, Cond, Group, Item, Rule, RuleRow, Side, COLORS, OPS, PAREN_MAX, SELF_KEY};
 use super::{overlay, Act, Ask, LotTable};
+use crate::keys::{KeySpot, Spot};
 use crate::theme::{fs, pal, u};
 use crate::widgets::{btn, btn_mini, btn_primary, close_x, seg, seg_btn, tip};
 use gpui::prelude::*;
@@ -2005,6 +2006,7 @@ impl LotTable {
             b = b.child(
                 div()
                     .id(("pko", i))
+                    .key_spot(("pko", i), Spot::default())
                     .px(u(12.))
                     .py(u(3.))
                     .whitespace_nowrap()
@@ -2015,6 +2017,16 @@ impl LotTable {
                     .child(l),
             );
         }
+        let me = cx.entity().downgrade();
+        let shut = move |_: &mut Window, cx: &mut gpui::App| {
+            let _ = me.update(cx, |this, cx| {
+                if let Some(w) = &mut this.fx {
+                    w.pick = None;
+                }
+                cx.notify();
+            });
+        };
+        let b = crate::keys::popup("lrPick", shut, b);
         Some(gpui::deferred(gpui::anchored().position(at).snap_to_window_with_margin(px(8.)).child(b)).with_priority(3).into_any_element())
     }
 }
