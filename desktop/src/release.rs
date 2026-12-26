@@ -346,6 +346,23 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    /// 細工した JSON（serde_json 1.0.156 までは、深さの上限を抜けて窓ごと落ちた: RUSTSEC-2026-0650）が置き場にあっても、起動の確かめは戻る
+    #[test]
+    fn a_hostile_json_does_not_bring_the_app_down() {
+        let mut n = "1".to_string();
+        for _ in 0..60 {
+            let t = format!("{}{n}{}", "[".repeat(120), "]".repeat(120)).replace('\\', "\\u005c").replace('"', "\\u0022");
+            n = format!(r#"{{"$serde_json::private::RawValue":"{t}"}}"#);
+        }
+        let d = tmp("hostile");
+        std::fs::write(d.join(DISTRIBUTE), &n).unwrap();
+        put(&d.join("App").join("3.9.0"), rel("me", "3.9.0"));
+        std::fs::write(d.join("App").join(DISTRIBUTE), "[".repeat(100_000)).unwrap();
+        let s = scan(&d, "me");
+        assert_eq!((s.by_version().len(), s.distribute.is_none()), (1, true), "ほかの版は見える: {:?}", s.problems);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     #[test]
     fn scan_finds_by_marker_and_skips_the_rest() {
         let d = tmp("scan");

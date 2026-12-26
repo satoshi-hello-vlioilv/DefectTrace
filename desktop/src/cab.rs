@@ -67,6 +67,13 @@ impl<'a> Rd<'a> {
     }
 }
 
+/// CAB の中の名前から、フォルダを除いた 1 つの名前（使えない名前は None）。CAB は外から来るファイルで、中の名前には
+/// `..\..\x.xml` や `C:\x.xml` も書ける。名前は作業場所に書くファイル名にも使うので、置き場の外を指せる名前はここで無くす。
+fn file_name(name: &str) -> Option<String> {
+    let last = name.rsplit(['/', '\\']).next().unwrap_or("");
+    crate::release::safe_name(last).then(|| last.to_string())
+}
+
 fn name_text(raw: &[u8], utf: bool) -> String {
     match std::str::from_utf8(raw) {
         Ok(s) => s.to_string(),
@@ -122,7 +129,10 @@ impl Cab {
             if folder >= 0xFFFD {
                 return Err(bad("複数の CAB にまたがるファイルは読めません"));
             }
-            entries.push(Entry { name, size, folder, offset });
+            // 名前の使えない物は一覧に入れない（ほかのファイルは読める）
+            if let Some(name) = file_name(&name) {
+                entries.push(Entry { name, size, folder, offset });
+            }
         }
         Ok(Cab { entries, folders, data_reserve })
     }
@@ -302,6 +312,35 @@ mod tests {
     fn body(seed: u32, n: usize) -> Vec<u8> {
         // 繰り返しの多い中身（塊をまたぐ参照ができる）
         (0..n).map(|i| ((i as u32 / 7).wrapping_mul(seed) % 251) as u8).collect()
+    }
+
+    /// 置き場の外を指す名前は、フォルダを除いた名前になるか、一覧から外れる（ほかのファイルはそのまま読める。2026-12 のセキュリティの確かめ）
+    #[test]
+    fn names_never_point_outside() {
+        for (n, want) in [
+            ("1.bmp", Some("1.bmp")),
+            ("../../x.xml", Some("x.xml")),
+            ("..\\..\\x.xml", Some("x.xml")),
+            ("C:\\Users\\a\\x.xml", Some("x.xml")),
+            ("/etc/x.xml", Some("x.xml")),
+            ("C:x.xml", None),
+            ("x.xml:s", None),
+            ("..", None),
+            ("a/", None),
+        ] {
+            assert_eq!(file_name(n).as_deref(), want, "{n}");
+        }
+        let files = [("../../a.xml", b"<a/>".to_vec()), ("C:b.xml", b"<b/>".to_vec()), ("1.bmp", b"BM".to_vec())];
+        let data = make(&files, cab::CompressionType::None);
+        let c = Cab::parse(&data).unwrap();
+        assert_eq!(c.names(), ["a.xml", "1.bmp"]);
+        let mut got = vec![];
+        c.extract(&data, &mut |e, b| {
+            got.push((e.name.clone(), b.to_vec()));
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(got, [("a.xml".to_string(), b"<a/>".to_vec()), ("1.bmp".to_string(), b"BM".to_vec())]);
     }
 
     #[test]
