@@ -136,6 +136,7 @@ pub fn all_scenes() -> Vec<Scene> {
         splash::scenes(),
         report::scenes(),
         calc::scenes(),
+        crate::keys::scenes(),
     ]
     .into_iter()
     .flatten()

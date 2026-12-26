@@ -621,6 +621,58 @@ pub fn zone_mark(id: &str) -> Option<gpui::Div> {
     with(|s| s.zone.as_deref() == Some(id)).then(|| div().absolute().top_0().left_0().right_0().h(px(3.)).bg(rgb(pal::ACC)))
 }
 
+/// 撮影の場面: 本物のキー・押す所を順に流した後（印・受けている欄・下の案内）。
+pub fn scenes() -> Vec<crate::views::Scene> {
+    use crate::model::{model, Mode};
+    use crate::views::{views, Scene};
+    /// 描き終えてから、（押す所）とキーを順に流す。
+    fn play(w: &mut Window, cx: &mut App, at: Option<(f32, f32)>, keys: &'static [&'static str]) {
+        set_zone(None);
+        w.spawn(cx, async move |cx| {
+            let ex = cx.background_executor().clone();
+            let wait = |ms| ex.timer(std::time::Duration::from_millis(ms));
+            wait(1200).await;
+            if let Some((x, y)) = at {
+                let e = MouseDownEvent { button: MouseButton::Left, position: point(px(x), px(y)), click_count: 1, ..Default::default() };
+                let _ = cx.update(|w, cx| w.dispatch_event(PlatformInput::MouseDown(e), cx));
+            }
+            for k in keys {
+                wait(150).await;
+                let k = gpui::Keystroke::parse(k).expect("キーの名前");
+                let _ = cx.update(|w, cx| w.dispatch_keystroke(k, cx));
+            }
+        })
+        .detach();
+    }
+    vec![
+        // 画像の一覧で ↓ → Shift+↓ → Shift+→ と続けて選んだ所
+        Scene { name: "keys-grid", run: |w, cx| play(w, cx, None, &["down", "shift-down", "shift-right"]), settle_ms: 2200 },
+        // ロットの木を押し、↓ で下のロットへ動いた所
+        Scene { name: "keys-tree", run: |w, cx| play(w, cx, Some((60., 262.)), &["down"]), settle_ms: 2200 },
+        // 品質異常の一覧で、3 行目まで動いた所
+        Scene {
+            name: "keys-table",
+            run: |w, cx| {
+                model(cx).update(cx, |m, cx| m.set_mode(Mode::Quality, cx));
+                play(w, cx, None, &["down", "down", "down"])
+            },
+            settle_ms: 2600,
+        },
+        // データ項目の窓で、左の並びを 2 つ下がり、右の項目へ移った所
+        Scene {
+            name: "keys-window",
+            run: |w, cx| {
+                views(cx).data_items.clone().update(cx, |d, cx| {
+                    d.open = true;
+                    cx.notify();
+                });
+                play(w, cx, None, &["down", "down", "right", "down"])
+            },
+            settle_ms: 2600,
+        },
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
