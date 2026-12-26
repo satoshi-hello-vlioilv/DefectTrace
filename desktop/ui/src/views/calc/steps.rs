@@ -5,6 +5,7 @@
 //! - いま手を動かす段だけ、枠を青にする（最初に見る所を 1 つに）。
 
 use super::{data, CalcMode, CalcView, Search};
+use crate::keys::{KeySpot, Spot};
 use crate::theme::{fs, mono_font, pal, u};
 use crate::widgets::{btn, step_no, tip, Step};
 use gpui::prelude::*;
@@ -128,6 +129,7 @@ impl CalcView {
                 .text_size(u(fs::SM))
                 .text_color(rgb(pal::SUB))
                 .id("calcOpenLot")
+                .key_spot("calcOpenLot", Spot::default())
                 .tooltip(tip("DefectTrace で開いているロット（画像を見ているロット）。計算しているロットと同じかを ✓ で示します"))
                 .child("▣ 開いているロット")
                 .child(div().font_family(mono_font()).font_weight(FontWeight::BOLD).text_color(rgb(pal::TXT)).child(open.clone()))
@@ -179,6 +181,7 @@ impl CalcView {
         let open = fold.unwrap_or(true);
         let head = div()
             .id(SharedString::from(format!("calcStep{n}")))
+            .key_spot(SharedString::from(format!("calcStep{n}")), Spot::default())
             .flex()
             .items_start()
             .gap(u(8.))

@@ -202,7 +202,7 @@ impl SettingsWindow {
             .gap(u(8.))
             .mt(u(6.))
             .child(sub("ログイン名で足す"))
-            .child(div().w(u(220.)).child(Input::new(&self.role_input)))
+            .child(div().w(u(220.)).child(crate::widgets::field(&self.role_input, Input::new(&self.role_input))))
             .child(add_typed);
         let set_by = s(&v["setBy"]);
         let foot = (!set_by.is_empty()).then(|| sub(format!("最後に決めた人: {set_by}・{}", md(&s(&v["setAt"])))));

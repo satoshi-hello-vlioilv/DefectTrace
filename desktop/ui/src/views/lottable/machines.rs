@@ -5,6 +5,7 @@
 //! - 作業実績・品質異常で見るデータ（1 つだけ。数は出さない）
 
 use super::*;
+use crate::keys::{KeySpot, Spot};
 
 /// 前に選んだ設備の覚え（ロット表）と、その数
 const P_RECENT: &str = "workRecent";
@@ -129,7 +130,7 @@ impl LotTable {
 
     fn mach_find(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let e = self.input("mc:find", &self.mach.find.clone(), "設備を探す", window, cx);
-        div().w(u(170.)).flex_none().child(Input::new(&e))
+        div().w(u(170.)).flex_none().child(crate::widgets::field(&e, Input::new(&e)))
     }
 
     /// 探す字に当たるか（探していなければ、どれも当たる）。工程の名前でも探せる
@@ -138,10 +139,14 @@ impl LotTable {
         f.is_empty() || norm(&node.name).contains(&f) || norm(&it.label).contains(&f)
     }
 
-    fn mach_chip(&self, id: String, it: &Item, on: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+    /// live: 探している字に当たる（当たらない物は、矢印では止まらない）
+    fn mach_chip(&self, id: String, it: &Item, on: bool, live: bool, cx: &mut Context<Self>) -> Stateful<Div> {
         let k = it.id.clone();
         let max = if it.n.is_some() { self.lots.len() } else { 0 };
-        chip(SharedString::from(id), it, on, max).on_click(cx.listener(move |me, _, _, cx| me.mach_pick(&k, cx)))
+        let id = SharedString::from(id);
+        chip(id.clone(), it, on, max)
+            .when(live, |d| d.key_spot(id, Spot::default().on(on)))
+            .on_click(cx.listener(move |me, _, _, cx| me.mach_pick(&k, cx)))
     }
 
     /// 選ぶ所を開く・閉じるボタン（作業実績では、いま見ている工程の名前）
@@ -215,7 +220,7 @@ impl LotTable {
             .into_iter()
             .filter(|_| browse)
             .flat_map(|n| n.items.iter())
-            .map(|it| self.mach_chip(format!("mb-p:{}", it.id), it, on.contains(&it.id), cx))
+            .map(|it| self.mach_chip(format!("mb-p:{}", it.id), it, on.contains(&it.id), true, cx))
             .collect();
         Some(div().flex().flex_wrap().items_center().gap(u(6.)).child(d).children(peers).into_any_element())
     }
@@ -310,7 +315,7 @@ impl LotTable {
     fn mach_items(&self, node: &Node, key: &str, on: &[String], cx: &mut Context<Self>) -> Vec<Stateful<Div>> {
         let one = |it: &Item, cx: &mut Context<Self>| {
             let dim = !self.mach_hit(node, it);
-            self.mach_chip(format!("{key}:{}", it.id), it, on.contains(&it.id), cx).when(dim, |d| d.opacity(0.25))
+            self.mach_chip(format!("{key}:{}", it.id), it, on.contains(&it.id), !dim, cx).when(dim, |d| d.opacity(0.25))
         };
         node.items.iter().map(|it| one(it, cx)).collect()
     }
@@ -378,7 +383,7 @@ impl LotTable {
         if items.is_empty() {
             return None;
         }
-        let chips: Vec<_> = items.into_iter().map(|it| self.mach_chip(format!("mb-r:{}", it.id), it, false, cx)).collect();
+        let chips: Vec<_> = items.into_iter().map(|it| self.mach_chip(format!("mb-r:{}", it.id), it, false, true, cx)).collect();
         Some(div().flex().flex_none().items_center().gap(u(6.)).child(sub("前に選んだ")).children(chips))
     }
 

@@ -3,14 +3,15 @@
 //!
 //! 調べること: 画面が起動し終える（設備の木・表示項目・開けた合図）・日本語の問い合わせ・同時の問い合わせ・覚え（prefs）が使える・
 //! 試験のロットをたどって開き、画像の一覧・縮小画像・原寸・欠陥の対応・MAP・転写・ピッチ・仕分け・物差し・
-//! （試しの置き場 DT_LINK_DIRS のとき）ショートカットの帯の「作る」・画面の落ち（panic）が無い。
+//! 方向キーで画像の選びが動く・（試しの置き場 DT_LINK_DIRS のとき）ショートカットの帯の「作る」・画面の落ち（panic）が無い。
 //! 版 4.14 までは WebView の中で流す selftest.js だった（静的ファイルの決まり・localStorage は、画面が exe に入って無くなった）。
 
 use crate::native::Native;
 use dt_core::app::Reply;
 use dt_ui::api::q;
+use dt_ui::model::{model, Lot};
 use dt_ui::Backend;
-use gpui::{App, Window};
+use gpui::{App, AsyncWindowContext, Window};
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -79,7 +80,7 @@ impl Ask {
 }
 
 /// 画面ができたら呼ぶ（窓の糸）。画面の側の確かめは窓の糸で、問い合わせの確かめは裏の糸で流す。
-pub fn start(native: Arc<Native>, _window: &mut Window, cx: &mut App) {
+pub fn start(native: Arc<Native>, window: &mut Window, cx: &mut App) {
     let t0 = Instant::now();
     let prefs_ok = {
         dt_ui::prefs::set_pref(cx, "dtSelftest", json!(1));
@@ -89,16 +90,45 @@ pub fn start(native: Arc<Native>, _window: &mut Window, cx: &mut App) {
     };
     let ready = native.ready.clone();
     let task = cx.background_executor().spawn(async move { run(Ask(native), prefs_ok, ready, t0) });
-    cx.spawn(async move |_| {
-        let result = task.await;
-        finish(&result);
-    })
-    .detach();
+    window
+        .spawn(cx, async move |cx| {
+            let mut result = task.await;
+            if let Some((ok, info)) = arrows(&result["lot"], cx).await {
+                if let Some(r) = result["results"].as_array_mut() {
+                    r.push(json!({"name": "方向キーで画像の選びが動く（起動してから、どこも押さずに）", "ok": ok, "info": info}));
+                }
+                result["ok"] = json!(result["ok"] == true && ok);
+            }
+            finish(&result);
+        })
+        .detach();
+}
+
+/// 本物の窓でロットを開き、方向キーを流して、画像の選びが動くか（画面がキーを受ける所にいるか）。画像のあるロットが無ければ None。
+async fn arrows(lot: &Value, cx: &mut AsyncWindowContext) -> Option<(bool, String)> {
+    let l = Lot::from_path(lot["path"].as_str()?, lot["eq"].as_str().unwrap_or(""));
+    let ex = cx.background_executor().clone();
+    cx.update(|_, cx| model(cx).update(cx, |m, cx| m.open_lot(l, cx))).ok()?;
+    let end = Instant::now() + Duration::from_secs(30);
+    let ready = |cx: &mut AsyncWindowContext| cx.update(|_, cx| model(cx).read(cx).load().all && model(cx).read(cx).items.len() > 1);
+    while !ready(cx).unwrap_or(true) && Instant::now() < end {
+        ex.timer(Duration::from_millis(100)).await;
+    }
+    let mut seen = vec![];
+    for k in ["home", "right", "left", "down", "up", "end"] {
+        let _ = cx.update(|w, cx| gpui::Keystroke::parse(k).map(|k| w.dispatch_keystroke(k, cx)));
+        ex.timer(Duration::from_millis(150)).await;
+        seen.push(cx.update(|_, cx| model(cx).read(cx).cur).ok()?.map_or(-1, |c| c as i64));
+    }
+    let n = cx.update(|_, cx| model(cx).read(cx).items.len()).ok()? as i64;
+    let ok = seen[..3] == [0, 1, 0] && seen[3] > 0 && seen[4..] == [0, n - 1];
+    Some((ok, format!("先頭・→・←・↓・↑・末尾 = {seen:?}（{n} 枚）")))
 }
 
 fn run(a: Ask, prefs_ok: bool, ready: Arc<crate::native::Ready>, t0: Instant) -> Value {
     let mut c = Checks(vec![]);
     let (mut info, mut update, mut install) = (Value::Null, Value::Null, Value::Null);
+    let mut opened = Value::Null;
     let body = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         // 1) 画面が起動し終える（枠組みが描かれ、開けた合図 /__desktop/ready が届く）
         let end = Instant::now() + Duration::from_secs(60);
@@ -145,7 +175,7 @@ fn run(a: Ask, prefs_ok: bool, ready: Arc<crate::native::Ready>, t0: Instant) ->
 
         // 3) ロット（設備 → 年 → 年月 → 日 → ロット をたどる）
         if let Some(top) = eq.as_array().and_then(|e| e.first()).and_then(|e| e["path"].as_str()).map(str::to_string) {
-            lots(&a, &mut c, &top);
+            opened = lots(&a, &mut c, &top);
         }
 
         // 4) ショートカットの帯の「作る」（試しの置き場 DT_LINK_DIRS のときだけ。本物のデスクトップには作らない）
@@ -176,10 +206,11 @@ fn run(a: Ask, prefs_ok: bool, ready: Arc<crate::native::Ready>, t0: Instant) ->
         std::thread::sleep(Duration::from_millis(200));
     }
     let ok = !c.0.is_empty() && c.0.iter().all(|x| x["ok"] == true);
-    json!({"ok": ok, "results": c.0, "info": info, "update": update, "install": install, "elapsed": t0.elapsed().as_secs_f64()})
+    json!({"ok": ok, "results": c.0, "info": info, "update": update, "install": install, "lot": opened, "elapsed": t0.elapsed().as_secs_f64()})
 }
 
-fn lots(a: &Ask, c: &mut Checks, top: &str) {
+/// ロットをたどって開き、中身を確かめる。画像のあるロット（{path, eq}）を返す。
+fn lots(a: &Ask, c: &mut Checks, top: &str) -> Value {
     let mut path = top.to_string();
     let mut found = vec![];
     for _ in 0..6 {
@@ -218,7 +249,7 @@ fn lots(a: &Ask, c: &mut Checks, top: &str) {
         let ndat = inf["dat"].as_array().map_or(0, Vec::len);
         c.ok(&format!("ロット情報（{name}）"), si == 200 && ndat > 0 && !inf["timecheck"].is_null(), ndat);
     }
-    let Some((l, st)) = with_img else { return };
+    let Some((l, st)) = with_img else { return Value::Null };
     let lp = l["path"].as_str().unwrap_or("").to_string();
     let cab = st["cabs"]
         .as_array()
@@ -282,4 +313,5 @@ fn lots(a: &Ask, c: &mut Checks, top: &str) {
             format!("幅 {}・長さ {} mm/px（{}）", sc["x"], sc["y"], sc["from"])
         },
     );
+    l
 }

@@ -2,6 +2,7 @@
 //! 画像ごとの情報・題と書き込み）。③ 出す は下の帯（report.rs の footer）。
 
 use super::{sheet, PaperSize, ReportWindow, Shot, PER_PAGE, REPS};
+use crate::keys::{KeySpot, Spot};
 use crate::theme::{fs, mono_font, pal, u};
 use crate::widgets::{btn_link, btn_mini, check_label, radio, seg, seg_btn, step_no, tip, Squeeze, Step};
 use gpui::prelude::*;
@@ -75,6 +76,7 @@ impl ReportWindow {
         let way = |id: &'static str, on: bool, t: String, note: &'static str, me: &Self, cx: &mut Context<Self>| {
             div()
                 .id(id)
+                .key_spot(id, Spot::default().on(on == me.auto))
                 .flex()
                 .gap(u(8.))
                 .cursor_pointer()
@@ -170,14 +172,21 @@ impl ReportWindow {
             .px(u(16.))
             .pb(u(12.))
             .child(sec("ページの頭", "ロットの基本情報の上と下に出す"))
-            .child(row("題", div().flex_1().min_w_0().child(Input::new(&self.title))))
+            .child(row("題", div().flex_1().min_w_0().child(crate::widgets::field(&self.title, Input::new(&self.title)))))
             .child(
                 div()
                     .flex()
                     .items_start()
                     .gap(u(8.))
                     .child(div().keep().w(u(LABEL_W)).pt(u(4.)).text_size(u(fs::SM)).text_color(rgb(pal::SUB)).child("書き込み"))
-                    .child(div().flex_1().min_w_0().child(Textarea::new(&self.note).h(u(68.)))),
+                    .child(
+                        div()
+                            .key_context("DtKeep")
+                            .relative()
+                            .flex_1()
+                            .min_w_0()
+                            .child(crate::widgets::field(&self.note, Textarea::new(&self.note).h(u(68.)))),
+                    ),
             );
         div()
             .flex()
@@ -282,6 +291,7 @@ impl ReportWindow {
         };
         div()
             .id(("rpRow", i))
+            .key_spot(("rpRow", i), Spot::default())
             .flex()
             .items_center()
             .gap(u(6.))

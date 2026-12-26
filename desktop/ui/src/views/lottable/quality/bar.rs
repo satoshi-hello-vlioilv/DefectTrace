@@ -6,8 +6,9 @@
 
 use super::super::vfilter::{self, is_text_op, no_value_op, op_group, op_label, rel_unit};
 use super::*;
+use crate::keys::{KeySpot, Spot};
 use crate::widgets::{checkbox, select_box, select_list, select_opt, Tone};
-use gpui::{canvas, ElementId, StyleRefinement};
+use gpui::{canvas, ElementId, Focusable as _, StyleRefinement};
 
 pub(super) use super::{TEAL, TEAL_BG, TEAL_LINE};
 /// 帯の地
@@ -116,8 +117,10 @@ fn badge(text: &str, lock: bool) -> Div {
 
 /// 小窓の中の項目（題と小さな説明。LotScope の fb-cond-acts の button）
 fn act_item(id: impl Into<ElementId>, title: impl Into<SharedString>, note: impl Into<SharedString>, on: bool) -> Stateful<Div> {
+    let id = id.into();
     div()
-        .id(id)
+        .id(id.clone())
+        .when(on, |d| d.key_spot(id, Spot::default()))
         .flex()
         .flex_col()
         .px(u(12.))
@@ -162,6 +165,7 @@ impl LotTable {
                 items.push(
                     div()
                         .id(SharedString::from(format!("qsg:{k}:{i}")))
+                        .key_spot(SharedString::from(format!("qsg:{k}:{i}")), Spot::default())
                         .px(u(8.))
                         .pt(u(6.))
                         .pb(u(2.))
@@ -269,7 +273,7 @@ impl LotTable {
             .border_1()
             .border_color(rgb(pal::LINE))
             .bg(rgb(pal::PANE))
-            .child(div().flex_1().min_w_0().child(Input::new(&e).appearance(false)))
+            .child(div().flex_1().min_w_0().child(crate::widgets::field(&e, Input::new(&e).appearance(false))))
             .when(has, |d| {
                 d.child(
                     div()
@@ -342,7 +346,8 @@ impl LotTable {
 
     // ================================================================ 1 段目
 
-    fn q_search_box(&self) -> Div {
+    fn q_search_box(&self, w: &Window, cx: &App) -> Div {
+        let typing = self.search.focus_handle(cx).is_focused(w);
         div()
             .flex()
             .flex_none()
@@ -353,10 +358,10 @@ impl LotTable {
             .pl(u(8.))
             .rounded(u(6.))
             .border_1()
-            .border_color(rgb(pal::EDIT_LINE))
+            .border_color(rgb(if typing { pal::ACC } else { pal::EDIT_LINE }))
             .bg(rgb(pal::PANE))
             .child(div().flex_none().text_color(rgb(pal::SUB)).text_size(u(fs::SM)).child("🔍"))
-            .child(div().flex_1().min_w_0().child(Input::new(&self.search).appearance(false)))
+            .child(div().flex_1().min_w_0().child(crate::widgets::field(&self.search, Input::new(&self.search).appearance(false))))
     }
 
     fn q_preset_btn(&self, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -503,6 +508,7 @@ impl LotTable {
             list = list.child(
                 div()
                     .id(("qTok", i))
+                    .key_spot(("qTok", i), Spot::default())
                     .px(u(14.))
                     .py(u(4.))
                     .cursor_pointer()
@@ -528,7 +534,7 @@ impl LotTable {
                 .border_color(rgb(TEAL))
                 .bg(rgb(pal::PANE))
                 .child(div().flex_none().text_size(u(fs::SM)).font_weight(FontWeight::BOLD).text_color(rgb(TEAL)).child("＋条件"))
-                .child(div().flex_1().min_w_0().child(Input::new(&e).appearance(false)))
+                .child(div().flex_1().min_w_0().child(crate::widgets::field(&e, Input::new(&e).appearance(false))))
                 .child(crate::widgets::dismiss(window, move |_, cx| {
                     let _ = me.update(cx, |t, cx| {
                         if let Some(q) = t.qs.as_mut() {
@@ -751,7 +757,7 @@ impl LotTable {
             .flex_wrap()
             .items_center()
             .gap(u(8.))
-            .child(self.q_search_box())
+            .child(self.q_search_box(window, cx))
             .child(self.q_preset_btn(cx))
             .child(self.q_cond_btn(cx))
             .child(self.q_adhoc_btn(cx))
@@ -1012,6 +1018,14 @@ impl LotTable {
                 }
             }))
             .child(body);
+        let me = cx.entity().downgrade();
+        let shut = move |_: &mut Window, cx: &mut App| {
+            let _ = me.update(cx, |this, cx| {
+                this.q_close_pop();
+                cx.notify();
+            });
+        };
+        let card = crate::keys::popup("qPop", shut, card);
         let pop = deferred(anchored().position(at).snap_to_window_with_margin(px(8.)).child(card)).with_priority(2).into_any_element();
         Some(match modal {
             Some(m) => div().child(pop).child(m).into_any_element(),
@@ -1063,6 +1077,7 @@ impl LotTable {
                     .child(
                         div()
                             .id(("qOn", i))
+                            .key_spot(("qOn", i), Spot::default())
                             .flex_none()
                             .cursor_pointer()
                             .tooltip(tip(if f.off {
@@ -1287,6 +1302,7 @@ impl LotTable {
                 tbtn_hover("qShowAll", div().font_weight(FontWeight::BOLD).child("条件を外して全件を見る"), |s| {
                     s.bg(rgb(0xd28f27))
                 })
+                .key_spot("qShowAll", Spot::default())
                 .mt(u(4.))
                 .bg(rgb(pal::AMBER))
                 .border_color(rgb(pal::AMBER))

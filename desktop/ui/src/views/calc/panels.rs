@@ -52,7 +52,7 @@ fn cond_row(label: &'static str, field: impl IntoElement, unit: &'static str) ->
 
 fn num_field(e: &Entity<InputState>) -> impl IntoElement {
     use gpui_component::Sizable;
-    gpui_component::input::Input::new(e).small()
+    crate::widgets::field(e, gpui_component::input::Input::new(e).small())
 }
 
 impl CalcView {

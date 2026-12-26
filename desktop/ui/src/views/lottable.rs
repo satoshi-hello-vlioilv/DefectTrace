@@ -498,6 +498,11 @@ impl LotTable {
         }
     }
 
+    /// 表を下へ送った量（px。測る道具が読む）
+    pub fn sent(&self) -> f32 {
+        -f32::from(self.list.0.borrow().base_handle.offset().y)
+    }
+
     /// 見方の切り替え・タブの横に出す数（範囲のロットの数。集め終えるまでは None）。
     pub fn tab_count(&self) -> Option<usize> {
         if let Some(q) = &self.qs {

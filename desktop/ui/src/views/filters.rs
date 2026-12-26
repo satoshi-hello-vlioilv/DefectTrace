@@ -14,6 +14,7 @@ mod window;
 pub use window::FilterWindow;
 
 use crate::api::{api, q};
+use crate::keys::{KeySpot, Spot};
 use crate::model::{model, ModelEvent, Ph, View};
 use crate::prefs::{pref, set_pref};
 use crate::theme::{fs, pal, u};
@@ -307,8 +308,10 @@ impl Filters {
 
 /// 帯・窓のボタン（白地・青字・淡い青の線）。
 pub(crate) fn fbtn(id: impl Into<gpui::ElementId>, label: impl IntoElement) -> Stateful<Div> {
+    let id = id.into();
     div()
-        .id(id)
+        .id(id.clone())
+        .key_spot(id, Spot::default())
         .flex()
         .flex_none()
         .items_center()

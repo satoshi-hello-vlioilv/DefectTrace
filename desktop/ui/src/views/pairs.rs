@@ -17,8 +17,8 @@ use crate::widgets::{btn, btn_primary, check_label, empty, measure, seg, seg_btn
 use dt_core::text::{num_text, text_of};
 use gpui::prelude::*;
 use gpui::{
-    actions, div, px, rgb, AnyElement, App, AppContext, Context, Div, Entity, EntityId, FocusHandle, FontWeight, KeyBinding, ScrollHandle,
-    SharedString, Task, Window,
+    div, px, rgb, AnyElement, App, AppContext, Context, Div, Entity, EntityId, FocusHandle, FontWeight, ScrollHandle, SharedString, Task,
+    Window,
 };
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::slider::{SliderEvent, SliderState};
@@ -26,8 +26,6 @@ use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
-
-actions!(dt_pairs, [PairPrev, PairNext, PairOpen]);
 
 /// 表と裏の欠陥の番号の組。
 pub type Pair = (i64, i64);
@@ -229,13 +227,6 @@ impl PairsView {
     }
 
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        cx.bind_keys([
-            KeyBinding::new("left", PairPrev, Some("DtPairs")),
-            KeyBinding::new("up", PairPrev, Some("DtPairs")),
-            KeyBinding::new("right", PairNext, Some("DtPairs")),
-            KeyBinding::new("down", PairNext, Some("DtPairs")),
-            KeyBinding::new("enter", PairOpen, Some("DtPairs")),
-        ]);
         let tol0 = remembered("pTol", "5", cx);
         let tol = num_input(&tol0, "", window, cx);
         let tol_r = cx.new(|_| SliderState::new().min(0.0).max(30.0).step(0.5).default_value(tol0.parse::<f32>().unwrap_or(5.0)));
@@ -422,6 +413,11 @@ impl PairsView {
 
     fn flat(&self) -> Vec<(usize, usize)> {
         self.plist.iter().enumerate().flat_map(|(gi, g)| (0..g.cands.len()).map(move |ci| (gi, ci))).collect()
+    }
+
+    /// 選べる候補が無いか
+    pub fn is_empty(&self) -> bool {
+        self.plist.iter().all(|g| g.cands.is_empty())
     }
 
     /// 候補を送る（← ↑ 前・→ ↓ 次）。
@@ -862,8 +858,9 @@ impl PairsView {
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
             .relative()
-            .child(measure(self.list_w.clone(), true, who))
+            // 測る物は後ろに（送るときの番号〈scroll_to_item〉が、組の番号と合うように）
             .children(rows)
+            .child(measure(self.list_w.clone(), true, who))
             .into_any_element()
     }
 }
@@ -972,20 +969,7 @@ impl Render for PairsView {
         let bar = self.bar(window, cx);
         let sum = self.summary(cx);
         let list = self.list(cx);
-        div()
-            .id("pairView")
-            .key_context("DtPairs")
-            .track_focus(&self.focus)
-            .flex()
-            .flex_col()
-            .size_full()
-            .min_h_0()
-            .on_action(cx.listener(|me, _: &PairPrev, _, cx| me.step(-1, cx)))
-            .on_action(cx.listener(|me, _: &PairNext, _, cx| me.step(1, cx)))
-            .on_action(cx.listener(|me, _: &PairOpen, w, cx| me.open_viewer(w, cx)))
-            .child(bar)
-            .children(sum)
-            .child(list)
+        div().id("pairView").track_focus(&self.focus).flex().flex_col().size_full().min_h_0().child(bar).children(sum).child(list)
     }
 }
 
@@ -1094,6 +1078,7 @@ impl PairViewer {
                 .bg(rgb(col::PV_BG))
                 .text_color(rgb(col::PV_TXT))
                 .occlude()
+                .child(crate::keys::front())
                 .child(
                     div()
                         .flex()
@@ -1146,7 +1131,8 @@ impl PairViewer {
                         .text_size(u(fs::MD))
                         .child(div().flex().items_baseline().gap(u(4.)).child("転写距離（長さ差）").child(big(sgn(c.dy, 2))).child("m"))
                         .child(div().flex().items_baseline().gap(u(4.)).child("幅差").child(big(sgn(c.dx, 2))).child("mm"))
-                        .child(format!("{}No.{} の候補 {}件中 {}件目", parts::side_name(&base.side, cx), base.no, g.cands.len(), ci + 1)),
+                        .child(format!("{}No.{} の候補 {}件中 {}件目", parts::side_name(&base.side, cx), base.no, g.cands.len(), ci + 1))
+                        .child(div().text_size(u(fs::SM)).child("↑↓←→＝前後の候補・Esc＝閉じる")),
                 )
                 .child(
                     div()

@@ -7,6 +7,7 @@
 
 use super::arrange::{self, Arrange, Deco, Ent, Kind, Level, LOOKS, LOT_ORDER, MAX_COLLAPSED, MAX_LEVELS};
 use super::*;
+use crate::keys::{KeySpot, Spot};
 
 /// 段の深さ 1 つぶんの字下げ（px。LotScope の --ind × 16px）
 pub(super) const IND: f32 = 16.;
@@ -125,6 +126,16 @@ impl LotTable {
     }
 
     /// この列でまとめる（いまの段の下に足す）・外す。
+    /// 列の値でまとめているか（下の案内）。
+    /// 品質異常・作業実績で、当たる行が 0 件か
+    pub fn no_hits(&self) -> bool {
+        self.qs.as_ref().is_some_and(|q| q.count == Some(0))
+    }
+
+    pub fn grouped(&self) -> bool {
+        !self.arr.levels.is_empty()
+    }
+
     pub(super) fn group_by(&mut self, c: &str, on: bool, cx: &mut Context<Self>) {
         let mut lv = self.arr.levels.clone();
         if on {
@@ -457,6 +468,11 @@ impl LotTable {
             }
         }
         let key = e.key.clone();
+        // Enter はたたむ・開く（木の行と違い、← → は表を横に送るのに使う）
+        let (me, k2) = (cx.entity().downgrade(), e.key.clone());
+        let spot = Spot::default().within(&self.list).run(move |_, cx| {
+            let _ = me.update(cx, |this, cx| this.toggle_group(&k2, cx));
+        });
         div()
             .id(SharedString::from(format!("lg:{}", e.key)))
             .group("lghead")
@@ -480,6 +496,7 @@ impl LotTable {
                 }])
             }))
             .child(div().absolute().top_0().left_0().right_0().h(px(1.)).bg(rgb(LAST_LINE)))
+            .key_spot(SharedString::from(format!("lg:{}", e.key)), spot)
             .into_any_element()
     }
 
@@ -733,6 +750,7 @@ impl LotTable {
             let cols: Vec<String> = t.ordered(&t.all_columns(), &self.lot_col).into_iter().filter(|c| !set.contains(c)).collect();
             let mut p = div()
                 .id("lvPick")
+                .key_spot("lvPick", Spot::default())
                 .flex()
                 .flex_wrap()
                 .gap(u(4.))
@@ -760,6 +778,7 @@ impl LotTable {
             looks = looks.child(
                 div()
                     .id(SharedString::from(format!("lvLook:{k}")))
+                    .key_spot(SharedString::from(format!("lvLook:{k}")), Spot::default())
                     .flex_1()
                     .flex()
                     .flex_col()
@@ -806,6 +825,7 @@ impl LotTable {
             inner_row = inner_row.child(
                 div()
                     .id(SharedString::from(format!("lvIn{k}")))
+                    .key_spot(SharedString::from(format!("lvIn{k}")), Spot::default())
                     .text_size(u(fs::SM))
                     .font_weight(FontWeight::BOLD)
                     .text_color(rgb(if on { pal::TXT } else { pal::FAINT }))

@@ -5,6 +5,7 @@
 
 use super::{dir_label, TreeView};
 use crate::api::api;
+use crate::keys::{KeySpot, Spot};
 use crate::model::{model, Lot};
 use crate::theme::{fs, mono_font, pal, u};
 use crate::views::calc::link::InspLot;
@@ -132,6 +133,7 @@ impl TreeView {
                         let l2 = l.clone();
                         div()
                             .id(SharedString::from(format!("findHit-{i}")))
+                            .key_spot(SharedString::from(format!("findHit-{i}")), Spot::default())
                             .flex()
                             .flex_none()
                             .items_center()

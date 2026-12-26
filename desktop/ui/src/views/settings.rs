@@ -16,6 +16,7 @@ mod roles;
 mod sources;
 
 use crate::api::{api, Res};
+use crate::keys::{KeySpot, Spot};
 use crate::model::model;
 use crate::theme::{fs, mono_font, pal, u};
 use crate::views::desktop::desk;
@@ -458,6 +459,8 @@ impl SettingsWindow {
                 self.load_release(cx);
             }
             Page::Fleet => {}
+            // 書きかけは、ほかの頁から戻っても残す（消すのは「変更をやめる」か、窓を開き直したとき）
+            Page::Sources if self.shown && self.src_unsaved() > 0 => {}
             Page::Sources => self.load_sources(cx),
             Page::Convs => self.conv_load(cx),
             Page::Roles => self.load_roles(cx),
@@ -604,13 +607,15 @@ impl SettingsWindow {
             // 書きかけの数・要更新の数
             let pill = match p {
                 Page::Fleet if behind > 0 => Some(count_pill(behind.to_string())),
-                Page::Convs if self.conv.unsaved() > 0 => {
-                    Some(count_pill(self.conv.unsaved().to_string()).bg(rgb(pal::PINBG)).text_color(rgb(pal::PIN)))
+                Page::Convs | Page::Sources => {
+                    let n = if p == Page::Convs { self.conv.unsaved() } else { self.src_unsaved() };
+                    (n > 0).then(|| count_pill(n.to_string()).bg(rgb(pal::PINBG)).text_color(rgb(pal::PIN)))
                 }
                 _ => None,
             };
             let d = div()
                 .id(SharedString::from(format!("tab-{p:?}").to_lowercase()))
+                .key_spot(SharedString::from(format!("tab-{p:?}")), Spot::default().on(on).follow())
                 .relative()
                 .flex()
                 .items_center()
@@ -631,6 +636,8 @@ impl SettingsWindow {
         let head = |t: &'static str| div().text_size(u(fs::XS)).text_color(rgb(pal::SUB)).font_weight(FontWeight::BOLD).child(t);
         let groups = self.pages();
         div()
+            .relative()
+            .child(crate::keys::pane("setTabs"))
             .flex()
             .flex_col()
             .flex_none()
@@ -897,6 +904,7 @@ impl Render for SettingsWindow {
             .flex()
             .items_center()
             .justify_center()
+            .child(crate::keys::modal("settings"))
             .child(
                 div()
                     .id("setModal")

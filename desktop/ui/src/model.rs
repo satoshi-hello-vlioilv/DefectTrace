@@ -730,10 +730,10 @@ impl LotModel {
     }
     /// ← → の送り（絞っているときは当てはまる画像だけを順に）。
     pub fn step(&mut self, d: isize, cx: &mut Context<Self>) {
-        let to = match self.cur {
+        // 並びの端より先へは行かない（端の画像で止まる）。隠れた画像を選んでいるときは、並びの初めから
+        let to = match self.cur.and_then(|c| self.listed().position(|i| i == c)) {
             None => self.listed().next(),
-            Some(c) if d > 0 => self.listed().skip_while(|&i| i != c).nth(d as usize),
-            Some(c) => self.listed().rev().skip_while(|&i| i != c).nth(d.unsigned_abs()),
+            Some(k) => self.listed().nth(k.saturating_add_signed(d).min(self.listed().count() - 1)),
         };
         if let Some(i) = to {
             self.select(i, cx);

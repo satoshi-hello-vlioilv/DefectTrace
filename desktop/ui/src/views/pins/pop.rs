@@ -5,6 +5,7 @@
 //! 数値の書式は Excel と同じ書式コード（ロット表の列と同じ numfmt）。裏は書式を当てる前の数（num）を返す。
 
 use super::{label_of, pin_call, pin_of, pin_path, place_short, time_formats, DataItems, PLACES};
+use crate::keys::{KeySpot, Spot};
 use crate::model::model;
 use crate::numfmt;
 use crate::theme::{fs, mono_font, pal, u};
@@ -225,6 +226,7 @@ impl DataItems {
             let sel = on(&k);
             div()
                 .id(ElementId::Name(format!("pefmt-{i}").into()))
+                .key_spot(ElementId::Name(format!("pefmt-{i}").into()), Spot::default().on(sel))
                 .flex()
                 .justify_between()
                 .gap(u(8.))
@@ -269,6 +271,15 @@ impl DataItems {
         let bx = pop_box()
             .id("pe-pop")
             .occlude()
+            .child(crate::keys::modal_closing("pe-pop", {
+                let me = cx.entity().downgrade();
+                move |_, cx| {
+                    let _ = me.update(cx, |me, cx| {
+                        me.edit = None;
+                        cx.notify();
+                    });
+                }
+            }))
             .absolute()
             .left(px(x))
             .top(px(y))
@@ -305,7 +316,7 @@ impl DataItems {
                         cx.notify();
                     }))),
             )
-            .child(row("名前", Input::new(&e.name).into_any_element()))
+            .child(row("名前", crate::widgets::field(&e.name, Input::new(&e.name)).into_any_element()))
             .child(
                 div()
                     .flex()
@@ -325,7 +336,7 @@ impl DataItems {
             .child(grid)
             .when(times.is_none(), |d| {
                 d.child(
-                    row("自由に", Input::new(&e.free).into_any_element())
+                    row("自由に", crate::widgets::field(&e.free, Input::new(&e.free)).into_any_element())
                         .id("pe-free")
                         .tooltip(tip("Excel と同じ書式コード（例 0.000・#,##0・0.0%）。Enter で決める")),
                 )
@@ -424,6 +435,15 @@ impl DataItems {
         let bx = pop_box()
             .id("pin-pop")
             .occlude()
+            .child(crate::keys::modal_closing("pin-pop", {
+                let me = cx.entity().downgrade();
+                move |_, cx| {
+                    let _ = me.update(cx, |me, cx| {
+                        me.named = None;
+                        cx.notify();
+                    });
+                }
+            }))
             .absolute()
             .left(px(x))
             .top(px(y))
@@ -444,7 +464,7 @@ impl DataItems {
                     .child(format!("= {}", n.val)),
             )
             .child(lab("表示名"))
-            .child(Input::new(&n.label))
+            .child(crate::widgets::field(&n.label, Input::new(&n.label)))
             .child(lab("表示先"))
             .child(places)
             .when(repeat, |d| {
@@ -501,6 +521,15 @@ impl DataItems {
         let dlg = div()
             .id("pin-warn-dlg")
             .occlude()
+            .child(crate::keys::modal_closing("pin-warn", {
+                let me = cx.entity().downgrade();
+                move |_, cx| {
+                    let _ = me.update(cx, |me, cx| {
+                        me.confirm = None;
+                        cx.notify();
+                    });
+                }
+            }))
             .w(u(460.))
             .px(u(20.))
             .py(u(18.))

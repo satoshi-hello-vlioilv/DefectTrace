@@ -1,6 +1,7 @@
 //! 変換表の頁を描く（一覧・判定表・セルの小窓・実データ・履歴・取り込み）。状態と操作は親（convs.rs）。
 
 use super::*;
+use crate::keys::{KeySpot, Spot};
 use crate::shell::CloseTop;
 
 /// セルの小窓に出す実データの値の数・まだ表に無い値の数
@@ -95,10 +96,10 @@ impl SettingsWindow {
     /// 「＋ 新しい変換表」と、読む項目を選ぶ小窓
     /// main: 主のボタンか（まだ 1 つも無い所の案内だけ。ふだんの主は「この表を保存」）
     fn conv_new_btn(&self, main: bool, window: &Window, cx: &Context<Self>) -> Div {
-        let open = self.conv.pop == Some(Pop::New);
-        let b = if main { btn_primary("cvNew", NEW) } else { btn("cvNew", NEW).text_color(rgb(pal::ACC)) };
+        let open = self.conv.pop == Some(Pop::New(main));
+        let b = if main { btn_primary("cvFirst", NEW) } else { btn("cvNew", NEW).text_color(rgb(pal::ACC)) };
         let b = b.py(u(5.)).justify_center().on_click(cx.listener(move |me, _, _, cx| {
-            me.conv.pop = (!open).then_some(Pop::New);
+            me.conv.pop = (!open).then_some(Pop::New(main));
             cx.notify();
         }));
         let d = div().relative().flex_none().child(b);
@@ -168,6 +169,7 @@ impl SettingsWindow {
                 d = d.child(
                     div()
                         .id(SharedString::from(format!("cv-{id}")))
+                        .key_spot(SharedString::from(format!("cv-{id}")), Spot::default().on(on).follow())
                         .relative()
                         .flex()
                         .flex_col()
@@ -421,6 +423,7 @@ impl SettingsWindow {
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .hover(|s| s.border_color(rgb(pal::ACC)).bg(rgb(pal::PANE)))
+                .key_spot(SharedString::from(format!("cvc-{at:?}")), Spot::default())
                 .on_click(cx.listener(move |me, _, w, cx| me.conv_edit(at, w, cx)))
                 .child(shown);
         };
@@ -648,8 +651,9 @@ impl SettingsWindow {
                 div().overflow_hidden().text_ellipsis().font_weight(FontWeight::SEMIBOLD).child(x.out.clone())
             };
             let op = |id: String, l: &'static str, on: bool, f: fn(&mut Table, usize)| {
+                let key = SharedString::from(id);
                 div()
-                    .id(SharedString::from(id))
+                    .id(key.clone())
                     .flex()
                     .items_center()
                     .justify_center()
@@ -657,6 +661,7 @@ impl SettingsWindow {
                     .rounded(u(4.))
                     .text_color(rgb(if on { pal::SUB } else { pal::LINE }))
                     .when(on, |d| {
+                        let d = d.key_spot(key, Spot::default());
                         d.cursor_pointer().hover(|s| s.bg(rgb(pal::ACCBG)).text_color(rgb(pal::ACC))).on_click(cx.listener(
                             move |me, _, _, cx| {
                                 me.conv.edit = None;
@@ -704,6 +709,7 @@ impl SettingsWindow {
         let ghost = |vs: &Vec<String>, n: u64| {
             line(false)
                 .id(SharedString::from(format!("cvg-{}", vs.join("/"))))
+                .key_spot(SharedString::from(format!("cvg-{}", vs.join("/"))), Spot::default())
                 .bg(tint)
                 .cursor_pointer()
                 .hover(|s| s.bg(rgb(pal::ACCBG)))
@@ -791,6 +797,7 @@ impl SettingsWindow {
         let open = self.conv.pop == Some(Pop::Head(i));
         let b = div()
             .id(SharedString::from(format!("cvh-{i}")))
+            .key_spot(SharedString::from(format!("cvh-{i}")), Spot::default())
             .flex()
             .items_center()
             .gap(u(5.))
@@ -939,6 +946,7 @@ impl SettingsWindow {
                 one(name.clone()).into_any_element(),
                 one(what)
                     .id(SharedString::from(format!("cvw-{no}")))
+                    .key_spot(SharedString::from(format!("cvw-{no}")), Spot::default())
                     .min_w_0()
                     .text_color(rgb(pal::META))
                     .tooltip(tip(all))

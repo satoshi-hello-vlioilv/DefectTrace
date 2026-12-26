@@ -8,6 +8,7 @@
 use super::columns::{self, Format, Layout, Preset, Table, DATE_PRESETS, WIDTH_MODE_NOTE, W_MAX, W_MIN};
 use super::rules::Rule;
 use super::{overlay, Act, Ask, DragCol, DragLabel, LotTable};
+use crate::keys::{KeySpot, Spot};
 use crate::prefs::{pref, set_pref};
 use crate::theme::{fs, pal, u};
 use crate::widgets::{btn, btn_mini, btn_primary, checkbox, close_x, seg, seg_btn, tip};
@@ -22,6 +23,8 @@ use std::sync::Arc;
 
 /// 表示列の窓の状態。
 pub(super) struct Panel {
+    /// 開いたばかり（次に描くとき、F2・Delete などのキーをこの窓で受けるようにする）
+    grab: bool,
     chip: String,
     q: String,
     pub(super) focus: Option<String>,
@@ -43,6 +46,7 @@ impl LotTable {
         let first = t.visible(&t.all_columns(), &self.lot_col).into_iter().next();
         self.drop_inputs("lc:");
         self.panel = Some(Panel {
+            grab: true,
             chip: String::new(),
             q: String::new(),
             focus: first,
@@ -82,7 +86,7 @@ impl LotTable {
         self.inputs.values().any(|(i, _)| i.read(cx).focus_handle(cx).is_focused(window))
     }
 
-    /// 一覧のキー（LotScope と同じ）: ↑↓ 選ぶ・Alt+↑↓ 並びを動かす・F2 表示名を直す・Delete 作った列を消す。
+    /// 一覧のキー（LotScope と同じ。↑↓ で選ぶのは共通の仕組み keys.rs）: Alt+↑↓ 並びを動かす・F2 表示名を直す・Delete 作った列を消す。
     /// 字を打っている欄があるときは何もしない（欄の字の消し・動きを奪わない）
     pub(super) fn panel_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if self.panel.is_none() || self.ask.is_some() || self.fx.is_some() {
@@ -97,19 +101,6 @@ impl LotTable {
         let k = &e.keystroke;
         match (k.key.as_str(), k.modifiers.alt) {
             ("up" | "down", true) => self.move_cols(&picked, if k.key == "up" { "up" } else { "down" }, cx),
-            ("up" | "down", false) => {
-                let list = self.list_cols();
-                let at = focus.as_ref().and_then(|c| list.iter().position(|x| x == c));
-                let next = match (at, k.key.as_str()) {
-                    (None, _) => 0,
-                    (Some(i), "up") => i.saturating_sub(1),
-                    (Some(i), _) => (i + 1).min(list.len().saturating_sub(1)),
-                };
-                if let (Some(c), Some(p)) = (list.get(next).cloned(), &mut self.panel) {
-                    p.focus = Some(c.clone());
-                    p.sel = vec![c];
-                }
-            }
             ("f2", _) => {
                 if let Some((i, _)) = focus.and_then(|c| self.inputs.get(&format!("lc:inl:{c}"))) {
                     i.update(cx, |s, cx| s.focus(window, cx));
@@ -529,7 +520,9 @@ impl LotTable {
     // ---------------------------------------------------------------- 描く
 
     pub(super) fn render_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        self.panel.as_ref()?;
+        if std::mem::take(&mut self.panel.as_mut()?.grab) {
+            window.focus(&self.focus, cx);
+        }
         let t = self.table();
         let rows = self.rows_all();
         let all = t.ordered(&t.all_columns(), &self.lot_col);
@@ -551,7 +544,7 @@ impl LotTable {
             .flex()
             .items_center()
             .gap(u(6.))
-            .child(div().flex_1().child(Input::new(&filter)))
+            .child(div().flex_1().child(crate::widgets::field(&filter, Input::new(&filter))))
             .child(
                 btn("lcAddCol", "＋ 列を作る")
                     .tooltip(tip("元のデータの列から式で作る列を足します（見出しを押すと、式の答えで並べ替えられます）"))
@@ -591,6 +584,7 @@ impl LotTable {
             chips = chips.child(
                 div()
                     .id(SharedString::from(format!("chip:{k}")))
+                    .key_spot(SharedString::from(format!("chip:{k}")), Spot::default())
                     .px(u(10.))
                     .py(u(2.))
                     .rounded(u(12.))
@@ -782,6 +776,7 @@ impl LotTable {
                         .child(
                             div()
                                 .id(("ps", i))
+                                .key_spot(("ps", i), Spot::default())
                                 .px(u(8.))
                                 .py(u(2.))
                                 .cursor_pointer()
@@ -901,7 +896,7 @@ impl LotTable {
         };
         let inl: AnyElement = if focused {
             let e = self.input(&format!("lc:inl:{c}"), t.l.names.get(c).map(String::as_str).unwrap_or(""), c, window, cx);
-            Input::new(&e).into_any_element()
+            div().relative().child(Input::new(&e)).child(crate::keys::typing(&e)).into_any_element()
         } else {
             div().truncate().child(t.l.names.get(c).cloned().unwrap_or_default()).into_any_element()
         };
@@ -909,8 +904,18 @@ impl LotTable {
         let sel_now = self.panel.as_ref().map(|p| p.sel.clone()).unwrap_or_default();
         let drag_cols = if selected && sel_now.len() > 1 { sel_now } else { vec![c.to_string()] };
         let label = if drag_cols.len() > 1 { format!("{} 列", drag_cols.len()) } else { t.label(c).to_string() };
+        let (me, own) = (cx.entity().downgrade(), c.to_string());
+        let spot = Spot::default().on(focused).follow().run(move |_, cx| {
+            let _ = me.update(cx, |this, cx| {
+                if let Some(p) = &mut this.panel {
+                    p.sel = vec![own.clone()];
+                }
+                this.focus_row(&own, cx);
+            });
+        });
         div()
             .id(SharedString::from(format!("lc:{c}")))
+            .key_spot(SharedString::from(format!("lc:{c}")), spot)
             .flex()
             .flex_none()
             .items_center()
@@ -1017,6 +1022,12 @@ impl LotTable {
         } else {
             p.sel = vec![c.into()];
         }
+        self.focus_row(c, cx);
+    }
+
+    /// 右の欄で直す列を c にする（書きかけの欄は、列ごとに作り直す）。
+    fn focus_row(&mut self, c: &str, cx: &mut Context<Self>) {
+        let Some(p) = &mut self.panel else { return };
         if p.focus.as_deref() != Some(c) {
             p.focus = Some(c.into());
             self.drop_inputs("lc:name:");
@@ -1134,7 +1145,7 @@ impl LotTable {
             .flex()
             .flex_col()
             .gap(u(8.))
-            .child(field("表示名", Input::new(&name_in).into_any_element()))
+            .child(field("表示名", crate::widgets::field(&name_in, Input::new(&name_in)).into_any_element()))
             .child(field(
                 "幅",
                 div()
@@ -1142,7 +1153,9 @@ impl LotTable {
                     .items_center()
                     .gap(u(8.))
                     .child(self.seg_of("lcW", c, &[("auto", "自動"), ("manual", "手で決める"), ("locked", "固定")], mode, cx))
-                    .when(mode != "auto", |d| d.child(div().w(u(80.)).child(Input::new(&width_in))).child("px"))
+                    .when(mode != "auto", |d| {
+                        d.child(div().w(u(80.)).child(crate::widgets::field(&width_in, Input::new(&width_in)))).child("px")
+                    })
                     .into_any_element(),
             ))
             .child(
@@ -1299,7 +1312,7 @@ impl LotTable {
                         .flex()
                         .flex_col()
                         .gap(u(2.))
-                        .child(div().w(u(240.)).child(Input::new(&pin)))
+                        .child(div().w(u(240.)).child(crate::widgets::field(&pin, Input::new(&pin))))
                         .child(
                             div()
                                 .text_size(u(fs::SM))
@@ -1317,8 +1330,8 @@ impl LotTable {
                 div()
                     .flex()
                     .gap(u(6.))
-                    .child(div().w(u(120.)).child(Input::new(&pre)))
-                    .child(div().w(u(120.)).child(Input::new(&suf)))
+                    .child(div().w(u(120.)).child(crate::widgets::field(&pre, Input::new(&pre))))
+                    .child(div().w(u(120.)).child(crate::widgets::field(&suf, Input::new(&suf))))
                     .into_any_element(),
             ));
         }
@@ -1678,6 +1691,7 @@ impl LotTable {
                     .when(act == "del" && on, |d| d.text_color(rgb(pal::DANGER)))
                     .when(!on, |d| d.text_color(rgb(pal::FAINT)))
                     .when(on, |d| {
+                        let d = d.key_spot(("rm", i), Spot::default());
                         d.cursor_pointer().hover(|s| s.bg(rgb(pal::ACCBG))).on_click(cx.listener(move |this, _, _, cx| {
                             if let Some(p) = &mut this.panel {
                                 p.menu = None;
@@ -1688,10 +1702,23 @@ impl LotTable {
                     .child(label),
             );
         }
+        let me = cx.entity().downgrade();
+        let shut = move |_: &mut Window, cx: &mut App| {
+            let _ = me.update(cx, |this, cx| {
+                if let Some(p) = &mut this.panel {
+                    p.menu = None;
+                }
+                cx.notify();
+            });
+        };
         Some(
-            gpui::deferred(gpui::anchored().position(at).snap_to_window_with_margin(px(8.)).child(body))
-                .with_priority(3)
-                .into_any_element(),
+            gpui::deferred(gpui::anchored().position(at).snap_to_window_with_margin(px(8.)).child(crate::keys::popup(
+                "lcRowMenu",
+                shut,
+                body,
+            )))
+            .with_priority(3)
+            .into_any_element(),
         )
     }
 

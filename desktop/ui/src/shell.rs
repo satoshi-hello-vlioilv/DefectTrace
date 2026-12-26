@@ -1,10 +1,11 @@
 //! 画面の枠組み（版 4.14 の index.html の骨組み）: 見出し帯・帯（ショートカット・促し）・窓の切り替え・欄とブロック・中央・下の状態・
 //! 重ねて出す窓。各部の中身は views の各ファイル。
 
+use crate::keys::{self, Dir, Go, Leave, Typing};
 use crate::model::{model, Mode, ModelEvent, View};
 use crate::theme::{fs, mono_font, pal, u};
 use crate::views::layout::{layout_state, LayoutState};
-use crate::views::{close_top, lotnav, Views};
+use crate::views::{close_top, lotnav, views, Overlay, Views};
 use crate::widgets::{btn_ghost, count_badge, tip, DragEnd};
 use gpui::prelude::*;
 use gpui::{
@@ -12,13 +13,18 @@ use gpui::{
     MouseUpEvent, SharedString, Window,
 };
 
-actions!(dt, [StepPrev, StepNext, OpenViewer, CloseTop, FindItems, ToggleCalc, OpenPrint, LotNewer, LotOlder, LotDone, CopyImages]);
+actions!(
+    dt,
+    [OpenViewer, PressSpot, NextInput, PrevInput, CloseTop, FindItems, ToggleCalc, OpenPrint, LotNewer, LotOlder, LotDone, CopyImages]
+);
 
 /// 窓の幅がこれより狭いときは、見出しの帯の補いの字（開いているロット・今の版・勧める訳）を畳み、窓の切り替えと操作に幅を譲る。
 pub const WIDE: f32 = 1600.0;
 
 /// Ctrl+P・Ctrl+K を受ける所: 画面全体（入力欄に字を打っているときは受けない。入力欄の中の Ctrl+K・Ctrl+P を奪わない）。
 pub const KEYS_OUTSIDE_INPUT: &str = "DtMain && !Input";
+/// 1 行の欄に打っている間（複数行の欄は `DtKeep` で囲み、↑ ↓ を行の間の動きに残す）。
+pub const KEYS_IN_LINE: &str = "(DtMain > Input) && !DtKeep";
 
 /// Ctrl+K の行き先（計算の画面にいれば画像を見るへ、ほかからは計算の画面へ）。
 pub fn calc_toggle_target(now: Mode) -> Mode {
@@ -31,10 +37,35 @@ pub fn calc_toggle_target(now: Mode) -> Mode {
 
 /// キーの割り当て（画面全体。入力欄の中では入力欄が先に受ける）。
 pub fn bind_keys(cx: &mut App) {
+    let arrows = [
+        ("up", "shift-up", Dir::Up),
+        ("down", "shift-down", Dir::Down),
+        ("left", "shift-left", Dir::Left),
+        ("right", "shift-right", Dir::Right),
+        ("pageup", "shift-pageup", Dir::PageUp),
+        ("pagedown", "shift-pagedown", Dir::PageDown),
+        ("home", "shift-home", Dir::Home),
+        ("end", "shift-end", Dir::End),
+    ];
+    for (k, with_shift, dir) in arrows {
+        let go = |extend| Go { dir, extend };
+        cx.bind_keys([
+            KeyBinding::new(k, go(false), Some(KEYS_OUTSIDE_INPUT)),
+            KeyBinding::new(with_shift, go(true), Some(KEYS_OUTSIDE_INPUT)),
+        ]);
+    }
     cx.bind_keys([
-        KeyBinding::new("left", StepPrev, Some("DtMain")),
-        KeyBinding::new("right", StepNext, Some("DtMain")),
-        KeyBinding::new("enter", OpenViewer, Some("DtMain")),
+        // 打っている欄（1 行）から、↑ ↓ で並びへ移る
+        KeyBinding::new("up", Leave { dir: Dir::Up }, Some(KEYS_IN_LINE)),
+        KeyBinding::new("down", Leave { dir: Dir::Down }, Some(KEYS_IN_LINE)),
+        KeyBinding::new("space", PressSpot, Some(KEYS_OUTSIDE_INPUT)),
+        // 字を打つ欄の間（部品集の Tab は、幕の後ろの欄や、矢印と別の輪が付くつまみへも行くため、ここで受ける）
+        KeyBinding::new("tab", NextInput, Some("DtMain")),
+        KeyBinding::new("shift-tab", PrevInput, Some("DtMain")),
+    ]);
+    cx.bind_keys([
+        // 打っている欄の Enter は、その欄の物（所見を残す・木から探す など）
+        KeyBinding::new("enter", OpenViewer, Some(KEYS_OUTSIDE_INPUT)),
         KeyBinding::new("escape", CloseTop, Some("DtMain")),
         KeyBinding::new("ctrl-f", FindItems, Some("DtMain")),
         // 計算の画面を開く・画像を見るへ戻る（切り替えの字の説明と、下の案内の行に出す）
@@ -87,6 +118,19 @@ impl MainView {
         m.update(cx, |m, cx| m.load_pins_first(cx));
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
+        // 打っていた欄が小窓ごと消えても、キーは画面が受ける
+        cx.on_focus_lost(window, |me, w, cx| w.focus(&me.focus, cx)).detach();
+        cx.intercept_keystrokes(|_, _, _| keys::keyed()).detach();
+        // ロットを開いた・画面を替えたら、矢印は中央（画像・表）が受ける。
+        // キーで動かしている木・打っている欄から、キーで開いたときは、続けて次のロットを選べるように、そこに残す（Esc で画像へ）
+        cx.subscribe(&m, |_, _, e: &ModelEvent, _| match e {
+            ModelEvent::LotOpened if !keys::by_mouse() && (keys::marked() || keys::typing_now().is_some()) => {}
+            ModelEvent::ViewChanged | ModelEvent::LotOpened => {
+                keys::set_zone(None);
+            }
+            _ => {}
+        })
+        .detach();
         MainView { focus, views, layout, resize: None, ready: false, col_h: Default::default() }
     }
 
@@ -547,7 +591,110 @@ impl MainView {
             .child(div().flex().flex_col().flex_1().min_h_0().child(body))
     }
 
+    /// 打っている欄で ↑ ↓ を押した: 計算の表は上下の行の同じ列へ、ほかは欄を離れて並びへ。
+    fn leave_input(&mut self, dir: Dir, w: &mut Window, cx: &mut Context<Self>) {
+        if self.views.calc.update(cx, |c, cx| c.edit_move(dir.sign(), w, cx)) {
+            return;
+        }
+        w.focus(&self.focus, cx);
+        // 所見を書いた後は、次の画像へ（書いた字は、画像が替わるときに残る）
+        if keys::zone().as_deref() == Some("img") {
+            keys::set_zone(None);
+        }
+        w.defer(cx, move |w, cx| arrow(dir, false, w, cx));
+    }
+
+    /// 下の案内: いま矢印が何を動かすか（押した欄・中央の画面ごと）を先に、続けて、ほかのキー。
+    fn key_hint(&self, typing: Option<Typing>, cx: &App) -> String {
+        use crate::views::lottable::LookAs;
+        let (mode, view) = (model(cx).read(cx).mode, model(cx).read(cx).view);
+        match (typing, keys::modal_open()) {
+            (Some(Typing::Lines), true) => return "↑↓ 行を動く / Enter 改行 / Esc 閉じる".into(),
+            (Some(Typing::Line), true) => return "↑↓ ほかの項目へ / Tab 次の字の欄 / Esc 閉じる".into(),
+            (None, true) => return "↑↓←→ 選ぶ / Enter 押す / Esc 閉じる".into(),
+            _ => {}
+        }
+        let back = if mode == Mode::Images { "Esc 画像へ戻る" } else { "Esc 表へ戻る" };
+        if typing.is_some() && self.views.calc.read(cx).is_editing() {
+            return "Enter 下の行へ / ↑↓ 上下の行へ / Esc 直すのを終える".into();
+        }
+        if typing.is_some() {
+            return match keys::zone().as_deref() {
+                Some("tree") => format!("↓ 下の並びへ / Enter 1 件なら開く・ほかの日からも探す / {back}"),
+                Some("img") => format!("Enter 所見を残す / ↑↓ 上下の画像へ（書いた字は残ります） / {back}"),
+                Some(_) => format!("↑↓ この欄を動く / {back}"),
+                None => format!("↑↓ 上下の欄へ / {back}"),
+            };
+        }
+        match keys::zone().as_deref() {
+            Some("tree") => return format!("↑↓ ロットの木を動く / → 広げる / ← たたむ / Enter 開く / {back}"),
+            Some("map") if mode == Mode::Images && view == View::Grid => return format!("↑↓←→ 近い欠陥へ / Enter 拡大 / {back}"),
+            Some(_) if keys::zone_only_scrolls() => return format!("↑↓ この欄を送る / ←→ 画像を送る / {back}"),
+            Some(_) => return format!("↑↓←→ この欄を動く / Enter 押す / {back}"),
+            None => {}
+        }
+        let done = crate::views::lotnav::done_label(cx);
+        // 表の行: 横に送れるほど広い表だけ、← → を案内する
+        let rows = |rest: &str| format!("↑↓ 行を選ぶ / {}{rest}", if keys::wide() { "←→ 横に送る / " } else { "" });
+        let grouped = || rows("Enter まとまりを開閉・行ならロットを開く / 見出しを押す 並べ替え");
+        let lots = format!("Ctrl+↑↓ 前後のロット / Ctrl+Enter {done}");
+        let none = "↓ 条件を外すボタンへ / Enter 全件を見る / Ctrl+K 計算";
+        match (mode, view) {
+            (Mode::Calc, _) => "↑↓←→ 欄を選ぶ / Enter 直す（直している間は Enter で下の行へ） / Ctrl+K 画像を見るへ".into(),
+            (Mode::Quality, _) if self.views.quality.read(cx).no_hits() => none.into(),
+            (Mode::Work, _) if self.views.work.read(cx).no_hits() => none.into(),
+            (Mode::Quality, _) if self.views.quality.read(cx).grouped() => grouped(),
+            (Mode::Work, _) if self.views.work.read(cx).grouped() => grouped(),
+            (Mode::Table, _) if self.views.lot_table.read(cx).grouped() && self.views.lot_table.read(cx).look_as == LookAs::Table => {
+                grouped()
+            }
+            (Mode::Quality | Mode::Work, _) => rows("Enter そのロットの計算へ / 見出しを押す 並べ替え・右押し 絞る"),
+            (Mode::Table, _) => match self.views.lot_table.read(cx).look_as {
+                LookAs::Table => rows("Enter そのロットを開く / 見出しを押す 並べ替え / Ctrl+K 計算"),
+                LookAs::Flow => rows("Enter そのロットを開く / 設備の札を押す その設備で絞る / Ctrl+K 計算"),
+                LookAs::Trend => "↑↓←→ 棒・凡例・分け方を選ぶ / Enter 押す（棒ならそのロットを開く） / Ctrl+K 計算".into(),
+                LookAs::Pos if self.views.lot_table.read(cx).pos.as_ref().is_some_and(|p| p.read(cx).on_streak()) => {
+                    "↑↓ 幅位置を選ぶ（図で目立ちます） / Enter 目立たせる・戻す / ← ロットへ / Ctrl+K 計算".into()
+                }
+                LookAs::Pos => "↑↓←→ ロット・続いている幅位置を選ぶ / Enter そのロットを開く / Ctrl+K 計算".into(),
+            },
+            (_, View::Map) => format!("↑↓←→ 近い欠陥へ / Enter 拡大 / {lots}"),
+            // 候補が 1 つも無いときは、効かないキーを出さない
+            (_, View::Pairs) if self.views.pairs.read(cx).is_empty() => lots,
+            (_, View::Pitch) if self.views.pitch.read(cx).is_empty() => lots,
+            (_, View::Pairs) => format!("↑↓ 候補を選ぶ / Enter 並べて見る / {lots}"),
+            (_, View::Pitch) => format!("↑↓ 候補 / ←→ その中の欠陥 / Enter 拡大 / {lots}"),
+            (_, View::Compare) => format!("↑↓ 行を選ぶ / {lots}"),
+            _ => format!("↑↓←→ 画像を選ぶ（Shift 続けて選ぶ） / Enter 拡大 / {lots} / Ctrl+C コピー / Ctrl+P 印刷 / Ctrl+K 計算"),
+        }
+    }
+
+    /// いま方向キーを受けている所の名前（下の案内の頭に出す）。
+    fn receiver(&self, typing: Option<Typing>, cx: &App) -> (&'static str, bool) {
+        if typing.is_some() {
+            return ("字を打つ欄", true);
+        }
+        if keys::modal_open() {
+            return ("窓", true);
+        }
+        if let Some(z) = keys::zone() {
+            let name = crate::views::layout::BLOCKS.iter().find(|b| b.0 == &*z).map_or("欄", |b| b.1);
+            return (name, true);
+        }
+        let m = model(cx).read(cx);
+        let name = match (m.mode, m.view) {
+            (Mode::Calc, _) => "計算",
+            (Mode::Images, View::Grid) => "画像",
+            (Mode::Images, View::Compare) => "比較",
+            (Mode::Images, View::Map) => "MAP",
+            (Mode::Images, _) => "候補",
+            _ => "表",
+        };
+        (name, false)
+    }
+
     fn footer(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let typing = keys::typing_now();
         let m = model(cx).read(cx);
         div()
             .flex()
@@ -561,22 +708,113 @@ impl MainView {
             .border_color(rgb(pal::LINE))
             .text_size(u(fs::SM))
             .child(div().text_color(if m.status_err { rgb(pal::NG) } else { rgb(pal::TXT) }).child(m.status.clone()))
-            .child(div().flex_1())
-            .child(div().text_color(rgb(pal::SUB)).whitespace_nowrap().overflow_hidden().child(SharedString::from(if m.mode == Mode::Calc {
-                "Ctrl+K 画像を見るへ / 黄色の欄は押すと直せます（Enter で下の行へ）/ 直すと少し待って計算し直します / 列は「列表示」・書き出しは「CSV 出力」".to_string()
-            } else if matches!(m.mode, Mode::Quality | Mode::Work) {
-                "見出しを押す 並べ替え / 見出しを右押し 値で絞る・条件を作る・列の操作 / ダブルクリック そのロットの計算へ / Esc 閉じる".to_string()
-            } else if m.mode == Mode::Table && self.views.lot_table.read(cx).look_as != crate::views::lottable::LookAs::Table {
-                match self.views.lot_table.read(cx).look_as {
-                    crate::views::lottable::LookAs::Flow => "設備の札を押す その設備を通ったロットに絞る / 行をダブルクリック そのロットを開く / Ctrl+K 計算",
-                    _ => "左の木で範囲を選ぶ / 図を押す そのロットを開く / Ctrl+K 計算",
-                }
-                .to_string()
-            } else if m.mode == Mode::Table {
-                "左の木で範囲を選ぶ / 行をダブルクリック そのロットを開く / 見出しを押す 並べ替え / Ctrl+K 計算".to_string()
-            } else {
-                format!("Ctrl+↑↓ 前後のロット / Ctrl+Enter {} / Ctrl+C 画像のコピー / Ctrl+P 印刷 / Ctrl+K 計算 / Enter 拡大 / ← → 画像を送る", crate::views::lotnav::done_label(cx))
-            })))
+            .child(hint_line(self.receiver(typing, cx), &self.key_hint(typing, cx)))
+    }
+}
+
+/// 下の案内の行: 受けている所の名前 ＋ キー（キーの形）と、すること。入りきらない分は後ろから丸ごと落とす（字の途中で切らない）。
+fn hint_line((who, moved): (&'static str, bool), hint: &str) -> gpui::Div {
+    let name = div()
+        .flex_none()
+        .px(u(7.))
+        .rounded(u(4.))
+        .font_weight(gpui::FontWeight::BOLD)
+        .map(|d| if moved { d.bg(rgb(pal::ACC)).text_color(rgb(pal::PANE)) } else { d.bg(rgb(pal::ACCBG)).text_color(rgb(pal::ACC)) })
+        .child(who);
+    let one = |s: &str| {
+        let row = div().flex().flex_none().items_center().gap(u(4.)).h(u(26.)).whitespace_nowrap();
+        match s.split_once(' ').filter(|(k, _)| k.starts_with(|c: char| c.is_ascii() || "↑↓←→".contains(c))) {
+            Some((k, what)) => row
+                .child(
+                    div()
+                        .px(u(5.))
+                        .rounded(u(3.))
+                        .border_1()
+                        .border_color(rgb(pal::LINE))
+                        .bg(rgb(pal::BG))
+                        .text_color(rgb(pal::TXT))
+                        .line_height(u(17.))
+                        .child(k.to_string()),
+                )
+                .child(what.to_string()),
+            None => row.child(s.to_string()),
+        }
+    };
+    div()
+        .flex()
+        .flex_1()
+        .min_w_0()
+        .items_center()
+        .justify_end()
+        .gap(u(10.))
+        .text_color(rgb(pal::SUB))
+        .child(name)
+        .child(div().flex().flex_wrap().min_w_0().h(u(26.)).overflow_hidden().gap_x(u(12.)).children(hint.split(" / ").map(one)))
+}
+
+/// 方向キーの行き先: いちばん上の窓・小窓 → 拡大・比べる窓 → 押した欄 → 中央（見えている画面だけが動く）。
+fn arrow(dir: Dir, extend: bool, w: &mut Window, cx: &mut App) {
+    if keys::modal_open() {
+        keys::go(dir, w, cx);
+        return;
+    }
+    let v = views(cx);
+    if v.viewer.read(cx).is_open() {
+        return step_image(dir, cx);
+    }
+    if v.pair_viewer.read(cx).is_open() {
+        return v.pairs.update(cx, |p, cx| p.step(end_of(dir), cx));
+    }
+    let (mode, view) = (model(cx).read(cx).mode, model(cx).read(cx).view);
+    match keys::zone().as_deref() {
+        Some("map") if mode == Mode::Images && matches!(view, View::Grid) => return crate::views::map::go(dir, false, w, cx),
+        Some(_) if keys::go(dir, w, cx) => return,
+        _ => {}
+    }
+    match (mode, view) {
+        (Mode::Images, View::Grid) => v.grid.update(cx, |g, cx| g.go(dir, extend, cx)),
+        (Mode::Images, View::Map) => crate::views::map::go(dir, true, w, cx),
+        (Mode::Images, View::Pairs) => v.pairs.update(cx, |p, cx| p.step(end_of(dir), cx)),
+        (Mode::Images, View::Pitch) => v.pitch.update(cx, |p, cx| {
+            let (dr, dc) = if dir.sideways() { (0, dir.sign()) } else { (end_of(dir), 0) };
+            p.step(dr, dc, cx)
+        }),
+        _ => {
+            keys::set_zone(None);
+            keys::go(dir, w, cx);
+        }
+    }
+}
+
+/// 1 本の並びを送る数（PageUp・PageDown は 10・Home・End は端まで）。
+fn end_of(dir: Dir) -> isize {
+    dir.sign()
+        * match dir {
+            Dir::PageUp | Dir::PageDown => 10,
+            Dir::Home | Dir::End => 1 << 20,
+            _ => 1,
+        }
+}
+
+/// 拡大の窓: 前後の画像へ（一覧の並びの順）。
+fn step_image(dir: Dir, cx: &mut App) {
+    model(cx).update(cx, |m, cx| m.step(end_of(dir), cx));
+}
+
+/// Enter: 印の付いた物を押す → 見えている画面の、選んでいる物を開く（ほかの画面で、裏の画像を開かない）。
+fn enter(w: &mut Window, cx: &mut App) {
+    if keys::press(w, cx) || keys::modal_open() {
+        return;
+    }
+    let v = views(cx);
+    if v.viewer.read(cx).is_open() || v.pair_viewer.read(cx).is_open() || model(cx).read(cx).mode != Mode::Images {
+        return;
+    }
+    match model(cx).read(cx).view {
+        View::Pairs => v.pairs.update(cx, |p, cx| p.open_viewer(w, cx)),
+        View::Pitch => v.pitch.update(cx, |p, cx| p.open_member(cx)),
+        _ if model(cx).read(cx).current().is_some() => v.viewer.update(cx, |v, cx| v.show(cx)),
+        _ => {}
     }
 }
 
@@ -603,19 +841,37 @@ impl Render for MainView {
             .text_color(rgb(pal::TXT))
             .text_size(u(fs::MD))
             .font_family(crate::theme::ui_font())
-            .on_action(cx.listener(|_, _: &StepPrev, _, cx| model(cx).update(cx, |m, cx| m.step(-1, cx))))
-            .on_action(cx.listener(|_, _: &StepNext, _, cx| model(cx).update(cx, |m, cx| m.step(1, cx))))
-            .on_action(cx.listener(|me, _: &OpenViewer, _, cx| {
-                if model(cx).read(cx).current().is_some() {
-                    me.views.viewer.update(cx, |v, cx| {
-                        v.open = true;
-                        cx.notify();
-                    });
+            .on_action(cx.listener(|_, g: &Go, w, cx| {
+                let g = g.clone();
+                // 描く所の外で動かす（自分でマウスの出来事を流し、描き直して場所を取り直すため）
+                w.defer(cx, move |w, cx| arrow(g.dir, g.extend, w, cx));
+            }))
+            .on_action(cx.listener(|me, l: &Leave, w, cx| me.leave_input(l.dir, w, cx)))
+            .on_action(cx.listener(|_, _: &PressSpot, w, cx| {
+                if !keys::marked() {
+                    return cx.propagate();
                 }
+                w.defer(cx, |w, cx| {
+                    keys::press(w, cx);
+                });
             }))
-            .on_action(cx.listener(|_, _: &CloseTop, w, cx| {
-                close_top(w, cx);
+            .on_action(cx.listener(|_, _: &OpenViewer, w, cx| w.defer(cx, enter)))
+            .on_action(cx.listener(|me, _: &CloseTop, w, cx| {
+                let main = me.focus.clone();
+                if me.views.calc.update(cx, |c, cx| c.end_edit(cx)) {
+                    return w.focus(&main, cx);
+                }
+                w.defer(cx, move |w, cx| {
+                    // 小窓 → 窓 → 打っている欄・押した欄（中央へ戻す）
+                    if !keys::escape(w, cx) && !close_top(w, cx) {
+                        keys::set_zone(None);
+                        w.focus(&main, cx);
+                        w.refresh();
+                    }
+                })
             }))
+            .on_action(|_: &NextInput, w, cx| w.defer(cx, |w, cx| keys::next_input(false, w, cx)))
+            .on_action(|_: &PrevInput, w, cx| w.defer(cx, |w, cx| keys::next_input(true, w, cx)))
             .on_action(cx.listener(|_, _: &ToggleCalc, _, cx| {
                 model(cx).update(cx, |m, cx| {
                     let to = calc_toggle_target(m.mode);
@@ -638,6 +894,7 @@ impl Render for MainView {
             }))
             .on_mouse_move(cx.listener(Self::on_move))
             .on_drag_end(cx.listener(Self::on_up))
+            .child(keys::begin())
             .child(self.header(window, cx))
             .child(v.desktop_bars.clone())
             .child(
@@ -650,7 +907,8 @@ impl Render for MainView {
                     .child(self.center(cx))
                     .when_some(right, |d, w| d.child(self.splitter("right", true, cx)).child(self.column("right", w, cx))),
             )
-            .child(self.footer(cx))
+            // 窓を開いている間は、窓の幕より上に描く（いま使えるキーの案内が沈まない。小窓〈priority 2・3〉よりは下）
+            .map(|d| if keys::modal_open() { d.child(gpui::deferred(self.footer(cx)).with_priority(1)) } else { d.child(self.footer(cx)) })
             // 重ねて出す窓（後に描く物が上。閉じているときは何も描かない）
             .child(v.viewer.clone())
             .child(v.pair_viewer.clone())
@@ -682,5 +940,16 @@ mod tests {
         let input = KeyContext::parse("Input mode=editor").unwrap();
         assert!(p.depth_of(std::slice::from_ref(&main)).is_some());
         assert!(p.depth_of(&[main, input]).is_none());
+    }
+
+    /// ↑ ↓: 1 行の欄からは並びへ移り、複数行の欄では行の間の動きに残す。
+    #[test]
+    fn up_and_down_leave_only_one_line_inputs() {
+        let p = KeyBindingContextPredicate::parse(KEYS_IN_LINE).unwrap();
+        let c = |s| KeyContext::parse(s).unwrap();
+        assert!(p.depth_of(&[c("DtMain"), c("Input")]).is_some());
+        assert!(p.depth_of(&[c("DtMain"), c("LotTableOverlay"), c("Input")]).is_some());
+        assert!(p.depth_of(&[c("DtMain"), c("DtKeep"), c("Input")]).is_none());
+        assert!(p.depth_of(&[c("DtMain")]).is_none());
     }
 }

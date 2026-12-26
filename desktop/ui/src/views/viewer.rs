@@ -491,7 +491,7 @@ impl Viewer {
                     .flex_none()
                     .text_color(rgb(dark::HELP))
                     .text_size(u(fs::SM))
-                    .child("📏 ドラッグ＝線・Shift＋ドラッグ＝枠・右クリック＝消す"),
+                    .child("📏 ドラッグ＝線・Shift＋ドラッグ＝枠・右クリック＝消す・↑↓←→＝前後の画像・Esc＝閉じる"),
             )
             .children(v.as_ref().map(|v| {
                 div()
@@ -575,7 +575,14 @@ impl Viewer {
                         .items_center()
                         .gap(u(6.))
                         .child(label)
-                        .child(div().w(u(96.)).text_color(rgb(pal::TXT)).child(Input::new(st).disabled(span < MIN_SPAN)))
+                        .child(
+                            div()
+                                .w(u(96.))
+                                .text_color(rgb(pal::TXT))
+                                .relative()
+                                .child(Input::new(st).disabled(span < MIN_SPAN))
+                                .child(crate::keys::typing(st)),
+                        )
                         .child("mm")
                         .child(div().text_size(u(fs::SM)).text_color(rgb(dark::HELP)).child(format!("({span:.1} px)")))
                 };
@@ -972,6 +979,7 @@ impl Render for Viewer {
             .flex_col()
             .bg(rgb(dark::BG))
             .occlude()
+            .child(crate::keys::front())
             .on_mouse_move(cx.listener(Self::on_move))
             .on_drag_end(cx.listener(Self::on_up))
             .child(self.bar(cx))

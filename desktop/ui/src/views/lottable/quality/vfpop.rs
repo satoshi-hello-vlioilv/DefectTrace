@@ -6,7 +6,8 @@
 use super::super::vfilter::{Bit, Check};
 use super::bar::{tbtn, tbtn_hover, tbtn_off, TEAL, TEAL_BG, TEAL_LINE};
 use super::*;
-use crate::widgets::checkbox;
+use crate::keys::{KeySpot, Spot};
+use crate::widgets::check_mark;
 
 /// 値で絞る段の高さ
 pub const FROW_H: f32 = 20.;
@@ -121,6 +122,7 @@ impl LotTable {
         list = list.child(
             div()
                 .id("qvAll")
+                .key_spot("qvAll", Spot::default().first(true))
                 .flex()
                 .items_center()
                 .gap(u(10.))
@@ -136,7 +138,7 @@ impl LotTable {
                     }
                     cx.notify();
                 }))
-                .child(checkbox("qvAllBox", all_on))
+                .child(check_mark("qvAllBox", all_on))
                 .child(div().font_weight(FontWeight::BOLD).child(view.all_label.clone())),
         );
         if view.wait {
@@ -152,6 +154,7 @@ impl LotTable {
             list = list.child(
                 div()
                     .id(("qvRow", i))
+                    .key_spot(("qvRow", i), Spot::default())
                     .flex()
                     .items_center()
                     .gap(u(10.))
@@ -166,7 +169,7 @@ impl LotTable {
                         }
                         cx.notify();
                     }))
-                    .child(checkbox(("qvBox", i), Some(r.on)))
+                    .child(check_mark(("qvBox", i), Some(r.on)))
                     .child(div().flex_1().min_w_0().truncate().when(r.blank, |d| d.text_color(rgb(pal::SUB))).child(r.label.clone()))
                     .child(div().flex_none().w(u(70.)).h(u(8.)).child(
                         div().h_full().w(gpui::relative(bar.max(0.04))).rounded(u(4.)).bg(rgb(if r.on { 0x9fd3cb } else { 0xd3e9e5 })),
@@ -200,6 +203,7 @@ impl LotTable {
             let mut d = div().flex().flex_col().gap(u(6.)).p(u(8.)).rounded(u(6.)).border_1().border_color(rgb(pal::LINE)).child(
                 div()
                     .id("qvCtog")
+                    .key_spot("qvCtog", Spot::default())
                     .flex()
                     .items_center()
                     .gap(u(6.))
@@ -230,6 +234,7 @@ impl LotTable {
                         ops_list.push(
                             div()
                                 .id(SharedString::from(format!("qvg:{i}:{j}")))
+                                .key_spot(SharedString::from(format!("qvg:{i}:{j}")), Spot::default())
                                 .px(u(8.))
                                 .pt(u(6.))
                                 .text_size(u(fs::XS))
@@ -276,7 +281,7 @@ impl LotTable {
                         .child("値は要りません")
                         .into_any_element()
                 } else {
-                    div().flex_1().min_w_0().child(Input::new(&cond_inputs[i])).into_any_element()
+                    div().flex_1().min_w_0().child(crate::widgets::field(&cond_inputs[i], Input::new(&cond_inputs[i]))).into_any_element()
                 };
                 d = d.child(
                     div().flex().items_center().gap(u(6.)).child(opsel).child(value).child(
@@ -362,7 +367,7 @@ impl LotTable {
                 )
             })
             .child(sorts)
-            .child(Input::new(&find))
+            .child(crate::widgets::field(&find, Input::new(&find)))
             .children(add)
             .child(list)
             .when(truncated, |d| {

@@ -8,6 +8,7 @@
 //!
 //! 配置はこの PC に残す（prefs の dtLayout。版 4.14 の localStorage と同じ形）。欄の幅は w_<欄>。
 
+use crate::keys::{KeySpot, Spot};
 use crate::model::{model, View};
 use crate::prefs::{pref, set_pref};
 use crate::theme::{fs, pal, u};
@@ -619,6 +620,7 @@ pub fn block(id: &'static str, bn: Vec<AnyElement>, body: impl IntoElement, cx: 
     let folded = st.shows_folded(id);
     let lifted = st.dragging == Some(id) && cx.has_active_drag();
     let line = st.drop_at.filter(|d| d.0 == id && cx.has_active_drag()).map(|d| d.1);
+    let sc = st.scrolls.borrow_mut().entry(id).or_default().clone();
     let (l1, l2, l3, l4) = (ls.clone(), ls.clone(), ls.clone(), ls.clone());
     div()
         .id(SharedString::from(format!("blk-{id}")))
@@ -640,8 +642,10 @@ pub fn block(id: &'static str, bn: Vec<AnyElement>, body: impl IntoElement, cx: 
             l3.update(cx, |s, _| s.split_size(id, h));
         })
         .on_drop::<DragSplit>(move |_, _, cx| l4.update(cx, |s, cx| s.split_end(cx)))
+        .child(crate::keys::scroll_pane(id, sc))
         .child(block_head(id, bn, cx))
         .when(!folded, |d| d.child(block_body(id, body, &st.scrolls)))
+        .children(crate::keys::zone_mark(id))
         .children(line.map(drop_line))
         .into_any_element()
 }
@@ -902,6 +906,7 @@ impl LayoutMenu {
                 .text_size(u(fs::MD))
                 .text_color(rgb(if enabled { pal::TXT } else { pal::FAINT }))
                 .when(enabled, |d| {
+                    let d = d.key_spot(SharedString::from(format!("bm-{k}")), Spot::default());
                     d.cursor_pointer().hover(|s| s.bg(rgb(pal::ACCBG))).on_click(cx.listener(move |me, _, _, cx| {
                         ls.update(cx, |s, cx| f(s, cx));
                         me.close_all(cx);
@@ -940,7 +945,10 @@ fn menu_box(w: f32) -> gpui::Div {
 
 /// メニューの選び 1 つ（on: いまの形。disabled: 押せない）。
 fn opt(id: impl Into<gpui::ElementId>, on: bool, disabled: bool) -> gpui::Stateful<gpui::Div> {
-    let d = div().id(id).flex().flex_col().items_center().gap(u(4.)).p(u(6.)).rounded(u(6.)).text_size(u(12.5)).whitespace_nowrap();
+    let id = id.into();
+    let d = div().id(id.clone());
+    let d = if disabled { d } else { d.key_spot(id, Spot::default().on(on)) };
+    let d = d.flex().flex_col().items_center().gap(u(4.)).p(u(6.)).rounded(u(6.)).text_size(u(12.5)).whitespace_nowrap();
     if on {
         d.border_2()
             .border_color(rgb(pal::ACC))
@@ -989,6 +997,7 @@ impl Render for LayoutMenu {
         div()
             .absolute()
             .inset_0()
+            .child(crate::keys::modal("layout"))
             .child(div().id("layScrim").absolute().inset_0().on_mouse_down(MouseButton::Left, cx.listener(|me, _, _, cx| me.close_all(cx))))
             .child(menu)
             .into_any_element()

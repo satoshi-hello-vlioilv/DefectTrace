@@ -761,6 +761,7 @@ impl Render for ReportWindow {
             .flex()
             .items_center()
             .justify_center()
+            .child(crate::keys::modal("report"))
             .child(
                 div()
                     .id("rpModal")

@@ -1,6 +1,7 @@
 //! ロット表・品質異常の表を描く（上の帯・進み・見出しと行・見出しのメニュー・尋ねる窓）。状態と操作は親（lottable.rs）。
 
 use super::*;
+use crate::keys::{KeySpot, Spot};
 
 impl LotTable {
     fn render_bar(&mut self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -21,6 +22,7 @@ impl LotTable {
                             .child(
                                 div()
                                     .id(("lvScope", i))
+                                    .key_spot(("lvScope", i), Spot::default())
                                     .px(u(2.))
                                     .text_color(rgb(pal::ACC))
                                     .underline()
@@ -116,7 +118,7 @@ impl LotTable {
                             .min_w(u(100.))
                             .max_w(u(300.))
                             .tooltip(tip("どの列の字でも探せます"))
-                            .child(Input::new(&self.search)),
+                            .child(crate::widgets::field(&self.search, Input::new(&self.search))),
                     )
                     .child(
                         dis(btn("lvReload", if short { "↻" } else { "↻ 読み直す" }))
@@ -285,7 +287,7 @@ impl LotTable {
                 .child(rest)
                 .child(edge(frozen))
         });
-        let none = self.qs.as_ref().is_some_and(|q| q.count == Some(0)).then(|| self.q_none_note(cx));
+        let none = self.no_hits().then(|| self.q_none_note(cx));
         let list = uniform_list(
             "lvRows",
             n,
@@ -357,6 +359,7 @@ impl LotTable {
                     cx.notify();
                 }
             }))
+            .child(crate::keys::pane(crate::keys::CENTER))
             .child({
                 let at = self.grid_at.clone();
                 canvas(move |b, _, _| at.set(b), |_, _, _, _| {}).absolute().size_full()
@@ -689,6 +692,10 @@ impl LotTable {
             }
         }
         let path = r.path.clone();
+        let (me, open) = (cx.entity().downgrade(), r.path.clone());
+        let spot = Spot::default().within(&self.list).run(move |w, cx| {
+            let _ = me.update(cx, |this, cx| this.open_lot(&open, w, cx));
+        });
         div()
             .id(SharedString::from(format!("lr:{}", r.path)))
             .group("lrow")
@@ -719,6 +726,7 @@ impl LotTable {
                     inset: false,
                 }])
             }))
+            .key_spot(SharedString::from(format!("lr:{}", r.path)), spot)
             // 見出しを付けないときの、まとまりの切れ目の線（上の段ほど濃い）
             .children(g.and_then(|e| e.gb).map(group::cut_line))
             .into_any_element()
@@ -743,13 +751,14 @@ impl LotTable {
         let item = |id: String, label: String, act: String, on: bool, cx: &mut Context<Self>| {
             let cc = c.clone();
             div()
-                .id(SharedString::from(id))
+                .id(SharedString::from(id.clone()))
                 .px(u(12.))
                 .py(u(4.))
                 .text_size(u(fs::MD))
                 .whitespace_nowrap()
                 .when(on, |d| {
-                    d.cursor_pointer()
+                    d.key_spot(SharedString::from(id), Spot::default())
+                        .cursor_pointer()
                         .hover(|s| s.bg(rgb(pal::ACCBG)))
                         .on_click(cx.listener(move |this, _, _, cx| this.head_menu_act(&act, &cc, cx)))
                 })
@@ -830,6 +839,7 @@ impl LotTable {
             tints = tints.child(
                 div()
                     .id(SharedString::from(format!("tint:{k}")))
+                    .key_spot(SharedString::from(format!("tint:{k}")), Spot::default())
                     .size(u(20.))
                     .rounded(u(4.))
                     .bg(rgb(hex))
@@ -870,6 +880,14 @@ impl LotTable {
             true,
             cx,
         ));
+        let me = cx.entity().downgrade();
+        let shut = move |_: &mut Window, cx: &mut App| {
+            let _ = me.update(cx, |this, cx| {
+                this.menu = None;
+                cx.notify();
+            });
+        };
+        let body = crate::keys::popup("lvColMenu", shut, body);
         Some(deferred(anchored().position(m.at).snap_to_window_with_margin(px(8.)).child(body)).with_priority(2).into_any_element())
     }
 
@@ -907,7 +925,7 @@ impl LotTable {
             body = body.child(div().text_size(u(fs::MD)).child(l.clone()));
         }
         if let Some(inp) = &a.input {
-            body = body.child(Input::new(inp));
+            body = body.child(crate::widgets::field(inp, Input::new(inp)));
         }
         body = body.child(acts);
         let card = crate::widgets::dialog_frame(
@@ -946,6 +964,7 @@ pub(super) fn overlay(
                 .items_center()
                 .justify_center()
                 .bg(rgba(0x0f172a59))
+                .child(crate::keys::modal(id))
                 .child(card),
         ),
     )

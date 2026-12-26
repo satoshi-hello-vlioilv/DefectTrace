@@ -5,6 +5,7 @@
 
 use super::bar::{tbtn, TEAL, TEAL_BG};
 use super::*;
+use crate::keys::{KeySpot, Spot};
 use crate::widgets::{checkbox, radio};
 
 fn sec(title: &str, note: &str) -> Div {
@@ -32,6 +33,7 @@ impl LotTable {
         let pick = |i: usize, key: String, name: String, subt: String, on: bool, cx: &mut Context<Self>| {
             div()
                 .id(("qPk", i))
+                .key_spot(("qPk", i), Spot::default())
                 .flex()
                 .items_center()
                 .gap(u(10.))
@@ -103,6 +105,7 @@ impl LotTable {
             .child(
                 div()
                     .id("qViewSave")
+                    .key_spot("qViewSave", Spot::default())
                     .mt(u(8.))
                     .px(u(14.))
                     .py(u(8.))
@@ -165,7 +168,7 @@ impl LotTable {
             let (a, b, c) = (v.clone(), v.id.clone(), v.id.clone());
             vbox = vbox.child(
                 row()
-                    .child(div().w(u(200.)).flex_none().child(Input::new(&name)))
+                    .child(div().w(u(200.)).flex_none().child(crate::widgets::field(&name, Input::new(&name))))
                     .child(div().flex_1().flex().flex_wrap().gap(u(4.)).children(v.tags().into_iter().map(tag)))
                     .child(
                         div()
@@ -222,10 +225,11 @@ impl LotTable {
                             .when(p.always, |e| e.child(div().text_size(u(fs::XS)).child("🔒")))
                             .child(div().min_w_0().truncate().font_weight(FontWeight::BOLD).child(p.name.clone())),
                     )
-                    .child(div().w(u(220.)).flex_none().child(Input::new(&group)))
+                    .child(div().w(u(220.)).flex_none().child(crate::widgets::field(&group, Input::new(&group))))
                     .child(
                         div()
                             .id(SharedString::from(format!("pml:{}", p.id)))
+                            .key_spot(SharedString::from(format!("pml:{}", p.id)), Spot::default())
                             .w(u(170.))
                             .flex_none()
                             .flex()

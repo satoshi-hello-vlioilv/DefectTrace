@@ -2,10 +2,12 @@
 //!
 //! どれも `Stateful<Div>`・`Div` を返すので、呼ぶ側が `.on_click(…)`・`.tooltip(…)` などを足す。
 
+use crate::keys::{KeySpot, Spot};
 use crate::theme::{fs, pal, u};
 use gpui::prelude::*;
 use gpui::{
-    anchored, canvas, deferred, div, px, rgb, rgba, AnyElement, App, Div, ElementId, FontWeight, Pixels, SharedString, Stateful, Window,
+    anchored, canvas, deferred, div, px, rgb, rgba, AnyElement, App, Div, ElementId, Entity, FontWeight, Pixels, SharedString, Stateful,
+    Window,
 };
 
 /// 字の説明（指を乗せると出る）。`.tooltip(tip("…"))`
@@ -16,6 +18,11 @@ pub fn tip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> g
 
 /// ボタンの形（色と指を乗せたときの見た目は、呼ぶ形ごとに 1 度だけ決める。GPUI は hover を 2 度決められない）。
 fn btn_base(id: impl Into<ElementId>, label: impl IntoElement) -> Stateful<Div> {
+    let id = id.into();
+    btn_shape(id.clone(), label).key_spot(id, Spot::default())
+}
+
+fn btn_shape(id: impl Into<ElementId>, label: impl IntoElement) -> Stateful<Div> {
     div()
         .id(id)
         .flex()
@@ -47,7 +54,7 @@ pub fn btn_primary(id: impl Into<ElementId>, label: impl IntoElement) -> Statefu
 
 /// 今は押せないボタン（灰の地・淡い字。押せない訳は、呼ぶ側が字で隣に添える〈色だけで伝えない〉）。
 pub fn btn_off(id: impl Into<ElementId>, label: impl IntoElement) -> Stateful<Div> {
-    btn_base(id, label).bg(rgb(pal::SURFACE_4)).text_color(rgb(pal::FAINT)).cursor_default()
+    btn_shape(id, label).bg(rgb(pal::SURFACE_4)).text_color(rgb(pal::FAINT)).cursor_default()
 }
 
 /// 見出し帯（紺）の上のボタン（透明・淡い字）。
@@ -67,8 +74,10 @@ pub fn btn_mini(id: impl Into<ElementId>, label: impl IntoElement) -> Stateful<D
 
 /// 字だけのボタン（下線。「今後たずねない」など、従の操作）。
 pub fn btn_link(id: impl Into<ElementId>, label: impl IntoElement) -> Stateful<Div> {
+    let id = id.into();
     div()
-        .id(id)
+        .id(id.clone())
+        .key_spot(id, Spot::default())
         .flex_none()
         .px(u(4.))
         .text_color(rgb(pal::SUB))
@@ -86,8 +95,10 @@ pub fn seg() -> Div {
 
 /// 切り替えの 1 つ（on: 選んでいる。青地・白字）。
 pub fn seg_btn(id: impl Into<ElementId>, label: impl IntoElement, on: bool) -> Stateful<Div> {
+    let id = id.into();
     let d = div()
-        .id(id)
+        .id(id.clone())
+        .key_spot(id, Spot::default())
         .flex()
         .flex_none()
         .items_center()
@@ -237,6 +248,7 @@ pub fn dialog_frame(
 
 /// 窓を閉じる ×。
 pub fn close_x(id: impl Into<ElementId>) -> Stateful<Div> {
+    // 方向キーでは止まらない（Esc で閉じる。並びの初めに「閉じる」へ行かせない）
     div()
         .id(id)
         .flex_none()
@@ -255,6 +267,17 @@ pub fn close_x(id: impl Into<ElementId>) -> Stateful<Div> {
 
 /// 四角のチェック（on: Some(true) 入っている〈青地に ✓〉・Some(false) 空・None 一部〈−〉）。どのチェックもこの形。
 pub fn checkbox(id: impl Into<ElementId>, on: Option<bool>) -> Stateful<Div> {
+    let id = id.into();
+    check_mark(id.clone(), on).key_spot(id, Spot::default())
+}
+
+/// 矢印で止まれる入力欄（Enter で打ち始め、↑ ↓ で離れる）。
+pub fn field<T: gpui::Focusable + 'static>(st: &Entity<T>, input: impl IntoElement) -> Div {
+    div().relative().child(input).child(crate::keys::typing(st)).key_spot(crate::keys::field_id(st), crate::keys::typed_spot(st))
+}
+
+/// チェックの印だけ（行ごと押せる所の中に置く。方向キーは行が受ける）。
+pub fn check_mark(id: impl Into<ElementId>, on: Option<bool>) -> Stateful<Div> {
     div()
         .id(id)
         .flex_none()
@@ -285,7 +308,8 @@ pub fn check_label(id: impl Into<ElementId>, on: bool, label: impl IntoElement) 
         .gap(u(5.))
         .whitespace_nowrap()
         .cursor_pointer()
-        .child(checkbox(ElementId::NamedChild(std::sync::Arc::new(id), "box".into()), Some(on)))
+        .key_spot(id.clone(), Spot::default())
+        .child(check_mark(ElementId::NamedChild(std::sync::Arc::new(id), "box".into()), Some(on)))
         .child(label)
 }
 
@@ -306,8 +330,10 @@ pub fn radio(on: bool) -> Div {
 
 /// 選ぶ欄（今の値と ▾。押すと下に並びが開く）。開く・選ぶは呼ぶ側（`select_field` で並びと組む）。
 pub fn select_box(id: impl Into<ElementId>, label: impl Into<SharedString>, w: f32, open: bool) -> Stateful<Div> {
+    let id = id.into();
     div()
-        .id(id)
+        .id(id.clone())
+        .key_spot(id, Spot::default())
         .flex()
         .flex_none()
         .items_center()
@@ -329,8 +355,10 @@ pub fn select_box(id: impl Into<ElementId>, label: impl Into<SharedString>, w: f
 
 /// 選ぶ欄の並びの 1 行（on: 今の値）。
 pub fn select_opt(id: impl Into<ElementId>, label: impl Into<SharedString>, on: bool) -> Stateful<Div> {
+    let id = id.into();
     div()
-        .id(id)
+        .id(id.clone())
+        .key_spot(id, Spot::default().on(on))
         .px(u(10.))
         .py(u(4.))
         .whitespace_nowrap()
@@ -382,9 +410,17 @@ pub fn select_list(id: impl Into<ElementId>, min_w: f32, opts: Vec<Stateful<Div>
 /// 何も無い所を押すと閉じる幕（小窓・選ぶ欄の後ろ。押した所の物は動かさない）。
 pub fn dismiss(window: &Window, on: impl Fn(&mut Window, &mut App) + 'static) -> impl IntoElement {
     let vs = window.viewport_size();
+    let on = std::rc::Rc::new(on);
+    let esc = on.clone();
     deferred(
         anchored().position(gpui::point(px(0.), px(0.))).child(
-            div().id("dismiss").w(vs.width).h(vs.height).occlude().on_mouse_down(gpui::MouseButton::Left, move |_, w, cx| on(w, cx)),
+            div()
+                .id("dismiss")
+                .w(vs.width)
+                .h(vs.height)
+                .occlude()
+                .child(crate::keys::modal_closing("dismiss", move |w, cx| esc(w, cx)))
+                .on_mouse_down(gpui::MouseButton::Left, move |_, w, cx| on(w, cx)),
         ),
     )
     .with_priority(1)

@@ -7,6 +7,7 @@
 use super::work::Work;
 use super::{LotRef, Scope};
 use crate::api::{api, q};
+use crate::keys::{KeySpot as _, Spot};
 use crate::model::{fmt_n, model, Lot, Mode};
 use crate::prefs::{pref, set_pref};
 use crate::theme::{css_color, fs, mono_font, pal, u};
@@ -374,10 +375,17 @@ impl TrendView {
             }
             many => {
                 self.drill = Some((b.label.clone(), many.iter().map(|&k| ls[k].path.clone()).collect()));
-                self.rebuild(cx);
+                self.restart(cx);
                 cx.notify();
             }
         }
+    }
+
+    /// 棒を開いた・戻った: 図を作り直し、矢印は新しい側の棒から動き始める
+    fn restart(&mut self, cx: &App) {
+        self.rebuild(cx);
+        let last = self.trend.as_ref().map_or(0, |t| t.bins.len().saturating_sub(1));
+        crate::keys::aim(crate::keys::CENTER, ("tr-bin", last));
     }
 
     /// 「通った設備」で分けるときの、分ける物の欄（工程ごとの設備・選んだ設備の実績の項目）
@@ -555,7 +563,7 @@ impl TrendView {
                         .gap(u(8.))
                         .child(btn_link("tr-back", "‹ 範囲の全体へ戻る").text_color(rgb(pal::ACC)).on_click(cx.listener(|me, _, _, cx| {
                             me.drill = None;
-                            me.rebuild(cx);
+                            me.restart(cx);
                             cx.notify();
                         })))
                         .child(div().font_weight(FontWeight::BOLD).child(format!("{name} のロット"))),
@@ -573,6 +581,7 @@ impl TrendView {
                 let key = s.key.clone();
                 div()
                     .id(("tr-lg", i))
+                    .key_spot(("tr-lg", i), Spot::default())
                     .flex()
                     .items_center()
                     .gap(u(5.))
@@ -602,7 +611,7 @@ impl TrendView {
 
     fn chart(&self, t: Arc<Trend>, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (hit, h2, h3) = (self.hit.clone(), self.hit.clone(), self.hit.clone());
-        let (shown, metric, hover) = (self.shown(&t), self.metric, self.hover.map(|h| h.0));
+        let (shown, metric, hover) = (self.shown(&t), self.metric, self.pointed().map(|h| h.0));
         // 多いときは横に送る（棒を細くしすぎて、指せない・読めない にしない）。初めは新しい側を出し、縦軸と平均の字は送っても残す
         // 設備ごとの棒は、名前を間引かずに全部出せる幅を取る
         let slot = if self.by_now() == By::Machine { SLOT_NAME } else { SLOT_MIN };
@@ -651,9 +660,15 @@ impl TrendView {
         div().flex().flex_col().flex_1().min_w_0().min_h_0().relative().child(chart).when(long, |d| d.child(hbar(&self.scroll)))
     }
 
+    /// 指している棒（矢印の印が先。無ければマウス）
+    fn pointed(&self) -> Option<(usize, Point<Pixels>)> {
+        let key = crate::keys::pointed().and_then(|p| Some((self.hit.borrow().bin(p)?, p)));
+        key.or(self.hover)
+    }
+
     /// 指した棒の内訳。
     fn pop(&self, t: &Trend) -> Option<AnyElement> {
-        let (i, at) = self.hover?;
+        let (i, at) = self.pointed()?;
         let b = t.bins.get(i)?;
         let shown = self.shown(t);
         let mut rows: Vec<(usize, f64)> =
@@ -967,6 +982,12 @@ fn paint(b: Bounds<Pixels>, t: &Trend, shown: &[usize], metric: Metric, hover: O
         text(window, cx, &num(v), at(v0 + left - 6.0, y(v) + 4.0), sub, false, TextAlign::Right);
         v += st;
     }
+    // 矢印で選べる物として、棒を 1 本ずつ届ける（初めは、新しい側の棒から）
+    let view = Bounds::new(at(v0 + left, 0.0), size(px(v1 - v0 - left - right), px(h)));
+    for i in 0..n {
+        let bar = Bounds::new(at(left + i as f32 * slot, TOP), size(px(slot), px(ph + names_h)));
+        crate::keys::place(("tr-bin", i), bar, Spot::default().first(i + 1 == n).across().within_box(view), window);
+    }
     Hit { b: Some(b), left, slot, n }
 }
 
@@ -1008,7 +1029,9 @@ fn lot_of(eq: &str, path: &str, v: &Value) -> Option<TLot> {
 
 impl Render for TrendView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let root = div().id("trend").flex().flex_col().flex_1().min_h_0().bg(rgb(pal::PANE)).child(self.bar(window, cx));
+        let keys = crate::keys::scroll_pane(crate::keys::CENTER, self.scroll.clone());
+        let root = div().id("trend").relative().child(keys).flex().flex_col().flex_1().min_h_0().bg(rgb(pal::PANE));
+        let root = root.child(self.bar(window, cx));
         let done = self.lots.len() + self.failed >= self.total;
         let Some(t) = self.trend.clone() else {
             let msg = match &self.err {

@@ -18,16 +18,13 @@ use crate::widgets::{btn, check_label, empty, measure, tip};
 use dt_core::text::{num_text, text_of};
 use gpui::prelude::*;
 use gpui::{
-    actions, div, rgb, AnyElement, App, AppContext, Context, Div, Entity, FocusHandle, FontWeight, KeyBinding, ScrollHandle, SharedString,
-    Task, Window,
+    div, rgb, AnyElement, App, AppContext, Context, Div, Entity, FocusHandle, FontWeight, ScrollHandle, SharedString, Task, Window,
 };
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::slider::{SliderEvent, SliderState};
 use serde_json::Value;
 use std::sync::Arc;
 use std::time::Duration;
-
-actions!(dt_pitch, [PitchLeft, PitchRight, PitchUp, PitchDown, PitchOpen]);
 
 /// 選んだ候補の欠陥の番号の列と、その中で選んだ欠陥。
 pub type SelChain = (Vec<i64>, Option<i64>);
@@ -195,13 +192,6 @@ impl PitchView {
     }
 
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        cx.bind_keys([
-            KeyBinding::new("left", PitchLeft, Some("DtPitch")),
-            KeyBinding::new("right", PitchRight, Some("DtPitch")),
-            KeyBinding::new("up", PitchUp, Some("DtPitch")),
-            KeyBinding::new("down", PitchDown, Some("DtPitch")),
-            KeyBinding::new("enter", PitchOpen, Some("DtPitch")),
-        ]);
         let tol0 = remembered("ptTol", "5", cx);
         let tol = num_input(&tol0, "", window, cx);
         let tol_r = cx.new(|_| SliderState::new().min(0.0).max(30.0).step(0.5).default_value(tol0.parse::<f32>().unwrap_or(5.0)));
@@ -438,6 +428,11 @@ impl PitchView {
         cx.notify();
     }
 
+    /// 選べる候補が無いか
+    pub fn is_empty(&self) -> bool {
+        self.rows.is_empty()
+    }
+
     /// 送る（dr: 候補を上下・dc: 候補の中の欠陥を左右）。
     pub fn step(&mut self, dr: isize, dc: isize, cx: &mut Context<Self>) {
         if self.rows.is_empty() {
@@ -453,7 +448,7 @@ impl PitchView {
     }
 
     /// 選んだ欠陥の画像を拡大する。
-    fn open_member(&mut self, cx: &mut Context<Self>) {
+    pub fn open_member(&mut self, cx: &mut Context<Self>) {
         let Some((ci, k)) = self.sel else { return };
         let Some(key) = self.data.as_ref().and_then(|d| d.chains.get(ci)?.members.get(k)?.img.clone()) else { return };
         let m = model(cx);
@@ -891,8 +886,9 @@ impl PitchView {
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
             .relative()
-            .child(measure(self.list_w.clone(), true, who))
+            // 測る物は後ろに（送るときの番号〈scroll_to_item〉が、鎖の番号と合うように）
             .children(out)
+            .child(measure(self.list_w.clone(), true, who))
             .into_any_element()
     }
 }
@@ -929,22 +925,7 @@ impl Render for PitchView {
         let bar = self.bar(window, cx);
         let sum = self.summary(cx);
         let list = self.list(cx);
-        div()
-            .id("pitchView")
-            .key_context("DtPitch")
-            .track_focus(&self.focus)
-            .flex()
-            .flex_col()
-            .size_full()
-            .min_h_0()
-            .on_action(cx.listener(|me, _: &PitchLeft, _, cx| me.step(0, -1, cx)))
-            .on_action(cx.listener(|me, _: &PitchRight, _, cx| me.step(0, 1, cx)))
-            .on_action(cx.listener(|me, _: &PitchUp, _, cx| me.step(-1, 0, cx)))
-            .on_action(cx.listener(|me, _: &PitchDown, _, cx| me.step(1, 0, cx)))
-            .on_action(cx.listener(|me, _: &PitchOpen, _, cx| me.open_member(cx)))
-            .child(bar)
-            .children(sum)
-            .child(list)
+        div().id("pitchView").track_focus(&self.focus).flex().flex_col().size_full().min_h_0().child(bar).children(sum).child(list)
     }
 }
 

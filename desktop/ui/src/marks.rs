@@ -133,7 +133,7 @@ pub fn state_seg(id: &'static str, names: Names, tight: bool, cx: &App) -> Optio
                 crate::widgets::seg_btn(
                     ElementId::Name(format!("{id}-{st}").into()),
                     format!("{mk} {}", if on || names == Names::Full { name } else { short }),
-                    false,
+                    on,
                 )
                 .px(u(match (tight, names) {
                     (true, _) => 3.,
@@ -143,7 +143,7 @@ pub fn state_seg(id: &'static str, names: Names, tight: bool, cx: &App) -> Optio
                 .py(u(2.))
                 .text_size(u(fs::SM))
                 .when(i == 0, |d| d.border_l_0())
-                .when(on, |d| d.bg(rgb(color)).text_color(rgb(pal::PANE)).font_weight(FontWeight::BOLD))
+                .when(on, |d| d.bg(rgb(color)).font_weight(FontWeight::BOLD))
                 .tooltip(tip(format!("このロットを「{name}」にする（印はこの PC だけに残ります）")))
                 .on_click(move |_, _, cx| marks(cx).update(cx, |m, cx| m.set_state(key.clone(), st, cx)))
             }))
@@ -256,7 +256,7 @@ impl Render for NoteBox {
                         .tooltip(tip("この画像の所見。カード・印刷・貼り付ける絵にも出ます（この PC だけに残ります）"))
                         .child("✎ 所見"),
                 )
-                .child(div().flex_1().min_w_0().child(Input::new(&self.input)))
+                .child(div().relative().flex_1().min_w_0().child(Input::new(&self.input)).child(crate::keys::typing(&self.input)))
         })
     }
 }

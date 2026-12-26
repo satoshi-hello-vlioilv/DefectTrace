@@ -4,6 +4,7 @@
 //! 設備ごとに分かれた数十のファイルは「フォルダの中を名前の決まりで」1 つにまとめて登録し、工程のまとまりで階層にする。
 
 use super::*;
+use crate::keys::{KeySpot, Spot};
 use crate::widgets::{btn_mini, btn_off, check_label, flag, seg, seg_btn, select_box, select_field, select_opt, Tone};
 use dt_core::quality::source::Role;
 use gpui::{PathPromptOptions, Subscription};
@@ -104,7 +105,13 @@ impl SettingsWindow {
     }
 
     fn src_dirty(&self) -> bool {
-        self.src.list.iter().map(bare).collect::<Vec<_>>() != self.src.saved
+        self.src_unsaved() > 0
+    }
+
+    /// 保存していない登録の数（足した・外した・直した）
+    pub(super) fn src_unsaved(&self) -> usize {
+        let (now, was) = (&self.src.list, &self.src.saved);
+        now.len().abs_diff(was.len()) + now.iter().zip(was).filter(|(x, y)| bare(x) != **y).count()
     }
 
     fn src_pick(&mut self, i: usize, cx: &mut Context<Self>) {
@@ -218,7 +225,7 @@ impl SettingsWindow {
             });
             self.src.inputs.insert(k.to_string(), (e, sub));
         }
-        div().flex_1().min_w_0().child(Input::new(&self.src.inputs[k].0))
+        div().flex_1().min_w_0().child(crate::widgets::field(&self.src.inputs[k].0, Input::new(&self.src.inputs[k].0)))
     }
 
     fn src_browse(&mut self, folder: bool, cx: &mut Context<Self>) {
@@ -263,6 +270,7 @@ impl SettingsWindow {
                 let bad = x2["error"].is_string();
                 div()
                     .id(("srcRow", i))
+                    .key_spot(("srcRow", i), Spot::default().on(on).follow())
                     .flex()
                     .flex_col()
                     .gap(u(4.))
@@ -586,6 +594,7 @@ impl SettingsWindow {
                             .text_size(u(fs::SM))
                             .child(s(&e["name"]))
                             .id(SharedString::from(format!("srcF:{}:{i}", s(&g["name"]))))
+                            .key_spot(SharedString::from(format!("srcF:{}:{i}", s(&g["name"]))), Spot::default())
                             .tooltip(tip(format!("{}（{size:.1} MB）", s(&e["file"]))))
                     }))),
             );

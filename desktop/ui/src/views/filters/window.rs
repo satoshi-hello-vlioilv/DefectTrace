@@ -7,12 +7,12 @@
 use super::text::{fmt_axis, key_of, op_text, parse_list, parse_num, Cond, Edit, EXAMPLES, OPS, SCOPES};
 use super::{col, fbtn, fctx, filters, scope_badge, Filters};
 use crate::api::{api, q};
+use crate::keys::{KeySpot, Spot};
 use crate::model::model;
 use crate::prefs::{pref, set_pref};
 use crate::theme::{fs, mono_font, pal, u};
 use crate::widgets::{
-    btn_primary, check_label, checkbox, close_x, dismiss, float_below, radio, seg, seg_btn, select_box, select_list, select_opt, tip,
-    DragEnd,
+    btn_primary, check_label, close_x, dismiss, float_below, radio, seg, seg_btn, select_box, select_list, select_opt, tip, DragEnd,
 };
 use dt_core::text::plain_of;
 use gpui::prelude::*;
@@ -602,16 +602,18 @@ impl FilterWindow {
         let id = |p: &str| SharedString::from(format!("{p}-{}-{k}", if tools { "w" } else { "p" }));
         let mut row = div()
             .id(id("f-item"))
+            .key_spot(id("f-item"), Spot::default())
             .flex()
             .items_center()
             .gap(u(6.))
             .py(px(2.))
             .text_size(u(fs::MD))
             .tooltip(tip(txt.clone()))
-            .child(checkbox(id("f-on"), Some(on)).on_click(toggle(!on, fe.clone(), k.clone())))
+            .child(crate::widgets::check_mark(id("f-on"), Some(on)).on_click(toggle(!on, fe.clone(), k.clone())))
             .child(
                 div()
                     .id(id("f-nm"))
+                    .key_spot(id("f-nm"), Spot::default())
                     .flex()
                     .flex_1()
                     .min_w_0()
@@ -692,6 +694,7 @@ impl FilterWindow {
             .map(|(i, e)| {
                 div()
                     .id(SharedString::from(format!("f-ex-{i}")))
+                    .key_spot(SharedString::from(format!("f-ex-{i}")), Spot::default())
                     .px(u(10.))
                     .py(u(6.))
                     .rounded(u(6.))
@@ -803,9 +806,12 @@ impl FilterWindow {
                         .on_click(cx.listener(move |me, _, _, cx| me.toggle_in(i, kv, !on, cx)))
                 })))
             }
-            ("in", None) => row.child(Input::new(&ins.list).w(u(110.)).h(u(30.))),
-            ("between", _) => row.child(Input::new(&ins.v).w(u(80.)).h(u(30.))).child("〜").child(Input::new(&ins.v2).w(u(80.)).h(u(30.))),
-            _ => row.child(Input::new(&ins.v).w(u(80.)).h(u(30.))),
+            ("in", None) => row.child(crate::widgets::field(&ins.list, Input::new(&ins.list).w(u(110.)).h(u(30.)))),
+            ("between", _) => row
+                .child(crate::widgets::field(&ins.v, Input::new(&ins.v).w(u(80.)).h(u(30.))))
+                .child("〜")
+                .child(crate::widgets::field(&ins.v2, Input::new(&ins.v2).w(u(80.)).h(u(30.)))),
+            _ => row.child(crate::widgets::field(&ins.v, Input::new(&ins.v).w(u(80.)).h(u(30.)))),
         };
         row.child(
             mini(SharedString::from(format!("f-rm-{i}")), "×")
@@ -954,6 +960,7 @@ impl FilterWindow {
             let on = self.scope == sc;
             div()
                 .id(SharedString::from(format!("fsc-{sc}")))
+                .key_spot(SharedString::from(format!("fsc-{sc}")), Spot::default())
                 .flex()
                 .items_center()
                 .gap(u(6.))
@@ -1002,7 +1009,7 @@ impl FilterWindow {
                     .items_center()
                     .gap(u(6.))
                     .child(div().flex_none().w(u(52.)).text_color(rgb(pal::SUB)).text_size(u(fs::MD)).child("名前"))
-                    .children(name.map(|n| Input::new(&n).w(u(240.)).h(u(30.)))),
+                    .children(name.map(|n| crate::widgets::field(&n, Input::new(&n).w(u(240.)).h(u(30.))))),
             )
             .child(
                 div().flex().flex_col().gap(u(6.)).children(rows).child(
@@ -1265,6 +1272,7 @@ impl Render for FilterWindow {
             .justify_center()
             .bg(rgba(col::SCRIM))
             .occlude()
+            .child(crate::keys::modal("filters"))
             .on_click(cx.listener(|me, _, _, cx| {
                 me.open = false;
                 cx.notify();

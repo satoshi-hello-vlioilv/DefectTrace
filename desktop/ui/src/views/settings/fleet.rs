@@ -1,6 +1,7 @@
 //! 使用状況（数の札 → 絞り込み → PC の表）・版の行き渡り・更新を促す相手・使用の履歴（日ごとの使った PC の数 → PC で絞る → 表 → 記録を残す日数）。
 
 use super::*;
+use crate::keys::{KeySpot, Spot};
 use std::collections::BTreeSet;
 
 /// 表の幅（状態・PC 名・ログイン名・〈版は残り〉・最後・回数・時間・操作）。
@@ -273,6 +274,7 @@ impl SettingsWindow {
         let bars = div().flex().items_end().gap(u(6.)).h(u(100.)).children(days.iter().zip(&per).map(|(d, n)| {
             div()
                 .id(SharedString::from(format!("day-{d}")))
+                .key_spot(SharedString::from(format!("day-{d}")), Spot::default())
                 .flex()
                 .flex_col()
                 .items_center()
@@ -337,7 +339,7 @@ impl SettingsWindow {
             .items_center()
             .gap(u(10.))
             .child(div().font_weight(FontWeight::BOLD).child("記録を残す日数"))
-            .child(div().w(u(90.)).child(Input::new(&self.days)))
+            .child(div().w(u(90.)).child(crate::widgets::field(&self.days, Input::new(&self.days))))
             .child("日")
             .child(btn("setDaysSave", "保存").on_click(cx.listener(move |me, _, _, cx| {
                 let d: i64 = days_input.read(cx).value().trim().parse().unwrap_or(0);

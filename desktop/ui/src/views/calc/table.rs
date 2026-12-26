@@ -6,6 +6,7 @@
 use super::data::{self, Col, Hc, Kind, MatchTone, Row};
 use super::fit::{self, Fit};
 use super::{CalcMode, CalcView};
+use crate::keys::{KeySpot, Spot};
 use crate::theme::{fs, mono_font, pal, u};
 use crate::widgets::{btn, btn_link, check_label, dismiss, flag, float_below, seg, seg_btn, select_opt, tip, Tone};
 use gpui::prelude::*;
@@ -271,7 +272,9 @@ impl CalcView {
                         .when_some(bad, |d, e| d.tooltip(tip(e)))
                         .child(
                             div()
+                                .relative()
                                 .w_full()
+                                .child(crate::keys::typing(&self.editor))
                                 .child(gpui_component::input::Input::new(&self.editor).appearance(false).px(px(2.)).h(px(ROW_H - 4.))),
                         )
                         .into_any_element();
@@ -290,7 +293,9 @@ impl CalcView {
                 let num = c.kind == Kind::Num;
                 let planned = c.key == "equipment" && fit::row_tag(row, None).is_some();
                 let key = c.key;
-                base.bg(rgb(pal::EDIT_BG))
+                let spot = Spot::default().first(ri == 0 && key == "equipment");
+                base.key_spot(SharedString::from(format!("calcCell-{ri}-{}", c.key)), spot)
+                    .bg(rgb(pal::EDIT_BG))
                     .cursor_text()
                     .hover(|s| s.border_color(rgb(pal::EDIT_LINE)))
                     .when(num, |d| d.justify_end().font_family(mono_font()))
@@ -337,6 +342,7 @@ impl CalcView {
                 };
                 let m1 = me.clone();
                 let trigger = base
+                    .key_spot(SharedString::from(format!("calcCell-{ri}-{}", c.key)), Spot::default())
                     .bg(rgb(pal::EDIT_BG))
                     .cursor_pointer()
                     .hover(|s| s.border_color(rgb(pal::EDIT_LINE)))

@@ -685,6 +685,7 @@ impl CalcView {
         let Some(row) = self.rows.get(ri) else { return };
         let v = data::text(row.get(key));
         self.editing = Some((ri, key));
+        crate::keys::aim(crate::keys::CENTER, gpui::SharedString::from(format!("calcCell-{ri}-{key}")));
         self.edit_err = None;
         self.menu = None;
         self.editor.update(cx, |s, cx| {
@@ -728,6 +729,30 @@ impl CalcView {
             self.finish_edit(cx);
             window.blur(cx);
         }
+    }
+
+    /// ↑ ↓: 上下の行の同じ列へ（表計算と同じ。端の行・読めない値では動かない）。打っていなければ false。
+    pub fn edit_move(&mut self, d: isize, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some((ri, key)) = self.editing else { return false };
+        let to = ri.saturating_add_signed(d).min(self.rows.len().saturating_sub(1));
+        if to != ri && self.edit_err.is_none() {
+            self.start_edit(to, key, window, cx);
+        }
+        true
+    }
+
+    /// 表の欄を直しているか（下の案内）。
+    pub fn is_editing(&self) -> bool {
+        self.editing.is_some()
+    }
+
+    /// 表の欄を直すのを終える（Esc）。直していなければ false。
+    pub fn end_edit(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some((ri, key)) = self.editing else { return false };
+        self.finish_edit(cx);
+        // 直した欄に印を戻す（続けて矢印で隣へ動ける）
+        crate::keys::mark(crate::keys::CENTER, gpui::SharedString::from(format!("calcCell-{ri}-{key}")));
+        true
     }
 
     fn finish_edit(&mut self, cx: &mut Context<Self>) {
@@ -851,6 +876,10 @@ const STEPS_W: f32 = 300.;
 
 impl Render for CalcView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // 表の欄を離れてほかの欄を打ち始めたら、直すのを終える（橙の枠と下の案内を、打っている欄に合わせる）
+        if self.is_editing() && !self.editor.read(cx).focus_handle(cx).is_focused(window) {
+            self.finish_edit(cx);
+        }
         // 左: 番号の段 ① ロットを引く → ② 何のロットか → ③ 解析条件 → ④ 結果（steps.rs。済んだ ① ② は要約に畳む。③ は畳まない）
         let (lg, lbar) = crate::widgets::vbar_auto(&self.left_y);
         let left = div()
@@ -917,7 +946,16 @@ impl Render for CalcView {
             )
             // 下部: 検査計の転写候補（画像つき。押すと汚れ位置 A・B に入る）。表と起点を送っても下に留まる
             .children(self.cands_dock(f32::from(window.viewport_size().height) < cands::LOW_H, cx));
-        div().id("calcView").flex().size_full().min_h_0().text_size(u(fs::MD)).child(left).child(right)
+        div()
+            .id("calcView")
+            .relative()
+            .child(crate::keys::pane(crate::keys::CENTER))
+            .flex()
+            .size_full()
+            .min_h_0()
+            .text_size(u(fs::MD))
+            .child(left)
+            .child(right)
     }
 }
 

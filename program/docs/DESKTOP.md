@@ -21,6 +21,17 @@ WebView も要らない。
 （窓を出さずに描いて PNG。試験のロットを開いた状態から、各部の `scenes()` が作る状態を撮る。窓だけが答えること〈更新・配布・ショートカット〉は
 `desktop/ui/examples/fake.json` の作り物の答え）。
 
+## 方向キー（13 案を 3 回に分けて採点し、案 I に決めた）
+
+決め方の記録: `program/tools/proposals/2026-12-26-arrow-keys.json`。作り: `desktop/ui/src/keys.rs`（各部は印を付けるだけ。動かし方は 1 か所）。
+
+- 受ける所は 1 つ: いちばん上の窓・小窓 → 字を打っている欄 → 最後に押した欄 → 中央（画像・表）。Esc で 1 つずつ戻る
+- 欄の枠は `pane`（行の無い欄は `scroll_pane`＝中身を送る）、窓は `modal`、押せる物は `.key_spot(鍵, Spot)`。描いた位置の順に、押した向きのいちばん近い物へ移る
+- 窓の外へ送った行は、`Spot::within`（見えている枠）で見分け、送ってから印を付ける
+- 字を打つ欄は `widgets::field`（矢印で止まり、Enter で打ち始める）か、目印 `keys::typing` を置く（打っている間、欄の線と下の案内がその欄の物になる）
+- 下の案内（`shell.rs` の `key_hint`）は、その時に効くキーだけを出す
+- 確かめ: `cargo run -p defecttrace-ui --example shoot -- <出力> --probe keys`（全画面で、効いた・戻る・裏で動いた 0・通し）。本物の窓では自己診断の `arrows`
+
 ## 画像を見る画面の、画像より上に出す物（16 案を 3 回に分けて採点し、案 L に決めた）
 
 決め方の記録: `program/tools/proposals/2026-12-25-main-top.json`。作り: `desktop/ui/src/views/topbar.rs`。上の高さを画像に返すため、効く相手のそばに分けて置く:

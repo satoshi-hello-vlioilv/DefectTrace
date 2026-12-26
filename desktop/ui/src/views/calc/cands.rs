@@ -7,6 +7,7 @@
 
 use super::link::{Link, SoilCand};
 use super::{CalcMode, CalcView};
+use crate::keys::{KeySpot, Spot};
 use crate::prefs::{pref, set_pref};
 use crate::theme::{fs, mono_font, pal, u};
 use crate::views::map::parts::{face_tag, mark_span, thumb_box_in};
@@ -225,6 +226,7 @@ impl CalcView {
         };
         div()
             .id(SharedString::from(format!("calcCand{i}")))
+            .key_spot(SharedString::from(format!("calcCand{i}")), Spot::default())
             .flex()
             .flex_col()
             .flex_none()
