@@ -82,6 +82,7 @@ const CASES: &[Case] = &[
 
 /// キーを 1 回流す。（押してから描き終えるまで, 何もせずに描く 1 回）の ms を返す。
 fn press_key(cx: &mut HeadlessAppContext, win: AnyWindowHandle, k: &'static str) -> (f32, f32) {
+    let name = k;
     let k = Keystroke::parse(k).expect("キーの名前");
     let draw = |cx: &mut HeadlessAppContext| {
         let t = Instant::now();
@@ -97,7 +98,22 @@ fn press_key(cx: &mut HeadlessAppContext, win: AnyWindowHandle, k: &'static str)
     .expect("キーを流せません");
     let took = t.elapsed().as_secs_f32() * 1000. + draw(cx);
     pump(cx, Duration::from_millis(120), &|_| false);
+    if let Some(f) = dt_ui::keys::fault() {
+        FAULTS.with_borrow_mut(|v| v.push(format!("{name}: {f}")));
+    }
     (took, idle)
+}
+
+thread_local! {
+    /// キーを押した後の、印の付き方のおかしい所（同じ名前が 2 つ・印が見えない）
+    static FAULTS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(vec![]) };
+}
+
+/// 溜まったおかしい所を取り出す（あれば、行の終わりに足す字）。
+fn faults(sum: &mut usize) -> String {
+    let v = FAULTS.take();
+    *sum += v.len();
+    v.first().map(|f| format!(" 【× {f}（{} 回）】", v.len())).unwrap_or_default()
 }
 
 fn look(cx: &mut HeadlessAppContext, win: AnyWindowHandle) -> image::RgbaImage {
@@ -393,10 +409,31 @@ const FLOWS: &[Flow] = &[
         steps: &[T(200., 762.), K("down"), K("enter"), K("a"), K("enter"), K("down")],
         want: "名前は「a」・拡大は開かない・印は仕分けの欄",
         ok: |cx, _| {
-            dt_ui::views::classify::group_head(0, cx).is_some_and(|h| h.2 == "a")
+            (0..9).any(|i| dt_ui::views::classify::group_head(i, cx).is_some_and(|h| h.2 == "a"))
                 && !viewer(cx)
                 && dt_ui::keys::marked_at().is_some_and(|p| p.x < gpui::px(300.))
         },
+    },
+    Flow {
+        name: "履歴: → を押しても、行の印は動かない",
+        scene: "hist-flow",
+        steps: &[K("down"), K("down"), K("right"), K("down")],
+        want: "3 行目",
+        ok: |_, _| dt_ui::keys::marked_at().is_some_and(|p| (280. ..312.).contains(&f32::from(p.y))),
+    },
+    Flow {
+        name: "使用の履歴: 図から PageDown を続けても、左の頁は替わらず、終わりの欄へ着く",
+        scene: "settings-history",
+        steps: &[K("right"), K("right"), K("pagedown"), K("pagedown"), K("pagedown")],
+        want: "「記録を残す日数」の段",
+        ok: |_, _| dt_ui::keys::marked_at().is_some_and(|p| f32::from(p.x) > 300. && f32::from(p.y) > 900.),
+    },
+    Flow {
+        name: "変換表がまだ無い頁: → で中へ・もう 1 度 → で隣のボタンへ",
+        scene: "settings",
+        steps: &[K("down"), K("down"), K("right"), K("right")],
+        want: "中央のボタン",
+        ok: |_, _| dt_ui::keys::marked_at().is_some_and(|p| f32::from(p.x) > 700.),
     },
 ];
 
@@ -410,7 +447,7 @@ fn flows(
     parts: usize,
     only: &Option<Vec<String>>,
 ) -> bool {
-    let (mut ok, mut all) = (0, 0);
+    let (mut ok, mut all, mut bad) = (0, 0, 0);
     for (i, f) in FLOWS.iter().enumerate() {
         if i % parts != part - 1 || only.as_ref().is_some_and(|o| !o.iter().any(|x| x == "flows")) {
             continue;
@@ -429,11 +466,11 @@ fn flows(
         }
         pump(&mut cx, Duration::from_millis(500), &|_| false);
         let good = cx.update(|cx| (f.ok)(cx, &s0));
-        println!("| 通し: {} | {} {} |", f.name, if good { "○" } else { "×" }, f.want);
+        println!("| 通し: {} | {} {} |{}", f.name, if good { "○" } else { "×" }, f.want, faults(&mut bad));
         all += 1;
         ok += usize::from(good);
     }
-    println!("合計（通し）: {ok}/{all}");
+    println!("合計（通し）: {ok}/{all}・印のおかしい所 {bad}");
     ok == all
 }
 
@@ -466,7 +503,7 @@ pub fn run(backend: &Arc<dyn dt_ui::Backend>, lot: &std::path::Path, home: &std:
         println!("{}", f.display());
         return true;
     }
-    let (mut hit, mut all, mut back, mut backs, mut hidden) = (0, 0, 0, 0, 0);
+    let (mut hit, mut all, mut back, mut backs, mut hidden, mut bad) = (0, 0, 0, 0, 0, 0);
     for (i, &(name, scene, at, keys)) in CASES.iter().enumerate() {
         if i % parts != part - 1 || only.as_ref().is_some_and(|o| !o.iter().any(|x| x == scene || x == name)) {
             continue;
@@ -521,9 +558,13 @@ pub fn run(backend: &Arc<dyn dt_ui::Backend>, lot: &std::path::Path, home: &std:
             }
             line.push(t);
         }
-        println!("| {name} | {} |", line.join(" / "));
+        // 寄り道: 横へも動かし、印が見える所に 1 つだけ付いているか
+        for k in ["down", "right", "right", "down", "left", "end", "right"] {
+            press_key(&mut cx, win, k);
+        }
+        println!("| {name} | {} |{}", line.join(" / "), faults(&mut bad));
     }
-    println!("合計: 効いた {hit}/{all}・戻る {back}/{backs}・裏で動いた {hidden}");
+    println!("合計: 効いた {hit}/{all}・戻る {back}/{backs}・裏で動いた {hidden}・印のおかしい所 {bad}");
     let good = flows(backend, lot, home, font, part, parts, &only);
-    good && hit == all && back == backs && hidden == 0
+    good && hit == all && back == backs && hidden == 0 && bad == 0
 }

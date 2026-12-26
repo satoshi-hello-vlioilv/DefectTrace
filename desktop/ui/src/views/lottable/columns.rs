@@ -549,8 +549,8 @@ impl Table {
 
     /// 列の並び（並べた列 → 新しい列は後ろへ。ロット番号は、まだ並べていないときだけ先頭へ）。
     pub fn ordered(&self, cols: &[String], lot: &str) -> Vec<String> {
-        let mut out: Vec<String> = self.l.order.iter().filter(|c| cols.contains(c)).cloned().collect();
-        for c in cols {
+        let mut out: Vec<String> = Vec::with_capacity(cols.len());
+        for c in self.l.order.iter().filter(|c| cols.contains(c)).chain(cols) {
             if !out.contains(c) {
                 out.push(c.clone());
             }

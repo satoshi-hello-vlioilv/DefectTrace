@@ -96,10 +96,10 @@ impl SettingsWindow {
     /// 「＋ 新しい変換表」と、読む項目を選ぶ小窓
     /// main: 主のボタンか（まだ 1 つも無い所の案内だけ。ふだんの主は「この表を保存」）
     fn conv_new_btn(&self, main: bool, window: &Window, cx: &Context<Self>) -> Div {
-        let open = self.conv.pop == Some(Pop::New);
-        let b = if main { btn_primary("cvNew", NEW) } else { btn("cvNew", NEW).text_color(rgb(pal::ACC)) };
+        let open = self.conv.pop == Some(Pop::New(main));
+        let b = if main { btn_primary("cvFirst", NEW) } else { btn("cvNew", NEW).text_color(rgb(pal::ACC)) };
         let b = b.py(u(5.)).justify_center().on_click(cx.listener(move |me, _, _, cx| {
-            me.conv.pop = (!open).then_some(Pop::New);
+            me.conv.pop = (!open).then_some(Pop::New(main));
             cx.notify();
         }));
         let d = div().relative().flex_none().child(b);

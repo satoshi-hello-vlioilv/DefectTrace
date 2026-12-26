@@ -129,6 +129,14 @@ struct Item {
     spot: Spot,
 }
 
+impl Item {
+    /// 半分より多く見えている（横に長い表の行は、縦だけで見る）
+    fn seen(&self) -> bool {
+        let y = self.b.center().y;
+        overlap(&self.mask, &self.b) && self.mask.top() <= y && y <= self.mask.bottom()
+    }
+}
+
 struct Region {
     id: SharedString,
     b: Bounds<Pixels>,
@@ -188,6 +196,8 @@ struct State {
     inputs: Vec<(usize, Bounds<Pixels>, FocusHandle)>,
     /// 打っている欄の種類（描き終えた画面から読む）
     kind: Option<Typing>,
+    /// 選べる物の無い所を送っている（枠・送る所・見える枠）
+    reading: Option<(SharedString, Point<Pixels>, Bounds<Pixels>)>,
     /// 自分で流したマウスの出来事（人が押したとみなさない）
     synth: bool,
 }
@@ -240,10 +250,10 @@ pub fn begin() -> impl IntoElement {
             }
         });
         // 窓・小窓が開いた・閉じた・打つ欄が替わったら、下の案内と欄の線を描き直す（枠の届けは、描き終えてそろう）
-        let was = (modal_open(), with(|s| s.typing.take()), typing_now(), with(|s| s.typed));
+        let was = (modal_open(), with(|s| s.typing.take()), typing_now(), with(|s| s.typed), wide());
         w.defer(cx, move |w, _| {
             let kind = Typing::read(w);
-            let now = (modal_open(), with(|s| s.typing.clone()), kind, with(|s| s.typed));
+            let now = (modal_open(), with(|s| s.typing.clone()), kind, with(|s| s.typed), wide());
             with(|s| {
                 s.kind = kind;
                 if was.1 != s.typing || kind != was.2 || s.typed != was.3 {
@@ -395,6 +405,38 @@ fn overlap(a: &Bounds<Pixels>, b: &Bounds<Pixels>) -> bool {
     i.size.width > px(0.) && i.size.height > px(0.)
 }
 
+/// 物が、見える枠の横からはみ出している（線の太さ・端数の分は数えない）
+fn spills(b: &Bounds<Pixels>, mask: &Bounds<Pixels>) -> bool {
+    b.left() < mask.left() - px(2.) || b.right() > mask.right() + px(2.)
+}
+
+/// 中央の並び（表）が、横に送れるほど広いか（下の案内に「横に送る」を出すか）。
+pub fn wide() -> bool {
+    with(|s| {
+        let at = |i: &Item| s.regions.get(root_of(s, i.region)).is_some_and(|r| !r.modal && r.id == CENTER);
+        s.items.iter().any(|i| at(i) && overlap(&i.mask, &i.b) && spills(&i.b, &i.mask))
+    })
+}
+
+/// 印の付き方のおかしい所（測る道具が、キーを押すたびに見る）。
+pub fn fault() -> Option<String> {
+    with(|s| {
+        let a = active(s);
+        let own: Vec<&Item> = s.items.iter().filter(|i| root_of(s, i.region) == a).collect();
+        let pos = |i: &Item| format!("{:.0},{:.0}", f32::from(i.b.center().x), f32::from(i.b.center().y));
+        let mut names = std::collections::HashMap::new();
+        if let Some((x, y)) = own.iter().find_map(|i| names.insert(i.key, *i).map(|x| (x, i))) {
+            return Some(format!("同じ名前の物が 2 つある（{} と {}）", pos(x), pos(y)));
+        }
+        let cur = s.regions.get(a).filter(|_| s.show).and_then(|r| s.cur.get(&r.id))?;
+        match own.iter().find(|i| i.key == *cur) {
+            Some(i) if i.seen() => None,
+            Some(i) => Some(format!("印の付いた物が隠れている（{}）", pos(i))),
+            None => Some("印の付いた物が消えた".into()),
+        }
+    })
+}
+
 /// いま受ける枠（いちばん上の窓 → 押した欄 → 中央）。
 fn active(s: &State) -> usize {
     let find = |id: &str| s.regions.iter().position(|r| !r.modal && r.id == id);
@@ -443,6 +485,7 @@ pub fn pressed(at: Point<Pixels>) -> bool {
         if s.synth {
             return false;
         }
+        s.reading = None;
         s.at = s.regions.iter().rev().find(|r| r.b.contains(&at)).map(|r| (at, r.id.clone()));
         let was = (std::mem::take(&mut s.show), s.zone.clone());
         let Some(i) = s.regions.iter().rposition(|r| r.b.contains(&at)) else {
@@ -533,11 +576,6 @@ fn look() -> Option<Look> {
         let a = active(s);
         let r = s.regions.get(a)?;
         let own: Vec<&Item> = s.items.iter().filter(|i| root_of(s, i.region) == a).collect();
-        // 半分より多く見えている（横に長い表の行は、縦だけで見る）
-        let shown = |i: &Item| {
-            let y = i.b.center().y;
-            overlap(&i.mask, &i.b) && i.mask.top() <= y && y <= i.mask.bottom()
-        };
         let items: Vec<_> = own.iter().map(|i| (i.key, i.b, i.region)).collect();
         let cur = s.cur.get(&r.id).and_then(|k| own.iter().position(|i| i.key == *k));
         // 押した所（この窓・欄の中で押したときだけ。窓を開いたボタンの位置は使わない）
@@ -550,13 +588,13 @@ fn look() -> Option<Look> {
             .position(|i| i.spot.on && near(i))
             .or_else(|| own.iter().position(|i| i.spot.on))
             .map(|i| (i, true))
-            .or_else(|| own.iter().position(|i| i.spot.first && shown(i)).map(|i| (i, false)))
+            .or_else(|| own.iter().position(|i| i.spot.first && i.seen()).map(|i| (i, false)))
             .or_else(|| {
                 let below = |i: &&Item| at.is_none_or(|p| i.b.bottom() > p.y);
                 let pick = |f: &dyn Fn(&&Item) -> bool| {
                     own.iter()
                         .enumerate()
-                        .filter(|(_, i)| shown(i) && f(i))
+                        .filter(|(_, i)| i.seen() && f(i))
                         // 左上から（見出しの右の小さな切り替えより、下の左にある中身を先に）
                         .min_by(|(_, x), (_, y)| corner(&x.b).total_cmp(&corner(&y.b)))
                         .map(|(i, _)| (i, false))
@@ -677,6 +715,25 @@ fn put(root: &SharedString, key: u64, view: Bounds<Pixels>, w: &mut Window, cx: 
     w.refresh();
 }
 
+/// 送った後（was → now）に、送りの先で見えた物へ印を置く（下へなら上の物・End なら下の端）。選べる物が無い所なら、印を消して
+/// 送る所だけ覚える（読むだけの表）。送っても動かなかった物（窓の左の頁の並びなど）は、送りの外の物なので選ばない。
+fn land(was: &Look, now: Look, at: Point<Pixels>, mask: Bounds<Pixels>, dir: Dir, w: &mut Window, cx: &mut App) {
+    let moved = |i: &&(u64, Bounds<Pixels>, usize)| was.items.iter().find(|o| o.0 == i.0).is_none_or(|o| o.1.top() != i.1.top());
+    let side = if matches!(dir, Dir::Home | Dir::End) { -dir.sign() } else { dir.sign() } as f32;
+    let seen = now.items.iter().filter(moved).filter(|i| mask.contains(&i.1.center()));
+    let to = seen.min_by(|x, y| (f32::from(x.1.top()) * side).total_cmp(&(f32::from(y.1.top()) * side)));
+    match to {
+        Some(t) => put(&now.root, t.0, now.b, w, cx),
+        None => {
+            with(|s| {
+                s.show = false;
+                s.reading = Some((now.root, at, mask));
+            });
+            w.refresh();
+        }
+    }
+}
+
 /// 向きへ動く。動いた・送ったら true（何も無ければ false。呼ぶ側が次の受け手へ渡す）。
 pub fn go(dir: Dir, w: &mut Window, cx: &mut App) -> bool {
     let Some(l) = look() else { return false };
@@ -688,6 +745,20 @@ pub fn go(dir: Dir, w: &mut Window, cx: &mut App) -> bool {
         if let Some((_, _, Spot { side: Some(f), .. })) = spot_of(l.items[c].0) {
             return f(dir == Dir::Right, w, cx);
         }
+    }
+    // 読むだけの表を送っている間は、選べる物が見えるまで、↑ ↓ も送りに使う
+    if let Some((_, at, mask)) = with(|s| s.reading.take()).filter(|r| r.0 == l.root && !dir.sideways()) {
+        let page = f32::from(mask.size.height) * 0.9;
+        let d = match dir {
+            Dir::Home | Dir::End => 1e6,
+            Dir::PageUp | Dir::PageDown => page,
+            _ => page * 0.15,
+        };
+        wheel(w, cx, at, 0.0, d * dir.sign() as f32);
+        if let Some(n) = look() {
+            land(&l, n, at, mask, dir, w, cx);
+        }
+        return true;
     }
     let from = match (l.cur, l.start) {
         (Some(c), _) => c,
@@ -710,22 +781,29 @@ pub fn go(dir: Dir, w: &mut Window, cx: &mut App) -> bool {
             let Some(n) = look() else { return false };
             // 同じ枠・同じ縦の並びの中で、送りきった先の端か、画面の上の同じ高さの物。
             // 幅のそろった並び（木・表の行）では、その並びの中だけ（上のボタンや札へは行かない）
+            // （選んだ行だけ線が太い表では、場所が線の分ずれる）
             let same = |i: &&(u64, Bounds<Pixels>, usize)| {
-                i.2 == reg && (i.1.left() - b.left()).abs() < px(1.) && (i.1.right() - b.right()).abs() < px(1.)
+                i.2 == reg && (i.1.left() - b.left()).abs() < px(4.) && (i.1.right() - b.right()).abs() < px(4.)
             };
             let rows = n.items.iter().filter(same).count() > 1;
             let line =
                 n.items.iter().filter(|i| if rows { same(i) } else { i.2 == reg && i.1.left() < b.right() && b.left() < i.1.right() });
             let moved = n.items.iter().find(|i| i.0 == key).is_none_or(|i| i.1 != b);
             let end = matches!(dir, Dir::Home | Dir::End) || !moved;
-            let seen = line.filter(|i| end || overlap(&i.1, &mask));
-            let to = if end {
-                seen.max_by(|x, y| (x.1.top() * dir.sign() as f32).partial_cmp(&(y.1.top() * dir.sign() as f32)).unwrap())
-            } else {
-                seen.min_by(|x, y| f32::from((x.1.top() - b.top()).abs()).total_cmp(&f32::from((y.1.top() - b.top()).abs())))
+            // 並びの端（End・送りきった）か、送った後に画面の上の同じ高さにある物。真下・真上に無ければ land へ
+            let score = |i: &(u64, Bounds<Pixels>, usize)| {
+                if end {
+                    -f32::from(i.1.top()) * dir.sign() as f32
+                } else {
+                    f32::from((i.1.top() - b.top()).abs())
+                }
             };
-            if let Some(t) = to {
-                put(&n.root, t.0, n.b, w, cx);
+            let near = |x: &&(u64, Bounds<Pixels>, usize), y: &&(u64, Bounds<Pixels>, usize)| score(x).total_cmp(&score(y));
+            let seen = |i: &&(u64, Bounds<Pixels>, usize)| overlap(&i.1, &mask);
+            let to = line.filter(|i| end || seen(i)).min_by(near);
+            match to {
+                Some(t) => put(&n.root, t.0, n.b, w, cx),
+                None => land(&l, n, at, mask, dir, w, cx),
             }
             true
         }
@@ -742,7 +820,7 @@ pub fn go(dir: Dir, w: &mut Window, cx: &mut App) -> bool {
                 _ => (0.0, step * dir.sign() as f32),
             };
             // 横は、物が枠からはみ出しているときだけ（縦にだけ送る並びは、横のホイールも縦の送りに使ってしまう）
-            if !dir.sideways() || b.left() < mask.left() || b.right() > mask.right() {
+            if !dir.sideways() || spills(&b, &mask) {
                 wheel(w, cx, at, dx, dy);
             }
             let Some(n) = look() else { return false };

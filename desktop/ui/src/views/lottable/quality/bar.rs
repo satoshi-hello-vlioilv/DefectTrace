@@ -8,7 +8,7 @@ use super::super::vfilter::{self, is_text_op, no_value_op, op_group, op_label, r
 use super::*;
 use crate::keys::{KeySpot, Spot};
 use crate::widgets::{checkbox, select_box, select_list, select_opt, Tone};
-use gpui::{canvas, ElementId, StyleRefinement};
+use gpui::{canvas, ElementId, Focusable as _, StyleRefinement};
 
 pub(super) use super::{TEAL, TEAL_BG, TEAL_LINE};
 /// 帯の地
@@ -346,7 +346,8 @@ impl LotTable {
 
     // ================================================================ 1 段目
 
-    fn q_search_box(&self) -> Div {
+    fn q_search_box(&self, w: &Window, cx: &App) -> Div {
+        let typing = self.search.focus_handle(cx).is_focused(w);
         div()
             .flex()
             .flex_none()
@@ -357,7 +358,7 @@ impl LotTable {
             .pl(u(8.))
             .rounded(u(6.))
             .border_1()
-            .border_color(rgb(pal::EDIT_LINE))
+            .border_color(rgb(if typing { pal::ACC } else { pal::EDIT_LINE }))
             .bg(rgb(pal::PANE))
             .child(div().flex_none().text_color(rgb(pal::SUB)).text_size(u(fs::SM)).child("🔍"))
             .child(div().flex_1().min_w_0().child(crate::widgets::field(&self.search, Input::new(&self.search).appearance(false))))
@@ -756,7 +757,7 @@ impl LotTable {
             .flex_wrap()
             .items_center()
             .gap(u(8.))
-            .child(self.q_search_box())
+            .child(self.q_search_box(window, cx))
             .child(self.q_preset_btn(cx))
             .child(self.q_cond_btn(cx))
             .child(self.q_adhoc_btn(cx))

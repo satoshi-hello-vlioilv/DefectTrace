@@ -86,7 +86,8 @@ enum Side {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Pop {
     Head(usize),
-    New,
+    /// 「＋ 新しい変換表」の小窓（true = まだ 1 つも無い所の案内のボタンから）
+    New(bool),
 }
 
 #[derive(Default)]

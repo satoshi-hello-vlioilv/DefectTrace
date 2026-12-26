@@ -619,7 +619,7 @@ impl MainView {
         }
         if typing.is_some() {
             return match keys::zone().as_deref() {
-                Some("tree") => format!("↑↓ ロットの木へ / Enter 1 件なら開く・ほかの日からも探す / {back}"),
+                Some("tree") => format!("↓ ロットの木へ / Enter 1 件なら開く・ほかの日からも探す / {back}"),
                 Some("img") => format!("Enter 所見を残す / ↑↓ 上下の画像へ（書いた字は残ります） / {back}"),
                 Some(_) => format!("↑↓ この欄を動く / {back}"),
                 None => format!("↑↓ 下の並びへ / {back}"),
@@ -633,24 +633,23 @@ impl MainView {
             None => {}
         }
         let done = crate::views::lotnav::done_label(cx);
-        let grouped = "↑↓ 行を選ぶ / ←→ 横に送る / Enter まとまりを開閉・行ならロットを開く / 見出しを押す 並べ替え";
+        // 表の行: 横に送れるほど広い表だけ、← → を案内する
+        let rows = |rest: &str| format!("↑↓ 行を選ぶ / {}{rest}", if keys::wide() { "←→ 横に送る / " } else { "" });
+        let grouped = || rows("Enter まとまりを開閉・行ならロットを開く / 見出しを押す 並べ替え");
         let lots = format!("Ctrl+↑↓ 前後のロット / Ctrl+Enter {done}");
         match (mode, view) {
             (Mode::Calc, _) => "↑↓←→ 欄を選ぶ / Enter 直す（直している間は Enter で下の行へ） / Ctrl+K 画像を見るへ".into(),
-            (Mode::Quality, _) if self.views.quality.read(cx).grouped() => grouped.into(),
-            (Mode::Work, _) if self.views.work.read(cx).grouped() => grouped.into(),
+            (Mode::Quality, _) if self.views.quality.read(cx).grouped() => grouped(),
+            (Mode::Work, _) if self.views.work.read(cx).grouped() => grouped(),
             (Mode::Table, _) if self.views.lot_table.read(cx).grouped() && self.views.lot_table.read(cx).look_as == LookAs::Table => {
-                grouped.into()
+                grouped()
             }
-            (Mode::Quality | Mode::Work, _) => {
-                "↑↓ 行を選ぶ / ←→ 横に送る / Enter そのロットの計算へ / 見出しを押す 並べ替え・右押し 絞る".into()
-            }
+            (Mode::Quality | Mode::Work, _) => rows("Enter そのロットの計算へ / 見出しを押す 並べ替え・右押し 絞る"),
             (Mode::Table, _) => match self.views.lot_table.read(cx).look_as {
-                LookAs::Table => "↑↓ 行を選ぶ / ←→ 横に送る / Enter そのロットを開く / 見出しを押す 並べ替え / Ctrl+K 計算",
-                LookAs::Flow => "↑↓ 行を選ぶ / Enter そのロットを開く / 設備の札を押す その設備で絞る / Ctrl+K 計算",
-                _ => "↑↓←→ 送る・選ぶ / 図を押す そのロットを開く / 左の木で範囲を選ぶ / Ctrl+K 計算",
-            }
-            .into(),
+                LookAs::Table => rows("Enter そのロットを開く / 見出しを押す 並べ替え / Ctrl+K 計算"),
+                LookAs::Flow => rows("Enter そのロットを開く / 設備の札を押す その設備で絞る / Ctrl+K 計算"),
+                _ => "↑↓←→ 送る・選ぶ / 図を押す そのロットを開く / 左の木で範囲を選ぶ / Ctrl+K 計算".into(),
+            },
             (_, View::Map) => format!("↑↓←→ 近い欠陥へ / Enter 拡大 / {lots}"),
             (_, View::Pairs) => format!("↑↓ 候補を選ぶ / Enter 並べて見る / {lots}"),
             (_, View::Pitch) => format!("↑↓ 候補 / ←→ その中の欠陥 / Enter 拡大 / {lots}"),
