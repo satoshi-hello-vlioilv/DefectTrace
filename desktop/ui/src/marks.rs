@@ -256,7 +256,7 @@ impl Render for NoteBox {
                         .tooltip(tip("この画像の所見。カード・印刷・貼り付ける絵にも出ます（この PC だけに残ります）"))
                         .child("✎ 所見"),
                 )
-                .child(div().flex_1().min_w_0().child(Input::new(&self.input)))
+                .child(div().relative().flex_1().min_w_0().child(Input::new(&self.input)).child(crate::keys::typing(&self.input)))
         })
     }
 }

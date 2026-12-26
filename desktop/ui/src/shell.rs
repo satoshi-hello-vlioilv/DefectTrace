@@ -1,7 +1,7 @@
 //! 画面の枠組み（版 4.14 の index.html の骨組み）: 見出し帯・帯（ショートカット・促し）・窓の切り替え・欄とブロック・中央・下の状態・
 //! 重ねて出す窓。各部の中身は views の各ファイル。
 
-use crate::keys::{self, Dir, Go, Leave};
+use crate::keys::{self, Dir, Go, Leave, Typing};
 use crate::model::{model, Mode, ModelEvent, View};
 use crate::theme::{fs, mono_font, pal, u};
 use crate::views::layout::{layout_state, LayoutState};
@@ -58,7 +58,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("space", PressSpot, Some(KEYS_OUTSIDE_INPUT)),
     ]);
     cx.bind_keys([
-        KeyBinding::new("enter", OpenViewer, Some("DtMain")),
+        // 打っている欄の Enter は、その欄の物（所見を残す・木から探す など）
+        KeyBinding::new("enter", OpenViewer, Some(KEYS_OUTSIDE_INPUT)),
         KeyBinding::new("escape", CloseTop, Some("DtMain")),
         KeyBinding::new("ctrl-f", FindItems, Some("DtMain")),
         // 計算の画面を開く・画像を見るへ戻る（切り替えの字の説明と、下の案内の行に出す）
@@ -113,11 +114,14 @@ impl MainView {
         window.focus(&focus, cx);
         // 打っていた欄が小窓ごと消えても、キーは画面が受ける
         cx.on_focus_lost(window, |me, w, cx| w.focus(&me.focus, cx)).detach();
-        // ロットを開いた・画面を替えたら、矢印は中央（画像・表）が受ける
-        cx.subscribe(&m, |_, _, e: &ModelEvent, _| {
-            if matches!(e, ModelEvent::ViewChanged | ModelEvent::LotOpened) {
+        // ロットを開いた・画面を替えたら、矢印は中央（画像・表）が受ける。
+        // キーで動かしている木・打っている欄から開いたときは、続けて次のロットを選べるように、そこに残す（Esc で画像へ）
+        cx.subscribe(&m, |_, _, e: &ModelEvent, _| match e {
+            ModelEvent::LotOpened if keys::marked() || keys::typing_now().is_some() => {}
+            ModelEvent::ViewChanged | ModelEvent::LotOpened => {
                 keys::set_zone(None);
             }
+            _ => {}
         })
         .detach();
         MainView { focus, views, layout, resize: None, ready: false, col_h: Default::default() }
@@ -594,15 +598,26 @@ impl MainView {
     }
 
     /// 下の案内: いま矢印が何を動かすか（押した欄・中央の画面ごと）を先に、続けて、ほかのキー。
-    fn key_hint(&self, cx: &App) -> String {
+    fn key_hint(&self, typing: Option<Typing>, cx: &App) -> String {
         use crate::views::lottable::LookAs;
         let (mode, view) = (model(cx).read(cx).mode, model(cx).read(cx).view);
-        if keys::modal_open() {
-            return "↑↓←→ 選ぶ / Enter 押す / Esc 閉じる".into();
+        match (typing, keys::modal_open()) {
+            (Some(Typing::Lines), true) => return "↑↓ 行を動く / Enter 次の行 / Esc 閉じる".into(),
+            (Some(Typing::Line), true) => return "↑↓ ほかの項目へ / Enter 決める / Esc 閉じる".into(),
+            (None, true) => return "↑↓←→ 選ぶ / Enter 押す / Esc 閉じる".into(),
+            _ => {}
         }
         let back = if mode == Mode::Images { "Esc 画像へ戻る" } else { "Esc 表へ戻る" };
+        if typing.is_some() && mode != Mode::Calc {
+            return match keys::zone().as_deref() {
+                Some("tree") => format!("↑↓ ロットの木へ / Enter 1 件なら開く・ほかの日からも探す / {back}"),
+                Some("img") => format!("Enter 所見を残す / ↑↓ 上下の画像へ（書いた字は残ります） / {back}"),
+                Some(_) => format!("Enter 決める / ↑↓ この欄を動く / {back}"),
+                None => format!("Enter 決める / ↑↓ 下の並びへ / {back}"),
+            };
+        }
         match keys::zone().as_deref() {
-            Some("tree") => return format!("↑↓ ロットの木を動く / → 開く / ← たたむ / Enter 開く / {back}"),
+            Some("tree") => return format!("↑↓ ロットの木を動く / → 広げる / ← たたむ / Enter 開く / {back}"),
             Some("map") if mode == Mode::Images && view == View::Grid => return format!("↑↓←→ 近い欠陥へ / Enter 拡大 / {back}"),
             Some(_) if keys::zone_only_scrolls() => return format!("↑↓ この欄を送る / ←→ 画像を送る / {back}"),
             Some(_) => return format!("↑↓←→ この欄を動く / Enter 押す / {back}"),
@@ -624,13 +639,16 @@ impl MainView {
             (_, View::Map) => format!("↑↓←→ 近い欠陥へ / Enter 拡大 / {lots}"),
             (_, View::Pairs) => format!("↑↓ 候補を選ぶ / Enter 並べて見る / {lots}"),
             (_, View::Pitch) => format!("↑↓ 候補 / ←→ その中の欠陥 / Enter 拡大 / {lots}"),
-            (_, View::Compare) => format!("↑↓ 行を選ぶ / Enter 押す / {lots}"),
-            _ => format!("↑↓←→ 画像を選ぶ（Shift 続けて選ぶ） / Enter 拡大 / {lots} / Ctrl+C コピー / Ctrl+P 印刷"),
+            (_, View::Compare) => format!("↑↓ 行を選ぶ / {lots}"),
+            _ => format!("↑↓←→ 画像を選ぶ（Shift 続けて選ぶ） / Enter 拡大 / {lots} / Ctrl+C コピー / Ctrl+P 印刷 / Ctrl+K 計算"),
         }
     }
 
     /// いま方向キーを受けている所の名前（下の案内の頭に出す）。
-    fn receiver(&self, cx: &App) -> (&'static str, bool) {
+    fn receiver(&self, typing: Option<Typing>, cx: &App) -> (&'static str, bool) {
+        if typing.is_some() {
+            return ("字を打つ欄", true);
+        }
         if keys::modal_open() {
             return ("窓", true);
         }
@@ -651,6 +669,7 @@ impl MainView {
     }
 
     fn footer(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let typing = keys::typing_now();
         let m = model(cx).read(cx);
         div()
             .flex()
@@ -664,7 +683,7 @@ impl MainView {
             .border_color(rgb(pal::LINE))
             .text_size(u(fs::SM))
             .child(div().text_color(if m.status_err { rgb(pal::NG) } else { rgb(pal::TXT) }).child(m.status.clone()))
-            .child(hint_line(self.receiver(cx), &self.key_hint(cx)))
+            .child(hint_line(self.receiver(typing, cx), &self.key_hint(typing, cx)))
     }
 }
 
@@ -812,10 +831,13 @@ impl Render for MainView {
                 });
             }))
             .on_action(cx.listener(|_, _: &OpenViewer, w, cx| w.defer(cx, enter)))
-            .on_action(cx.listener(|_, _: &CloseTop, w, cx| {
-                w.defer(cx, |w, cx| {
-                    // 小窓 → 窓 → 押した欄（中央へ戻す）
-                    if !keys::escape(w, cx) && !close_top(w, cx) && keys::set_zone(None) {
+            .on_action(cx.listener(|me, _: &CloseTop, w, cx| {
+                let main = me.focus.clone();
+                w.defer(cx, move |w, cx| {
+                    // 小窓 → 窓 → 打っている欄・押した欄（中央へ戻す）
+                    if !keys::escape(w, cx) && !close_top(w, cx) {
+                        keys::set_zone(None);
+                        w.focus(&main, cx);
                         w.refresh();
                     }
                 })

@@ -262,11 +262,32 @@ const FLOWS: &[Flow] = &[
         ok: |cx, s| state(cx).lot != s.lot,
     },
     Flow {
+        name: "木から Enter で開いた後も、↑ は木を動く（続けて次のロットを選べる）",
+        scene: "lot",
+        steps: &[T(60., 262.), K("down"), K("enter"), K("up")],
+        want: "木に印が残る",
+        ok: |cx, s| state(cx).lot != s.lot && dt_ui::keys::zone().as_deref() == Some("tree") && dt_ui::keys::marked(),
+    },
+    Flow {
         name: "木の行を押してすぐ Enter を押しても、画像の拡大は開かない（木の行に効く）",
         scene: "lot",
         steps: &[T(60., 320.), K("enter")],
         want: "拡大は開かない・木がキーを受けている",
         ok: |cx, _| !viewer(cx) && dt_ui::keys::zone().as_deref() == Some("tree") && dt_ui::keys::marked(),
+    },
+    Flow {
+        name: "探す欄で打って Enter を押しても、画像の拡大は開かない",
+        scene: "lot",
+        steps: &[T(60., 247.), K("2"), K("6"), K("enter")],
+        want: "拡大は開かない",
+        ok: |cx, _| !viewer(cx),
+    },
+    Flow {
+        name: "所見を打って Enter を押しても、画像の拡大は開かない・Esc の後の ↓ は画像へ",
+        scene: "lot",
+        steps: &[T(1500., 153.), K("a"), K("enter"), K("escape"), K("down")],
+        want: "6 枚目・拡大は開いていない",
+        ok: |cx, _| state(cx).cur == Some(5) && !viewer(cx),
     },
     Flow {
         name: "木の行を押してすぐ ← で親の行へ",

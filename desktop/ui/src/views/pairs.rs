@@ -1124,7 +1124,8 @@ impl PairViewer {
                         .text_size(u(fs::MD))
                         .child(div().flex().items_baseline().gap(u(4.)).child("転写距離（長さ差）").child(big(sgn(c.dy, 2))).child("m"))
                         .child(div().flex().items_baseline().gap(u(4.)).child("幅差").child(big(sgn(c.dx, 2))).child("mm"))
-                        .child(format!("{}No.{} の候補 {}件中 {}件目", parts::side_name(&base.side, cx), base.no, g.cands.len(), ci + 1)),
+                        .child(format!("{}No.{} の候補 {}件中 {}件目", parts::side_name(&base.side, cx), base.no, g.cands.len(), ci + 1))
+                        .child(div().text_size(u(fs::SM)).child("↑↓←→＝前後の候補・Esc＝閉じる")),
                 )
                 .child(
                     div()

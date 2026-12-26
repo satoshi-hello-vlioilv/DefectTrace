@@ -11,7 +11,7 @@
 use crate::theme::pal;
 use gpui::prelude::*;
 use gpui::{
-    canvas, div, point, px, quad, rgb, Action, App, Bounds, ElementId, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
+    canvas, div, point, px, quad, rgb, Action, App, Bounds, ElementId, Focusable, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, Pixels, PlatformInput, Point, ScrollDelta, ScrollEvent, ScrollHandle, SharedString, TouchPhase, Window,
 };
 use std::cell::RefCell;
@@ -141,6 +141,28 @@ impl Region {
     }
 }
 
+/// 字を打っている欄の種類。
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Typing {
+    /// 1 行の欄
+    Line,
+    /// 複数行の欄（↑ ↓ は行の間の動き）
+    Lines,
+}
+
+impl Typing {
+    fn read(w: &Window) -> Option<Typing> {
+        let on = w.context_stack();
+        let has = |k: &str| on.iter().any(|c| c.contains(k));
+        has("Input").then(|| if has("DtKeep") { Typing::Lines } else { Typing::Line })
+    }
+}
+
+/// いま字を打っている欄の種類（打っていなければ None）。
+pub fn typing_now() -> Option<Typing> {
+    with(|s| s.kind)
+}
+
 #[derive(Default)]
 struct State {
     items: Vec<Item>,
@@ -153,6 +175,10 @@ struct State {
     show: bool,
     /// 最後に押した所と、その枠
     at: Option<(Point<Pixels>, SharedString)>,
+    /// 字を打っている欄のある枠（下の案内と、欄の青い線がついていく）
+    typing: Option<SharedString>,
+    /// 打っている欄の種類（描き終えた画面から読む）
+    kind: Option<Typing>,
     /// 自分で流したマウスの出来事（人が押したとみなさない）
     synth: bool,
 }
@@ -175,12 +201,20 @@ fn cover(paint: impl FnOnce(Bounds<Pixels>, &mut Window, &mut App) + 'static) ->
 /// 描き始め（画面のいちばん初めに置く）: 前のこまの届けを捨てる。無くなった小窓の印も忘れる。
 pub fn begin() -> impl IntoElement {
     cover(|_, w, cx| {
-        // 窓・小窓が開いた・閉じたら、下の案内を描き直す（枠の届けは、描き終えてそろう）
-        let was = modal_open();
+        // 窓・小窓が開いた・閉じた・打つ欄が替わったら、下の案内と欄の線を描き直す（枠の届けは、描き終えてそろう）
+        let was = (modal_open(), with(|s| s.typing.take()), typing_now());
         w.defer(cx, move |w, _| {
-            if was != modal_open() {
-                w.refresh();
+            let kind = Typing::read(w);
+            let now = (modal_open(), with(|s| s.typing.clone()), kind);
+            with(|s| s.kind = kind);
+            if was == now {
+                return;
             }
+            // Tab や Enter で打つ欄へ移ったときも、その欄が受けている物として見せる
+            if let (false, Some(at), _) = &now {
+                with(|s| s.zone = Some(at.clone()).filter(|z| z != CENTER));
+            }
+            w.refresh();
         });
         with(|s| {
             let State { regions, cur, items, .. } = s;
@@ -194,6 +228,19 @@ pub fn begin() -> impl IntoElement {
 fn region(id: impl Into<SharedString>, modal: bool, scroll: Option<ScrollHandle>, close: Option<Run>) -> impl IntoElement {
     let id = id.into();
     cover(move |b, _, _| with(|s| s.regions.push(Region { id, b, modal, scroll, close })))
+}
+
+/// 字を打つ欄の目印（欄を包む入れ物の子に置く）: 打っている間、この欄のある枠がキーを受けている物とする。
+pub fn typing(st: &gpui::Entity<gpui_component::input::InputState>) -> impl IntoElement {
+    let st = st.clone();
+    cover(move |b, w, cx| {
+        if st.read(cx).focus_handle(cx).is_focused(w) {
+            with(|s| {
+                let r = s.regions.iter().rposition(|r| r.b.contains(&b.center()));
+                s.typing = r.map(|r| s.regions[root_of(s, r)].id.clone());
+            })
+        }
+    })
 }
 
 /// 欄の枠（送らない入れ物の、いちばん初めの子に置く）。

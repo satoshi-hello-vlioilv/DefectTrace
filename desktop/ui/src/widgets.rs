@@ -276,7 +276,7 @@ pub fn checkbox(id: impl Into<ElementId>, on: Option<bool>) -> Stateful<Div> {
 pub fn field(st: &Entity<InputState>, input: impl IntoElement) -> Div {
     let to = st.clone();
     let spot = Spot::default().typed().run(move |w, cx| to.update(cx, |s, cx| s.focus(w, cx)));
-    div().child(input).key_spot(("field", st.entity_id()), spot)
+    div().relative().child(input).child(crate::keys::typing(st)).key_spot(("field", st.entity_id()), spot)
 }
 
 /// チェックの印だけ（行ごと押せる所の中に置く。方向キーは行が受ける）。

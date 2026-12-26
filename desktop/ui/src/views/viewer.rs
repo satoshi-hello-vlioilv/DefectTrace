@@ -491,7 +491,7 @@ impl Viewer {
                     .flex_none()
                     .text_color(rgb(dark::HELP))
                     .text_size(u(fs::SM))
-                    .child("📏 ドラッグ＝線・Shift＋ドラッグ＝枠・右クリック＝消す"),
+                    .child("📏 ドラッグ＝線・Shift＋ドラッグ＝枠・右クリック＝消す・↑↓←→＝前後の画像・Esc＝閉じる"),
             )
             .children(v.as_ref().map(|v| {
                 div()

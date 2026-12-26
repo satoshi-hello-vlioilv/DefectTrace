@@ -673,7 +673,13 @@ impl ClassifyView {
         let gid = g.id.clone();
         let editing = self.edit.as_ref().filter(|(id, _)| *id == g.id).map(|(_, st)| st.clone());
         let name: AnyElement = match editing {
-            Some(st) => Input::new(&st).text_size(u(fs::MD)).flex_1().min_w(u(NAME_MIN)).into_any_element(),
+            Some(st) => div()
+                .relative()
+                .flex_1()
+                .min_w(u(NAME_MIN))
+                .child(Input::new(&st).text_size(u(fs::MD)))
+                .child(crate::keys::typing(&st))
+                .into_any_element(),
             None => {
                 let gid2 = gid.clone();
                 div()
