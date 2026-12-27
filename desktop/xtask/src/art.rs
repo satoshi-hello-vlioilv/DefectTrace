@@ -43,6 +43,21 @@ pub fn circle(x: f32, y: f32, c: [f32; 2], r: f32) -> f32 {
     (x - c[0]).hypot(y - c[1]) - r
 }
 
+/// 楕円（縁の近くで正しい距離に近い）。
+pub fn ellipse(x: f32, y: f32, c: [f32; 2], r: [f32; 2]) -> f32 {
+    ((x - c[0]) / r[0]).hypot((y - c[1]) / r[1]) * r[0].min(r[1]) - r[0].min(r[1])
+}
+
+/// へこみの無い多角形（右回り）。
+pub fn polygon(x: f32, y: f32, p: &[[f32; 2]]) -> f32 {
+    let side = |k: usize| {
+        let (a, b) = (p[k], p[(k + 1) % p.len()]);
+        let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+        ((y - a[1]) * -dx + (x - a[0]) * dy) / dx.hypot(dy)
+    };
+    (0..p.len()).map(side).fold(f32::MIN, f32::max)
+}
+
 /// 線分までの距離。
 fn to_segment(x: f32, y: f32, a: [f32; 2], b: [f32; 2]) -> f32 {
     let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
@@ -81,6 +96,27 @@ pub fn grain(v: f32, seed: i32) -> f32 {
     let i = v.floor();
     let f = smooth(0.0, 1.0, v - i);
     noise(i as i32, seed) * (1.0 - f) + noise(i as i32 + 1, seed) * f
+}
+
+/// アルミニウム板のロール目（-1〜1。0 が平ら）。圧延の油がつぶれて残した細かなくぼみ（オイルピット）が、進む向きに伸びて並ぶ。
+/// 鋼板のヘアラインのように端から端まで通る筋ではなく、短く途切れる。使う所で、ごく薄く掛ける。
+/// across: 板の幅の向き・along: 進む向き（どちらも板の幅の半分を 1 とする）
+pub fn roll_marks(across: f32, along: f32) -> f32 {
+    let layer = |wide: f32, long: f32, seed: i32| {
+        let u = across * wide + 500.0;
+        let col = |i: f32| grain(along * long + 60.0 * noise(i as i32, seed), seed * 4096 + i as i32);
+        col(u.floor()) + (col(u.floor() + 1.0) - col(u.floor())) * smooth(0.0, 1.0, u.fract())
+    };
+    (layer(26.0, 1.3, 1) * 0.40 + layer(62.0, 2.6, 2) * 0.35 + layer(130.0, 5.0, 3) * 0.25) * 2.0 - 1.0
+}
+
+/// 汚れの濃さ（0〜1）: 板の進む向きに伸びた紡錘形（圧延で付いた物は伸びる）。真ん中が濃く、両脇はやわらかく、先端と後端は板へ溶けて消える。
+/// p・half は幅の向き・進む向きの順
+pub fn stain(p: [f32; 2], half: [f32; 2]) -> f32 {
+    let t = (p[1] / half[1]).clamp(-1.0, 1.0);
+    let body = 1.0 - t * t;
+    let cloud = 0.80 + 0.20 * grain(p[1] / half[1] * 3.0 + 9.0, 4);
+    fall(p[0].abs(), half[0] * (0.35 + 0.65 * body)) * body * body * cloud
 }
 
 pub struct Art {

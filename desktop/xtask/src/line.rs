@@ -184,7 +184,7 @@ impl Shape {
     }
 }
 
-/// 板の上の欠陥（x・z・x の半分の長さ・z の半分の幅）。幅が狭い物はキズ、同じくらいの物は穴
+/// 板の上の欠陥（進む向きに伸びた汚れ。真ん中の x・z と、長さ〈x〉・幅〈z〉の半分）
 #[derive(Clone, Copy)]
 pub struct Spot {
     pub at: [f32; 2],
@@ -321,11 +321,12 @@ impl Scene<'_> {
         (to > 0.0 && seen(to) && on(to)[0].abs() >= self.wrap.apart).then_some(to)
     }
 
-    /// 板の面。圧延の筋・映り込み・照明・欠陥・検査済みの印
+    /// 板の面。ロール目・映り込み・照明・欠陥・検査済みの印
     fn strip(&self, p: V, d: V) -> Rgb {
         let (x, z) = (p[0], p[2]);
         let cell = |a: f32, b: f32| noise((x * a).floor() as i32, (z * b).floor() as i32);
-        let g = grain(z * 46.0 + 300.0, 1) * 0.5 + grain(z * 140.0 + 700.0, 2) * 0.3 + cell(150.0, 420.0) * 0.2;
+        // ロール目はごく薄い（アルミニウムは、鋼板のような強いヘアラインにならない）
+        let g = 0.5 + 0.26 * roll_marks(z / W, x / W);
         let n = unit([-self.wrap.at(x).1, 1.0, 0.0]);
         let facing = dot(d, n);
         if facing > 0.0 {
@@ -333,7 +334,7 @@ impl Scene<'_> {
         }
         let mirror = sub(d, mul(n, 2.0 * facing));
         let mut c = lit(mul(hex(0xb4c4cf), 0.18 + 0.22 * g), sky(mirror), 0.42 + 0.30 * g);
-        // 物の映り込み（筋の向きにぼける: 少しずつ向きを変えて混ぜる）
+        // 物の映り込み（ロール目の向きにぼける: 少しずつ向きを変えて混ぜる）
         let jitter = cell(913.0, 877.0);
         for n in 0..6 {
             let j = ((n as f32 + jitter) / 6.0 - 0.5) * 0.17;
@@ -341,7 +342,9 @@ impl Scene<'_> {
             // 映すのは外箱と照明だけ（板を挟むロールは、撮る所に映らない置き方をしている）。照明の像は弱く（2 本目の線に見えない）
             if let Some((h, m)) = self.nearest(p, r).filter(|(_, m)| matches!(m, Mat::Body | Mat::Lamp(_))) {
                 let k = if matches!(m, Mat::Lamp(_)) { 0.05 } else { 0.17 };
-                c = mix(c, self.solid(&h, m, r), k * fall(h.t, 2.6));
+                // 映る物の端は、板の上に直線の境目を作らないよう薄れさせる
+                let end = smooth(W + 0.10, W - 0.70, h.p[2].abs());
+                c = mix(c, self.solid(&h, m, r), k * end * fall(h.t, 2.6));
             }
         }
         // 両脇のロールが触れる所の影
@@ -352,19 +355,10 @@ impl Scene<'_> {
         let done = smooth(-0.01, 0.01, x);
         for s in self.spots {
             let (dx, dz) = (x - s.at[0], z - s.at[1]);
-            let hole = s.half[1] > s.half[0] * 0.5;
-            let q = if hole {
-                (dx / s.half[0]).hypot(dz / s.half[1])
-            } else {
-                (dx / s.half[0]).abs().max(((dz - 0.02 * (dx * 9.0).sin()) / s.half[1]).abs())
-            };
-            c = mix(c, hex(0x0b1a26), 0.80 * smooth(1.25, 0.65, q));
-            if hole {
-                c = lit(c, [0.8, 0.9, 1.0], 0.25 * smooth(0.45, 0.0, (q - 1.15).abs()));
-            }
+            c = mix(c, hex(0x0b1a26), 0.62 * stain([dz, dx], [s.half[1], s.half[0]]));
             if x > 0.0 {
                 // 見つけた欠陥の枠（四隅のかぎ）
-                let (hx, hz) = (s.half[0] + 0.10, s.half[1].max(0.05) + 0.09);
+                let (hx, hz) = (s.half[0] + 0.10, s.half[1] + 0.098);
                 let (ax, az) = (dx.abs(), dz.abs());
                 let on = |v: f32, h: f32| (v - h).abs() < 0.011;
                 if ax < hx + 0.011 && az < hz + 0.011 {
@@ -378,7 +372,7 @@ impl Scene<'_> {
         if x > 0.0 {
             // 位置を測ってある印の升目
             let line = |v: f32| 1.0 - smooth(0.0, 0.012, ((v * 4.0 + 200.0).fract() - 0.5).abs() / 4.0);
-            c = lit(c, DONE, done * (0.035 + 0.10 * line(x).max(line(z))));
+            c = lit(c, DONE, done * (0.035 + 0.055 * line(x).max(line(z))));
         }
         c
     }
