@@ -43,11 +43,11 @@ pub fn circle(x: f32, y: f32, c: [f32; 2], r: f32) -> f32 {
     (x - c[0]).hypot(y - c[1]) - r
 }
 
-/// 線分までの距離と、線分の上の置き場（0〜1）。
-fn on_segment(x: f32, y: f32, a: [f32; 2], b: [f32; 2]) -> (f32, f32) {
+/// 線分までの距離。
+fn to_segment(x: f32, y: f32, a: [f32; 2], b: [f32; 2]) -> f32 {
     let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
     let h = (((x - a[0]) * dx + (y - a[1]) * dy) / (dx * dx + dy * dy).max(1e-12)).clamp(0.0, 1.0);
-    ((x - a[0] - dx * h).hypot(y - a[1] - dy * h), h)
+    (x - a[0] - dx * h).hypot(y - a[1] - dy * h)
 }
 
 /// 円弧の点（度。0 が右・90 が下。n 本の線分に分ける）。
@@ -59,41 +59,12 @@ pub fn arc(c: [f32; 2], r: f32, from: f32, to: f32, n: usize) -> impl Iterator<I
 }
 
 /// 折れ線（曲線は細かく分けた物）。
-pub struct Path {
-    pts: Vec<[f32; 2]>,
-    /// 始まりから各点までの道のり
-    len: Vec<f32>,
-}
-
-/// 場所から見た折れ線: いちばん近い所までの距離・道のり（0〜1）・進む向きの左右（左が負）を付けた距離
-#[derive(Clone, Copy)]
-pub struct Near {
-    pub d: f32,
-    pub t: f32,
-    pub side: f32,
-}
+pub struct Path(pub Vec<[f32; 2]>);
 
 impl Path {
-    pub fn new(pts: Vec<[f32; 2]>) -> Path {
-        let mut len = vec![0.0];
-        for w in pts.windows(2) {
-            len.push(len[len.len() - 1] + (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]));
-        }
-        Path { pts, len }
-    }
-
-    pub fn near(&self, x: f32, y: f32) -> Near {
-        let (mut best, mut at) = (f32::MAX, (0, 0.0));
-        for (k, w) in self.pts.windows(2).enumerate() {
-            let (d, h) = on_segment(x, y, w[0], w[1]);
-            if d < best {
-                (best, at) = (d, (k, h));
-            }
-        }
-        let (k, h) = at;
-        let (a, b) = (self.pts[k], self.pts[k + 1]);
-        let cross = (b[0] - a[0]) * (y - a[1]) - (b[1] - a[1]) * (x - a[0]);
-        Near { d: best, t: (self.len[k] + (self.len[k + 1] - self.len[k]) * h) / self.len[self.len.len() - 1], side: best.copysign(cross) }
+    /// いちばん近い所までの距離。
+    pub fn dist(&self, x: f32, y: f32) -> f32 {
+        self.0.windows(2).map(|w| to_segment(x, y, w[0], w[1])).fold(f32::MAX, f32::min)
     }
 }
 
@@ -118,27 +89,6 @@ pub struct Art {
     /// 1 単位あたりの px
     pub s: f32,
     px: Vec<[f32; 4]>,
-}
-
-/// 格子の全部の点で先に求めた値（同じ折れ線への距離を、影・光・塗りで何度も求め直さない）。
-pub struct Field<T> {
-    w: usize,
-    h: usize,
-    s: f32,
-    v: Vec<T>,
-}
-
-impl<T: Copy + Send + Sync> Field<T> {
-    pub fn new(like: &Art, zero: T, f: impl Fn(f32, f32) -> T + Sync) -> Field<T> {
-        let mut v = vec![zero; like.w * like.h];
-        rows(&mut v, like.w, like.s, |x, y, p| *p = f(x, y));
-        Field { w: like.w, h: like.h, s: like.s, v }
-    }
-
-    pub fn at(&self, x: f32, y: f32) -> T {
-        let i = |v: f32, n: usize| ((v * self.s).max(0.0) as usize).min(n - 1);
-        self.v[i(y, self.h) * self.w + i(x, self.w)]
-    }
 }
 
 /// 全部の点に f(x, y, 点) を当てる（行を分けて同時に）。

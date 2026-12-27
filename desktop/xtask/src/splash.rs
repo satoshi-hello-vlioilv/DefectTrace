@@ -164,7 +164,7 @@ fn letters() -> (Vec<(bool, Path)>, f32) {
             'r' => vec![vec![[x, 0.32], [x, 1.0]], arc([x + 0.27, 0.59], 0.27, 180.0, 285.0, 16).collect()],
             _ => vec![arc([x + 0.34, 0.66], 0.34, 0.0, 360.0, 48).collect(), vec![[x + 0.68, 0.32], [x + 0.68, 1.0]]],
         };
-        out.extend(lines.into_iter().map(|p| (k >= 6, Path::new(p))));
+        out.extend(lines.into_iter().map(|p| (k >= 6, Path(p))));
         x += w + gap;
     }
     (out, x)
@@ -176,7 +176,7 @@ fn word(px: f32) -> Part {
     let (edge, half) = (0.06, 0.058);
     let mut a = Art::new(((w + 2.0 * edge) * px) as usize, ((1.0 + 2.0 * edge) * px) as usize, px);
     for (second, p) in lines {
-        a.paint(|x, y| p.near(x - edge, y - edge).d - half, |_, _| (if second { hex(0x7be6ea) } else { WHITE }, 1.0));
+        a.paint(|x, y| p.dist(x - edge, y - edge) - half, |_, _| (if second { hex(0x7be6ea) } else { WHITE }, 1.0));
     }
     part("word", &a, [0, 0, a.w, a.h], false)
 }
