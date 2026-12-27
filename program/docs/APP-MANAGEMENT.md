@@ -170,7 +170,7 @@ DefectTrace では: `desktop/src/access.rs`（決まり）、`desktop/ui/src/vie
 ```
 
 - ショートカットは各 PC の `app\` を指す（共有の exe を指していたら次の起動で直す）。作るかどうかは画面が尋ね、「今後たずねない」も選べる。
-- 起動画面は、窓が確かめた事実だけで進み具合（中身を探す → 新しい版を確かめる → 画面を開く）を言い、止まったら理由と次にすることを出す。
+- 起動画面は、窓が確かめた事実だけで進み具合（中身を探す → 新しい版を確かめる → 画面を開く）を言い、止まったらどの段で止まったか・次にすること・理由を出す。
 
 DefectTrace では: `desktop/src/update.rs`・`install.rs`・`main.rs`、確かめは `cargo xtask verify-update`（`desktop/xtask/src/verify.rs`）。
 
