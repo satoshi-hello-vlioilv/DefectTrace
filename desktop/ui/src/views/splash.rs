@@ -3,8 +3,8 @@
 //!
 //! 窓は裏の糸から `SplashState` を書き（step・fail・set_version）、画面は描き直すたび（33ms ごと）に読む。
 //! state: wait（まだ）・now（いま）・ok（済んだ）・warn（注意しつつ進む）・bad（止まった）。
-//! 絵は検査ライン（決め方の記録: program/tools/proposals/2026-12-27-splash.json）。鋼板が検査カメラの下をくぐって
-//! 手前へ流れ、線を越えた所から検査済みになって欠陥に枠が付く。板の先が、段が済むごとに次の区切りを越え、区切りの灯が
+//! 絵は検査ライン（決め方の記録: program/tools/proposals/2026-12-27-splash.json）。アルミニウム板が、
+//! ロールに沿った頂点を検査カメラに撮られながら手前へ流れ、線を越えた所から検査済みになって欠陥に枠が付く。板の先が、段が済むごとに次の区切りを越え、区切りの灯が
 //! 左の列の段と同じ印になる（済 ✓・いま ●・まだ ○・止まった ✕）。絵は作るとき xtask/src/splash.rs が描き、ここは重ねて動かすだけ。
 //! 止まったら、左の列はそのまま（どの段で止まったかが分かる）、右の白い面に「次にすること」を主に、理由は控えに（コピーできる）。
 
@@ -397,10 +397,10 @@ fn paint_line(fit: Fit, ground: Arc<RenderImage>, strip: Option<(Arc<RenderImage
     show(whole, whole, &ground, window);
     let Some((strip, head)) = strip else { return };
     // 目盛り k の、板の先の両端（画素）
+    let ends = |v: [f32; 4]| (fit.at(v[0], v[1]), fit.at(v[2], v[3]));
     let edge = |k: f32| {
         let (a, b) = (EDGES[k as usize], EDGES[(k as usize + 1).min(EDGES.len() - 1)]);
-        let v = [0, 1, 2, 3].map(|i| a[i] + (b[i] - a[i]) * k.fract());
-        (fit.at(v[0], v[1]), fit.at(v[2], v[3]))
+        ends([0, 1, 2, 3].map(|i| a[i] + (b[i] - a[i]) * k.fract()))
     };
     // 板の先は斜めなので、細い柱に分けて柱ごとの高さまで見せる（段は先の縁の線に隠れる）
     const COLUMN: f32 = 6.;
@@ -412,22 +412,21 @@ fn paint_line(fit: Fit, ground: Arc<RenderImage>, strip: Option<(Arc<RenderImage
         let down = y0 + (x + left + col / 2. - x0) * (y1 - y0) / (x1 - x0) - y;
         show(fit.bounds([x + left, y, col, down.round().clamp(0., h)]), fit.bounds([x, y, w, h]), &strip, window);
     }
-    let mut line = |k: f32, dy: f32, wide: f32, col: Hsla| {
-        let (a, b) = edge(k);
+    let mut line = |(a, b): ([f32; 2], [f32; 2]), wide: f32, col: Hsla| {
         let one = fit.unit();
         let mut p = PathBuilder::stroke(px(wide * one));
-        p.move_to(point(px(a[0] / fit.scale), px(a[1] / fit.scale + dy * one)));
-        p.line_to(point(px(b[0] / fit.scale), px(b[1] / fit.scale + dy * one)));
+        p.move_to(point(px(a[0] / fit.scale), px(a[1] / fit.scale)));
+        p.line_to(point(px(b[0] / fit.scale), px(b[1] / fit.scale)));
         if let Ok(p) = p.build() {
             window.paint_path(p, col);
         }
     };
     let breath = 0.5 - 0.5 * (t / 1.6 * std::f32::consts::TAU).cos();
     for w in [4., 10., 18.] {
-        line(0., -5., w, hsla(0xe8fdff, 0.16 * breath));
+        line(ends(SCAN), w, hsla(0xe8fdff, 0.16 * breath));
     }
     for (w, a) in [(20., 0.08), (12., 0.14), (5., 1.)] {
-        line(head, 0., w, hsla(c::MINT, a));
+        line(edge(head), w, hsla(c::MINT, a));
     }
 }
 

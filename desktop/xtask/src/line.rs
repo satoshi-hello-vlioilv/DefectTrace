@@ -1,6 +1,8 @@
-//! 検査ライン（流れる鋼板・検査カメラ・照明）を、光線をたどって立体で描く。起動画面の絵（splash.rs）が使う。
+//! 検査ライン（流れるアルミニウム板・検査カメラ・照明）を、光線をたどって立体で描く。起動画面の絵（splash.rs）が使う。
 //!
-//! 座標は x が板の進む向き・y が上・z が板の幅の向き。板は y = 0、幅は z = -W〜W（1 単位は板の幅の半分）。検査カメラが見る線は x = 0。
+//! 座標は x が板の進む向き・y が上・z が板の幅の向き（-W〜W。1 単位は板の幅の半分）。検査カメラが撮る線は x = 0・y = 0。
+//! 板はたわむので、3 本のロールで挟み、真ん中のロールに沿わせた頂点を撮る（Wrap）。見方は正反射: 撮る線に立てた垂線から、
+//! カメラと照明を反対の側へ同じ角度だけ倒す（Scene::angle。どちらも撮る線の真上に立てて組み、Rig::tilt で倒す）。
 //! 描けるのは箱と円柱と板だけ（検査機はこれで足りる）。映り込みは 1 回だけたどる。
 
 use crate::art::*;
@@ -30,10 +32,16 @@ fn lit(a: Rgb, light: Rgb, k: f32) -> Rgb {
     add(a, mul(light, k))
 }
 
+/// 撮る線（z の軸）を中心に、板の進む向きへ a（ラジアン）だけ倒す
+pub fn turn([x, y, z]: V, a: f32) -> V {
+    let (s, c) = a.sin_cos();
+    [x * c + y * s, y * c - x * s, z]
+}
+
 /// 板の幅の半分・板の厚み・床の高さ
 pub const W: f32 = 1.0;
-const THICK: f32 = 0.032;
-const FLOOR: f32 = -1.0;
+pub const THICK: f32 = 0.032;
+const FLOOR: f32 = -1.15;
 /// 照明の光の色・検査済みの色・欠陥の枠の色
 pub const LIGHT: Rgb = [0.72, 0.97, 1.0];
 const DONE: Rgb = hex(0x4fe0e6);
@@ -62,13 +70,65 @@ pub enum Mat {
     Lamp(Rgb),
 }
 
+/// 検査機の部品のまとまり。撮る線を中心に tilt だけ倒して置く（0 なら倒さない）
+pub struct Rig {
+    pub tilt: f32,
+    pub parts: Vec<(Shape, Mat)>,
+}
+
+/// 3 本のロールで挟んだ板の形。真ん中のロール（下）が板を持ち上げ、両脇のロール（上）が押さえる。板の上の面の高さを答える。
+#[derive(Clone, Copy)]
+pub struct Wrap {
+    /// 板の上の面で測った、真ん中と両脇のロールの半径
+    pub middle: f32,
+    pub side: f32,
+    /// 両脇のロールまでの x と、そこで板が下がる深さ
+    pub apart: f32,
+    pub drop: f32,
+}
+
+impl Wrap {
+    /// 板がロールに沿う角度（ラジアン）。両方のロールに接する線の傾き
+    pub fn hug(&self) -> f32 {
+        let r = self.middle + self.side;
+        let rise = r - self.drop;
+        self.apart.atan2(rise) - (r / self.apart.hypot(rise)).acos()
+    }
+
+    /// 板の上の面の高さと、傾き
+    pub fn at(&self, x: f32) -> (f32, f32) {
+        let (v, a) = (x.abs(), self.hug());
+        let near = self.apart - v;
+        let (y, k) = if v < self.middle * a.sin() {
+            let c = (self.middle * self.middle - v * v).sqrt();
+            (c - self.middle, -v / c)
+        } else if near <= 0.0 {
+            (-self.drop, 0.0)
+        } else if near < self.side * a.sin() {
+            let c = (self.side * self.side - near * near).sqrt();
+            (self.side - c - self.drop, -near / c)
+        } else {
+            (self.middle * (a.cos() - 1.0) - (v - self.middle * a.sin()) * a.tan(), -a.tan())
+        };
+        (y, k * x.signum())
+    }
+}
+
 /// 光線が当たった所
-struct Hit {
-    t: f32,
+pub struct Hit {
+    pub t: f32,
     p: V,
     n: V,
     /// 稜までの距離（稜の照りに使う）
     edge: f32,
+}
+
+impl Rig {
+    pub fn nearest(&self, o: V, d: V) -> Option<(Hit, Mat)> {
+        let (lo, ld) = if self.tilt == 0.0 { (o, d) } else { (turn(o, -self.tilt), turn(d, -self.tilt)) };
+        let (h, m) = self.parts.iter().filter_map(|(s, m)| s.hit(lo, ld).map(|h| (h, *m))).min_by(|a, b| a.0.t.total_cmp(&b.0.t))?;
+        Some((Hit { p: add(o, mul(d, h.t)), n: turn(h.n, self.tilt), ..h }, m))
+    }
 }
 
 impl Shape {
@@ -171,14 +231,22 @@ impl Eye {
 
 pub struct Scene<'a> {
     pub eye: Eye,
-    pub solids: Vec<(Shape, Mat)>,
+    pub rigs: [Rig; 3],
+    pub wrap: Wrap,
     pub spots: &'a [Spot],
     /// 板の始まりと先の x
     pub ends: [f32; 2],
-    /// カメラのレンズの z と高さ（見ている扇の形）
+    /// カメラを倒す角度（ラジアン）。照明は反対の側へ同じだけ倒れている（正反射）
+    pub angle: f32,
+    /// カメラのレンズの z と、撮る線からの遠さ（見ている扇の形）
     pub lens: (&'a [f32], f32),
-    /// 線状の照明の x・y（検査の線を斜めから照らす）
-    pub lamp: [f32; 2],
+    /// 線状の照明の、撮る線からの遠さ
+    pub lamp: f32,
+}
+
+/// n 台で板の幅を分けて撮るときの、1 台の視野の幅の半分（q: 撮る線 0 〜 レンズ 1）
+pub fn view(n: usize, q: f32) -> f32 {
+    0.03 + W / n as f32 * 1.02 * (1.0 - q)
 }
 
 /// 地（奥の藍の霧）。v は画面の上から下へ 0〜1
@@ -194,7 +262,7 @@ fn sky(d: V) -> Rgb {
 
 impl Scene<'_> {
     fn nearest(&self, o: V, d: V) -> Option<(Hit, Mat)> {
-        self.solids.iter().filter_map(|(s, m)| s.hit(o, d).map(|h| (h, *m))).min_by(|a, b| a.0.t.total_cmp(&b.0.t))
+        self.rigs.iter().filter_map(|r| r.nearest(o, d)).min_by(|a, b| a.0.t.total_cmp(&b.0.t))
     }
 
     fn solid(&self, h: &Hit, m: Mat, d: V) -> Rgb {
@@ -210,9 +278,47 @@ impl Scene<'_> {
             Mat::Coil => (hex(0x8ba7bc), 0.10 + 0.42 * key + 0.10 * grain(h.p[2] * 34.0, 3), 0.8, 0.60, 0.10),
             Mat::Body => (hex(0x86a3ba), 0.24 + 0.46 * key, 0.9, 0.34 + 0.5 * graze, 0.20 + 0.45 * key),
             Mat::Dark => (hex(0x31475c), 0.33 + 0.42 * key, 0.5, 0.18 + 0.4 * graze, 0.10 + 0.20 * key),
-            Mat::Roll(k) => (hex(0x8ea6b8), k * (0.12 + 0.40 * key + 0.05 * grain(h.p[2] * 60.0, 2)), 0.8, 0.55 * k, 0.10),
+            Mat::Roll(k) => (
+                hex(0x8ea6b8),
+                k * (0.09 + 0.30 * key + 0.05 * grain(h.p[2] * 60.0, 2) + 0.24 * h.n[2].abs()),
+                0.25,
+                0.36 * k,
+                0.10 + 0.30 * h.n[2].abs(),
+            ),
         };
         lit(lit(lit(mul(paint, base), sky(mirror), glass), LIGHT, spill * bounce), hex(0xd8f0ff), rim * edge)
+    }
+
+    /// 下を向く光線が、板の面に当たる所（t）
+    fn on_strip(&self, o: V, d: V) -> Option<f32> {
+        let level = |y: f32| (y - o[1]) / d[1];
+        let (from, to) = (level(0.0).max(0.0), level(-self.wrap.drop));
+        let on = |t: f32| add(o, mul(d, t));
+        let seen = |t: f32| on(t)[2].abs() < W && (self.ends[0]..self.ends[1]).contains(&on(t)[0]);
+        let (a, b) = (on(from)[0], on(to)[0]);
+        if a.min(b) < self.wrap.apart && a.max(b) > -self.wrap.apart {
+            // 山の所: 細かく進み、面をまたいだ所を挟んで探す
+            let above = |t: f32| on(t)[1] > self.wrap.at(on(t)[0]).0;
+            const N: usize = 40;
+            let mut last = (from, true);
+            for i in 1..N {
+                let t = from + (to - from) * i as f32 / N as f32;
+                let now = above(t);
+                if now != last.1 {
+                    let hit =
+                        (0..14).fold(
+                            [last.0, t],
+                            |[a, b], _| if above((a + b) / 2.0) == last.1 { [(a + b) / 2.0, b] } else { [a, (a + b) / 2.0] },
+                        )[1];
+                    if seen(hit) {
+                        return Some(hit);
+                    }
+                }
+                last = (t, now);
+            }
+        }
+        // 平らな所（山の下には板が無い）
+        (to > 0.0 && seen(to) && on(to)[0].abs() >= self.wrap.apart).then_some(to)
     }
 
     /// 板の面。圧延の筋・映り込み・照明・欠陥・検査済みの印
@@ -220,22 +326,28 @@ impl Scene<'_> {
         let (x, z) = (p[0], p[2]);
         let cell = |a: f32, b: f32| noise((x * a).floor() as i32, (z * b).floor() as i32);
         let g = grain(z * 46.0 + 300.0, 1) * 0.5 + grain(z * 140.0 + 700.0, 2) * 0.3 + cell(150.0, 420.0) * 0.2;
-        let mirror = [d[0], -d[1], d[2]];
-        let mut c = lit(mul(hex(0x9db8ca), 0.18 + 0.22 * g), sky(mirror), 0.42 + 0.30 * g);
+        let n = unit([-self.wrap.at(x).1, 1.0, 0.0]);
+        let facing = dot(d, n);
+        if facing > 0.0 {
+            return mul(hex(0x31475c), 0.35);
+        }
+        let mirror = sub(d, mul(n, 2.0 * facing));
+        let mut c = lit(mul(hex(0xb4c4cf), 0.18 + 0.22 * g), sky(mirror), 0.42 + 0.30 * g);
         // 物の映り込み（筋の向きにぼける: 少しずつ向きを変えて混ぜる）
         let jitter = cell(913.0, 877.0);
         for n in 0..6 {
             let j = ((n as f32 + jitter) / 6.0 - 0.5) * 0.17;
             let r = unit([mirror[0] + j * 0.4, (mirror[1] + j).max(0.01), mirror[2]]);
-            if let Some((h, m)) = self.nearest(p, r) {
-                // 照明そのものの像は弱く（板の上に 2 本目の線があるように見えない）
+            // 映すのは外箱と照明だけ（板を挟むロールは、撮る所に映らない置き方をしている）。照明の像は弱く（2 本目の線に見えない）
+            if let Some((h, m)) = self.nearest(p, r).filter(|(_, m)| matches!(m, Mat::Body | Mat::Lamp(_))) {
                 let k = if matches!(m, Mat::Lamp(_)) { 0.05 } else { 0.17 };
                 c = mix(c, self.solid(&h, m, r), k * fall(h.t, 2.6));
             }
         }
+        // 両脇のロールが触れる所の影
+        c = mul(c, 1.0 - 0.45 * fall((x.abs() - self.wrap.apart).abs() - 0.01, 0.13));
         // 照明のあたる帯と、カメラが見ている 1 本の線
-        let wide = if x * self.lamp[0] > 0.0 { 0.34 } else { 0.20 };
-        c = lit(c, LIGHT, 0.52 * (-(x / wide).powi(2)).exp() * (0.6 + 0.6 * g));
+        c = lit(c, LIGHT, 0.36 * (-(x / 0.17).powi(2)).exp() * (0.6 + 0.6 * g));
         c = lit(c, [1.0; 3], 1.25 * (-(x / 0.016).powi(2)).exp());
         let done = smooth(-0.01, 0.01, x);
         for s in self.spots {
@@ -283,12 +395,16 @@ impl Scene<'_> {
         };
         // こちらを向いた板の横の縁
         let t = (self.eye.side() - o[2]) / d[2];
-        if (-THICK..0.0).contains(&on(t)[1]) && (self.ends[0]..self.ends[1]).contains(&on(t)[0]) {
-            put(t, &|| if on(t)[0] > 0.0 { hex(0x7be6ea) } else { hex(0x9fc0d4) });
+        let top = self.wrap.at(on(t)[0]).0;
+        if (top - THICK..top).contains(&on(t)[1]) && (self.ends[0]..self.ends[1]).contains(&on(t)[0]) {
+            put(t, &|| match on(t)[0] {
+                x if x > self.wrap.apart => hex(0x7be6ea),
+                // 奥のロールの下へ入るほど暗い
+                x => mix(hex(0x9fc0d4), hex(0x142433), -x / 0.5),
+            });
         }
         if d[1] < -1e-5 {
-            let t = -o[1] / d[1];
-            if on(t)[2].abs() < W && (self.ends[0]..self.ends[1]).contains(&on(t)[0]) {
+            if let Some(t) = self.on_strip(o, d) {
                 put(t, &|| self.strip(on(t), d));
             }
             let t = (FLOOR - o[1]) / d[1];
@@ -300,25 +416,28 @@ impl Scene<'_> {
         }
         let solid = first.is_some_and(|(h, _)| best.is_some_and(|b| b.0 >= h.t));
         let (t, mut c) = best.map_or((f32::MAX, bg), |(t, c)| (t, mix(c, bg, 1.0 - (-(t - far + 1.6).max(0.0) * 0.085).exp())));
-        // 照明から検査の線へ、斜めに落ちる光の面（板の幅だけ。端は溶かす）
-        let [lx, ly] = self.lamp;
-        let tp = (ly * o[0] - lx * o[1]) / (lx * d[1] - ly * d[0]);
-        let p = on(tp);
-        if tp > 0.0 && tp < t && (0.0..ly).contains(&p[1]) && p[2].abs() < W {
-            c = lit(c, LIGHT, (0.10 + 0.22 * p[1] / ly) * smooth(W, W - 0.12, p[2].abs()));
+        // 撮る線から a だけ倒した面と光線が交わる所（面の上の遠さ・幅の向きの置き場）
+        let cross = |a: f32| {
+            let (o, d) = (turn(o, -a), turn(d, -a));
+            let tp = -o[0] / d[0];
+            (tp > 0.0 && tp < t).then(|| add(o, mul(d, tp)))
+        };
+        // 照明から撮る線へ落ちる光の面（板の幅だけ。端は溶かす）
+        if let Some([_, r, z]) = cross(-self.angle).filter(|p| (0.0..self.lamp).contains(&p[1]) && p[2].abs() < W) {
+            c = lit(c, LIGHT, if solid { 0.4 } else { 1.0 } * (0.05 + 0.13 * r / self.lamp) * smooth(W, W - 0.12, z.abs()));
         }
-        // カメラが見ている扇（x = 0 の面）。後ろの物には薄くかける
-        let tp = -o[0] / d[0];
-        let p = on(tp);
+        // カメラが見ている扇（撮る線まで）。後ろの物には少し薄くかける
         let (lenses, top) = self.lens;
-        if tp < t && (0.0..top).contains(&p[1]) {
-            let q = p[1] / top;
-            let wide = 0.03 + W / lenses.len() as f32 * 1.02 * (1.0 - q);
-            let over = if solid { 0.25 } else { 1.0 };
-            for z in lenses {
-                let e = (p[2] - z).abs() / wide;
-                c = lit(c, [0.45, 0.95, 1.0], over * smooth(1.0, 0.93, e) * (0.11 + 0.12 * smooth(0.6, 1.0, e)) * (0.55 + 0.45 * q));
-            }
+        if let Some([_, r, at]) = cross(self.angle).filter(|p| (0.0..top).contains(&p[1])) {
+            let q = r / top;
+            let wide = view(lenses.len(), q);
+            let over = if solid { 0.40 } else { 1.0 };
+            // となりの扇と重なる所を 2 度明るくしない
+            let beam = |z: &f32| {
+                let e = (at - z).abs() / wide;
+                smooth(1.0, 0.93, e) * (0.11 + 0.14 * smooth(0.6, 1.0, e)) * (0.75 + 0.25 * q)
+            };
+            c = lit(c, [0.45, 0.95, 1.0], over * lenses.iter().map(beam).fold(0.0, f32::max));
         }
         c
     }

@@ -42,12 +42,15 @@ fn splash_art(out: &Path) {
          const FRAME: [f32; 2] = {:?};\n\
          /// 板の先の縁（目盛りごとの、左の端の x・y と右の端の x・y）\n\
          const EDGES: [[f32; 4]; {}] = {edges:?};\n\
+         /// カメラが撮る線（左の端の x・y と右の端の x・y）\n\
+         const SCAN: [f32; 4] = {:?};\n\
          /// 起動したときの板の先（目盛り）\n\
          const START: f32 = {:?};\n\
          /// 区切り（目盛り・灯の x・y）\n\
          const GATES: [[f32; 3]; 3] = {:?};\n",
         splash::FRAME,
         edges.len(),
+        splash::scan(),
         splash::start(),
         splash::gates(),
     );

@@ -1,37 +1,44 @@
 //! 起動画面の絵を描く。作るとき ui/build.rs が呼び、画面（ui/src/views/splash.rs）が重ねて動かす。
 //!
-//! 絵は検査ライン（line.rs）。鋼板が検査カメラの下をくぐり、手前へ流れてくる。線を越えた所から検査済みになり、欠陥に枠が付く。
+//! 絵は検査ライン（line.rs）。アルミニウム板が 3 本のロールに挟まれ、真ん中のロールに沿った頂点を、4 台のカメラが正反射で撮る。
+//! 板は手前へ流れ、撮る線を越えた所から検査済みになり、欠陥に枠が付く。
 //! 板の先が、起動の段ごとに次の区切りを越える。動かすため、検査した板がまだ無い絵（ground）と、全部検査した絵の違う所（strip）の
 //! 2 枚を書き出す。画面は strip を板の先の線まで見せる（線の外では 2 枚は同じ色なので、切り口は板の先だけになる）。
 //! 置き場は、窓を 1728×1152（論理 px）としたときの物。
 
 use crate::art::*;
 use crate::icon::{self, WHITE};
-use crate::line::{Eye, Mat, Scene, Shape, Spot, W};
+use crate::line::{turn, Eye, Mat, Rig, Scene, Shape, Spot, Wrap, THICK, W};
 
 /// 窓の大きさ（論理 px）と、絵の細かさ（利用者の画面 125% で等倍）
 pub const FRAME: [f32; 2] = [1728.0, 1152.0];
 const SHARP: f32 = 1.25;
 /// 区切り（起動の段が済むと板の先が越える所）の x
-const GATES: [f32; 3] = [1.16, 1.70, 2.32];
+const GATES: [f32; 3] = [1.32, 1.76, 2.24];
 /// 起動したときの板の先の x（手前の照明に隠れない所）
-const START: f32 = 0.84;
+const START: f32 = 1.02;
 /// コイル（板の始まり）の x と、検査の線を越えた所（目盛りの 0）の x
-const COIL: f32 = -4.4;
+const COIL: f32 = -4.0;
 const LINE: f32 = 0.04;
 /// 板の先の目盛り 1 つの幅（板の真ん中で測った論理 px）と、いちばん手前の x
 const STEP: f32 = 7.0;
 const NEAR: f32 = 3.6;
-const EYE: Eye = Eye { from: [6.3, 2.95, 1.55], at: [0.0, 0.50, 0.0], zoom: 1.58, shift: [0.185, -0.075] };
+const EYE: Eye = Eye { from: EYE_FROM, at: [0.0, 0.30, 0.0], zoom: 1.35, shift: [0.245, -0.080] };
+const EYE_FROM: [f32; 3] = [5.8, 3.2, 2.7];
+/// 板を挟む 3 本のロール
+const WRAP: Wrap = Wrap { middle: 0.26, side: 0.13, apart: 0.62, drop: 0.25 };
+/// カメラを、撮る線の真上から倒す角度（度。負は板の来る側）。照明は反対の側へ同じだけ倒す（正反射）
+const ANGLE: f32 = -35.0;
 /// カメラの z と、レンズの高さ
 const CAMERAS: [f32; 4] = [-0.66, -0.22, 0.22, 0.66];
-const LENS: f32 = 1.095;
-/// 照明の x・y
-const LAMP: [f32; 2] = [0.72, 0.17];
+const LENS: f32 = 0.98;
+/// カメラを吊る梁の、撮る線からの遠さ
+const HEAD: f32 = LENS + 0.49;
+/// 照明の、撮る線からの遠さ
+const LAMP: f32 = 0.56;
 
-const SPOTS: [Spot; 8] = [
-    Spot { at: [-1.30, -0.30], half: [0.050, 0.050] },
-    Spot { at: [-0.62, 0.42], half: [0.22, 0.012] },
+const SPOTS: [Spot; 7] = [
+    Spot { at: [-1.95, -0.30], half: [0.050, 0.050] },
     Spot { at: [0.98, -0.30], half: [0.050, 0.050] },
     Spot { at: [1.02, 0.42], half: [0.17, 0.010] },
     Spot { at: [1.42, 0.06], half: [0.055, 0.045] },
@@ -55,40 +62,60 @@ fn part(name: &'static str, a: &Art, [x0, y0, x1, y1]: [usize; 4], dither: bool)
     Part { name, at: [x0, y0, w, h].map(|v| v as f32 / SHARP), png: icon::png_of(w as u32, h as u32, &cut) }
 }
 
-/// 検査機: 梁と柱・4 台のカメラ・斜めから照らす線状の照明・奥のコイル・板を送るロールと側枠。
-/// 手前の 3 本のロールが区切り（lit: その明るさ。板が来るまでは暗い）
-fn machine(lit: f32) -> Vec<(Shape, Mat)> {
+/// 検査機: カメラ・照明（どちらも撮る線の真上に立てて組み、反対の側へ同じだけ倒す）と、倒さない物
+/// （板を挟む 3 本のロール・柱・奥のコイル・板を送るロールと側枠）。手前の 3 本のロールが区切り（lit: その明るさ。板が来るまでは暗い）
+fn machine(lit: f32) -> [Rig; 3] {
     let glow = Mat::Lamp([0.35, 1.15, 1.2]);
+    let tilt = ANGLE.to_radians();
+    let flat = -WRAP.drop;
     let out = W + 0.24;
-    let mut v =
-        vec![(Shape::Box([0.0, 1.595, 0.0], [0.15, 0.085, W + 0.34]), Mat::Body), (Shape::Cyl(2, [COIL, -1.02, 0.0], 1.02, W), Mat::Coil)];
-    for z in [-out, out] {
-        v.push((Shape::Box([0.0, 0.55, z], [0.10, 1.0, 0.075]), Mat::Body));
-        v.push((Shape::Box([0.0, -0.42, z], [0.26, 0.05, 0.14]), Mat::Dark));
-        v.push((Shape::Box([0.103, 1.05, z], [0.004, 0.24, 0.014]), glow));
-    }
+
+    let mut cameras = vec![(Shape::Box([0.0, HEAD, 0.0], [0.15, 0.085, W + 0.34]), Mat::Body)];
     for z in CAMERAS {
-        v.push((Shape::Box([0.0, 1.36, z], [0.13, 0.15, 0.13]), Mat::Dark));
-        v.push((Shape::Box([0.133, 1.43, z + 0.075], [0.004, 0.012, 0.022]), glow));
-        v.push((Shape::Cyl(1, [0.0, 1.17, z], 0.088, 0.06), Mat::Body));
-        v.push((Shape::Cyl(1, [0.0, 1.10, z], 0.072, 0.014), Mat::Lamp([0.20, 0.72, 0.78])));
+        cameras.push((Shape::Box([0.0, LENS + 0.265, z], [0.13, 0.15, 0.13]), Mat::Dark));
+        cameras.push((Shape::Box([0.133, LENS + 0.335, z + 0.075], [0.004, 0.012, 0.022]), glow));
+        cameras.push((Shape::Cyl(1, [0.0, LENS + 0.075, z], 0.088, 0.06), Mat::Body));
+        cameras.push((Shape::Cyl(1, [0.0, LENS + 0.005, z], 0.072, 0.014), Mat::Lamp([0.20, 0.72, 0.78])));
     }
-    // 照明は 1 本。カメラの視野（x = 0 の面）にも、板に映った像が視野に入る所にも置かず、手前の低い所から斜めに照らす
-    let [x, y] = LAMP;
-    let away = x.signum();
-    v.push((Shape::Box([x + 0.045 * away, y + 0.012, 0.0], [0.050, 0.050, W + 0.20]), Mat::Body));
-    // 光る面は検査の線の側。上の縁にも細く見える（白は検査の線だけに使う）
-    v.push((Shape::Box([x - 0.012 * away, y + 0.020, 0.0], [0.010, 0.052, W + 0.13]), Mat::Lamp([0.50, 0.90, 1.05])));
-    v.extend([-out, out].map(|z| (Shape::Box([x * 0.5 + 0.05 * away, y + 0.012, z], [x.abs() * 0.5 + 0.05, 0.030, 0.040]), Mat::Dark)));
-    v.extend([-3.0, -1.5].map(|x| (Shape::Cyl(2, [x, -0.20, 0.0], 0.16, W + 0.12), Mat::Roll(1.0))));
-    v.extend(GATES.map(|x| (Shape::Cyl(2, [x, -0.115, 0.0], 0.075, W + 0.13), Mat::Roll(lit))));
-    // ロールを支える側枠と軸受け
+    let light = vec![
+        (Shape::Box([0.0, LAMP + 0.050, 0.0], [0.040, 0.030, W + 0.22]), Mat::Body),
+        (Shape::Box([0.0, LAMP + 0.010, 0.0], [0.042, 0.011, W + 0.17]), Mat::Lamp([0.62, 1.0, 1.12])),
+    ];
+
+    // 真ん中のロールは板の幅の内に収め、板の陰に隠す
+    let press = flat + WRAP.side;
+    let mut frame = vec![
+        (Shape::Cyl(2, [0.0, -WRAP.middle, 0.0], WRAP.middle - THICK, W - 0.02), Mat::Roll(1.0)),
+        (Shape::Cyl(2, [0.0, -WRAP.middle, 0.0], 0.05, W + 0.15), Mat::Dark),
+        (Shape::Cyl(2, [-WRAP.apart, press, 0.0], WRAP.side, W + 0.13), Mat::Roll(1.0)),
+        (Shape::Cyl(2, [WRAP.apart, press, 0.0], WRAP.side, W + 0.13), Mat::Roll(1.0)),
+        (Shape::Cyl(2, [COIL, flat - 1.02, 0.0], 1.02, W), Mat::Coil),
+    ];
+    frame.extend([-3.0, -1.7].map(|x| (Shape::Cyl(2, [x, flat - THICK - 0.16, 0.0], 0.16, W + 0.12), Mat::Roll(1.0))));
+    frame.extend(GATES.map(|x| (Shape::Cyl(2, [x, flat - 0.115, 0.0], 0.075, W + 0.13), Mat::Roll(lit))));
+    let up = |x: f32, z: f32, low: f32, top: f32, wide: f32, mat| {
+        (Shape::Box([x, (low + top) / 2.0, z], [wide, (top - low) / 2.0, wide * 0.8]), mat)
+    };
     let rail = W + 0.19;
-    for z in [-rail, rail] {
-        v.push((Shape::Box([1.21, -0.150, z], [1.11, 0.030, 0.028]), Mat::Dark));
-        v.extend(GATES.map(|x| (Shape::Box([x, -0.115, z], [0.060, 0.050, 0.050]), Mat::Dark)));
+    let base = flat - 0.27;
+    for side in [-1.0, 1.0] {
+        let z = side * rail;
+        // カメラの柱
+        frame.push(up(HEAD * tilt.sin(), side * out, base, HEAD * tilt.cos(), 0.075, Mat::Body));
+        // 照明は、カメラの柱から伸ばした腕で支える（撮る線と真ん中のロールの前に、柱を立てない）
+        let ([lx, ly, _], back) = (turn([0.0, LAMP + 0.050, 0.0], -tilt), HEAD * tilt.sin());
+        frame.push((Shape::Box([(lx + back) / 2.0, ly, side * out], [(lx - back) / 2.0, 0.028, 0.026]), Mat::Dark));
+        // ロールの軸受けと、それを載せる側枠
+        frame.push((Shape::Box([0.66, base - 0.03, z], [1.66, 0.045, 0.035]), Mat::Dark));
+        for (x, y, r) in [(0.0, -WRAP.middle, 0.075), (-WRAP.apart, press, 0.075), (WRAP.apart, press, 0.075)]
+            .into_iter()
+            .chain(GATES.map(|x| (x, flat - 0.115, 0.055)))
+        {
+            frame.push((Shape::Box([x, y, z], [r, r, 0.05]), Mat::Dark));
+            frame.push(up(x, z, base, y, 0.03, Mat::Dark));
+        }
     }
-    v
+    [Rig { tilt, parts: cameras }, Rig { tilt: -tilt, parts: light }, Rig { tilt: 0.0, parts: frame }]
 }
 
 /// 画面の中の点（line.rs の測り方）を論理 px に。
@@ -98,7 +125,7 @@ fn px(p: [f32; 2]) -> [f32; 2] {
 
 /// 板の真ん中の x を、目盛り（途中は小数）に。
 fn tick(x: f32) -> f32 {
-    let y = |x: f32| px(EYE.project([x, 0.0, 0.0]))[1];
+    let y = |x: f32| px(EYE.project([x, -WRAP.drop, 0.0]))[1];
     (y(x) - y(LINE)) / STEP
 }
 
@@ -158,7 +185,17 @@ fn word(px: f32) -> Part {
 pub fn parts() -> Vec<Part> {
     let (w, h) = ((FRAME[0] * SHARP) as usize, (FRAME[1] * SHARP) as usize);
     let draw = |end, lit| {
-        Scene { eye: EYE, solids: machine(lit), spots: &SPOTS, ends: [COIL, end], lens: (&CAMERAS, LENS), lamp: LAMP }.draw(w, h)
+        Scene {
+            eye: EYE,
+            rigs: machine(lit),
+            wrap: WRAP,
+            spots: &SPOTS,
+            ends: [COIL, end],
+            angle: ANGLE.to_radians(),
+            lens: (&CAMERAS, LENS),
+            lamp: LAMP,
+        }
+        .draw(w, h)
     };
     let (mut ground, mut full) = (draw(LINE, 0.4), draw(NEAR, 1.0));
     // こぼれる光は同じ物を足す（板の外で 2 枚の色が違わないように）
@@ -184,10 +221,17 @@ pub fn edges() -> Vec<[f32; 4]> {
     };
     (0..=tick(NEAR) as usize)
         .map(|k| {
-            let [a, b] = [-W, W].map(|z| px(EYE.project([at(k), -0.012, z])));
+            // 線の太さの角が左へはみ出さず、右はこちらを向いた横の縁の厚みまで届く
+            let [a, b] = [-W + 0.004, W + 0.008].map(|z| px(EYE.project([at(k), -WRAP.drop - 0.012, z])));
             [a[0], a[1], b[0], b[1]]
         })
         .collect()
+}
+
+/// カメラが撮る線の両端（左の x・y と右の x・y。論理 px）。
+pub fn scan() -> [f32; 4] {
+    let [a, b] = [-W, W].map(|z| px(EYE.project([0.0, 0.0, z])));
+    [a[0], a[1], b[0], b[1]]
 }
 
 /// 起動したときの板の先（目盛り）。
@@ -198,7 +242,7 @@ pub fn start() -> f32 {
 /// 区切り: 目盛りと、灯を置く点（左の軸受けの上。論理 px）。
 pub fn gates() -> [[f32; 3]; 3] {
     GATES.map(|x| {
-        let [u, v] = px(EYE.project([x, -0.065, -W - 0.19]));
+        let [u, v] = px(EYE.project([x, -WRAP.drop - 0.065, -W - 0.19]));
         [tick(x), u, v]
     })
 }
@@ -206,19 +250,39 @@ pub fn gates() -> [[f32; 3]; 3] {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::line::view;
 
-    /// カメラとその前の線の間に物があると、その物が検査画像に写る（照明の本体も）。見て「間にある」と感じる幅まで空ける。
+    /// カメラから撮る線まで・撮る線から照明までの道すじ（どちらも板の幅いっぱい）に物があると、その物が検査画像に写る。
+    /// 板を挟むロールも例外ではない。見て「間にある」と感じる幅まで空ける。
     #[test]
-    fn nothing_stands_in_the_view_of_the_cameras() {
-        for (shape, _) in machine(1.0) {
-            let (at, half) = match shape {
-                Shape::Box(at, half) => (at, half),
-                Shape::Cyl(axis, at, r, len) => (at, [0, 1, 2].map(|i| if i == axis { len } else { r })),
-            };
-            let meets = |i: usize, lo: f32, hi: f32| at[i] + half[i] > lo && at[i] - half[i] < hi;
-            let seen = meets(0, -0.5, 0.5) && meets(1, 0.0, LENS - 0.01) && meets(2, -W, W);
-            assert!(!seen, "視野に入る物: {at:?} {half:?}");
+    fn nothing_but_the_strip_is_seen_by_the_cameras() {
+        let rigs = machine(1.0);
+        for (angle, far) in [(ANGLE.to_radians(), LENS), (-ANGLE.to_radians(), LAMP)] {
+            for z in [-1.0, -0.5, 0.0, 0.5, 1.0].map(|k| k * W) {
+                for lean in [-0.12, -0.06, 0.0, 0.06, 0.12] {
+                    let d = turn([0.0, 1.0, 0.0], angle + lean);
+                    let hit = rigs.iter().filter_map(|r| r.nearest([0.0, 0.001, z], d)).map(|(h, _)| h.t).fold(f32::MAX, f32::min);
+                    assert!(hit > far - 0.02, "角度 {angle}・ずれ {lean}・z {z}: {hit} の所に物がある（{far} まで空ける）");
+                }
+            }
         }
+    }
+
+    /// 真ん中のロールは板の陰に隠れ、カメラの視野は板の幅を越えない（越えると、板の脇のロールが写る）。
+    #[test]
+    fn the_cameras_see_no_further_than_the_strip() {
+        let wide = view(CAMERAS.len(), 0.0);
+        assert!(CAMERAS.iter().all(|z| z.abs() + wide <= W), "視野の端が板の外に出る");
+    }
+
+    /// 板は両脇のロールの下で平らになり、頂点は撮る線に来る。
+    #[test]
+    fn the_strip_hugs_the_middle_roll() {
+        let y = |x: f32| WRAP.at(x).0;
+        assert!(y(0.0).abs() < 1e-6 && y(0.1) < 0.0 && y(-0.1) == y(0.1));
+        assert!((y(WRAP.apart) + WRAP.drop).abs() < 1e-3 && y(2.0) == -WRAP.drop);
+        let steps = (0..700).map(|i| (y((i + 1) as f32 * 1e-3) - y(i as f32 * 1e-3)).abs()).fold(0.0, f32::max);
+        assert!(steps < 1.5e-3 * WRAP.hug().tan().max(0.7), "つなぎ目で段にならない: {steps}");
     }
 
     #[test]

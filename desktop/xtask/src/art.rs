@@ -105,7 +105,7 @@ pub fn noise(x: i32, y: i32) -> f32 {
     ((h ^ (h >> 15)) & 0xffff) as f32 / 65535.0
 }
 
-/// 滑らかな 1 次元のむら（鋼板の筋。0〜1）。
+/// 滑らかな 1 次元のむら（圧延の筋。0〜1）。
 pub fn grain(v: f32, seed: i32) -> f32 {
     let i = v.floor();
     let f = smooth(0.0, 1.0, v - i);
