@@ -1,8 +1,10 @@
 //! アプリの絵（しるし・アイコン）を描く。作るとき ui/build.rs が呼ぶ（外のプログラムを起こさない）。
 //!
-//! しるし「軌跡の D」: 巻いた板（コイルの帯）がそのまま頭文字の D になる。帯の端から渦を内へたどる（Trace）と、中心の欠陥（Defect）に着く。
-//! 帯は進むほど明るくなり、橙は欠陥だけに使う（起動画面 splash.rs の絵でも、橙は欠陥の枠だけ）。
-//! 32px までは 1 周の閉じた D と欠陥だけにする（縮めても潰れず、P に見えない）。40px からが 2 周の渦。
+//! しるし「光の扇」: 検査計がすることの一場面。カメラから広がる光がアルミニウムの板に当たり、白い線の下で見つけた汚れを枠で囲む。
+//! 汚れは、板の進む向きに伸びた紡錘形（圧延で付いた物は伸びる）。
+//! 地の濃紺・青みの鋼・ミントの光・白い線・橙の枠は、起動画面（line.rs の検査ライン）と同じ物を同じ色で描く。
+//! 橙は欠陥だけに使い、文字は使わない（頭文字の D は、同じ PC に並ぶほかのアプリの D と取り違えた）。
+//! 小さい絵ほどカメラ・光・枠を太くし、ロール目や鏡筒などの細部を減らす（16px でも「上から広がる光と、板の上の橙」が残る）。
 //! 描いた物は .ico・.png にして書き出す（リポジトリには置かない。同じ絵を 2 か所に持たない）。
 
 use crate::art::*;
@@ -12,132 +14,179 @@ use std::io::Write;
 /// .ico に入れる大きさ（Windows が表示の倍率と置き場で選ぶ）
 pub const SIZES: [u32; 10] = [16, 20, 24, 32, 40, 48, 64, 96, 128, 256];
 
-/// 色
-const INK0: Rgb = hex(0x071322);
-const INK1: Rgb = hex(0x0f2c4c);
-const INK2: Rgb = hex(0x1f5681);
-const CYAN: Rgb = hex(0x4fe0e6);
 pub const WHITE: Rgb = [1.0; 3];
-const CORAL: Rgb = hex(0xff5b3a);
+const MINT: Rgb = hex(0x7be6ea);
+const HOT: Rgb = hex(0xff6a3c);
 
-/// しるし（座標は、中心が 0・アイコンの 1 辺が 1）
-struct Mark {
-    path: Path,
-    /// 帯の幅の半分
-    w: f32,
-    /// 欠陥の中心（x）と半径
-    dot: [f32; 2],
+/// 板の面（1 辺を 1 とした座標）: 奥の高さ・手前の高さと、そこでの幅の半分
+const FAR: [f32; 2] = [0.552, 0.252];
+const NEAR: [f32; 2] = [0.846, 0.386];
+/// 光が当たる線の高さ
+const LINE: f32 = 0.618;
+/// 汚れと枠の中心の高さ
+const MARK: f32 = 0.727;
+
+/// 板の幅の半分（高さ y の所。奥ほど狭い）
+fn width(y: f32) -> f32 {
+    FAR[1] + (NEAR[1] - FAR[1]) * (y - FAR[0]) / (NEAR[0] - FAR[0])
 }
 
-/// 弧の半径の外・渦の間かく・弧の中心から左の辺まで
-const R: f32 = 0.294;
-const GAP: f32 = 0.122;
-const LEFT: f32 = 0.236;
-
-/// 2 周の渦（40px から）。
-fn mark() -> Mark {
-    let mut p = vec![[-LEFT, R]];
-    for k in 0..2 {
-        let (r, x) = (R - GAP * k as f32, -LEFT + GAP * k as f32);
-        let e = if k == 0 { 0.095 } else { 0.060 };
-        p.extend(arc([x + e, -r + e], e, 180.0, 270.0, 14));
-        p.extend(arc([0.0, 0.0], r, -90.0, 90.0, 64));
-        if k == 0 {
-            // 内へ 1 つ移って、また上る（角は小さく: 左下が大きく開くと P に見える）
-            let e = 0.050;
-            p.extend(arc([x + GAP + e, r - e], e, 90.0, 180.0, 10));
-        } else {
-            p.push([-0.010, r]);
-        }
-    }
-    Mark { path: Path::new(p), w: 0.039, dot: [0.031, 0.062] }
+/// 板の上の置き場（幅の向き・進む向き。枠の中心が 0 で、寸法は枠の中心の所にそろえる）。遠近どおり、奥の物ほど小さく短く写る
+fn on_plate(x: f32, y: f32) -> [f32; 2] {
+    let k = width(MARK) / width(y).max(0.05);
+    [(x - 0.5) * k, (y - MARK) * k]
 }
 
-/// 1 周の閉じた D（小さい絵）と、その弧の中心。線の太さ・左の辺・上下の辺を画素の境目に合わせる（またがると、線が 2 列に薄まる）。
-fn small_mark(size: u32) -> (Mark, [f32; 2]) {
-    let s = size as f32;
-    let (w, half, wide) = ((0.104 * s).round().max(2.0), (0.352 * s).round(), (0.62 * s).round());
-    let left = ((s - wide) / 2.0).ceil();
-    let (r, x) = (half - w / 2.0, left + w / 2.0);
-    let (cx, e) = (left + wide - w / 2.0 - r, 0.080 * s);
-    let l = cx - x;
-    let mut p = vec![[-l, r]];
-    p.extend(arc([-l + e, -r + e], e, 180.0, 270.0, 10));
-    p.extend(arc([0.0, 0.0], r, -90.0, 90.0, 48));
-    p.push([-l, r]);
-    let px = |v: f32| v / s;
-    let path = Path::new(p.into_iter().map(|q| q.map(px)).collect());
-    let dot = [px(left + wide / 2.0 - cx), 0.108];
-    (Mark { path, w: px(w / 2.0), dot }, [px(cx), 0.5])
-}
-
-/// 帯の色（t: 道のり 0〜1）
-pub fn band(t: f32) -> Rgb {
-    ramp(&[(0.0, hex(0x1f6f9f)), (0.30, hex(0x2fa9cf)), (0.62, hex(0x7be6ea)), (1.0, WHITE)], t)
-}
-
-/// 帯を塗る。at は場所ごとの折れ線への近さ、keep は塗る道のり（0〜1）の範囲。
-/// steel: 板の筋の強さ（小さい絵は 0）。
-pub fn ribbon(a: &mut Art, at: &Field<Near>, w: f32, keep: [f32; 2], steel: f32) {
-    let inside = |x: f32, y: f32| {
-        let n = at.at(x, y);
-        if n.t < keep[0] || n.t > keep[1] {
-            9.0
-        } else {
-            n.d - w
-        }
-    };
-    a.paint(inside, |x, y| {
-        let n = at.at(x, y);
-        let u = n.side / w;
-        let g = (grain(u * 13.0 + 40.0, 3) - 0.5) * 0.60 + (grain(u * 34.0 + 90.0, 4) - 0.5) * 0.40;
-        let c = mix(band(n.t), hex(0x0d3a5c), 0.20 * (0.5 - g) * steel);
-        // 光は左上から: 上の縁は照り、下の縁はわずかに陰る
-        let edge = |dx: f32, dy: f32| smooth(-0.16, 0.10, (at.at(x + dx * w, y + dy * w).d - w) / w);
-        let lit = edge(-0.14, -0.19);
-        let shade = edge(0.16, 0.22);
-        (mix(mix(c, hex(0x0b2f4d), 0.34 * shade), WHITE, 0.62 * lit), 1.0)
-    });
-}
-
-/// 欠陥の玉（左上から光）。
-pub fn defect(a: &mut Art, c: [f32; 2], r: f32) {
-    let col = move |x: f32, y: f32| {
-        ramp(&[(0.0, hex(0xffe0b8)), (0.45, hex(0xff8a4a)), (1.0, CORAL)], (x - c[0] + r * 0.35).hypot(y - c[1] + r * 0.4) / (r * 1.5))
-    };
-    a.paint(move |x, y| circle(x, y, c, r), move |x, y| (col(x, y), 1.0));
+/// 枠の 4 つの角までの距離: half は外の寸法の半分・leg は角の長さ・w は太さ
+fn corners(p: [f32; 2], half: [f32; 2], leg: [f32; 2], w: f32) -> f32 {
+    let outer = round_rect(p[0], p[1], [0.0, 0.0], half, 0.0);
+    let inner = round_rect(p[0], p[1], [0.0, 0.0], [half[0] - w, half[1] - w], 0.0);
+    outer.max(-inner).max(half[0] - leg[0] - p[0].abs()).max(half[1] - leg[1] - p[1].abs())
 }
 
 /// size×size の RGBA（行ごとに並べた 1 つの列）。
 pub fn rgba(size: u32) -> Vec<u8> {
-    let (fine, k) = (size >= 40, if size >= 128 { 2 } else { 8 });
+    let k = if size >= 128 { 3 } else { 8 };
     let n = (size * k) as usize;
     let mut a = Art::new(n, n, n as f32);
-    // 弧の中心（D は左の辺から弧の中心までが弧の半径より短いので、見た目の真ん中に合わせて右へずらす）
-    let (m, c) = if fine { (mark(), [0.530, 0.5]) } else { small_mark(size) };
+    let s = size as f32;
+    // 小さいほど 1、大きいほど 0
+    let tiny = smooth(112.0, 24.0, s);
+    let least = smooth(32.0, 18.0, s);
+    let fine = size >= 64;
     // 地（角の丸い四角）。まわりの空きも画素の境目に合わせる
-    let half = 0.5 - (size as f32 * 0.036).floor() / size as f32;
-    let plate = move |x: f32, y: f32| round_rect(x, y, [0.5, 0.5], [half, half], 0.212);
-    let near = Field::new(&a, Near { d: 9.0, t: 0.0, side: 9.0 }, |x, y| m.path.near(x - c[0], y - c[1]));
-    let dot = [c[0] + m.dot[0], c[1]];
+    let half = 0.5 - (s * 0.036).floor() / s;
+    let ground = move |x: f32, y: f32| round_rect(x, y, [0.5, 0.5], [half, half], 0.212);
 
-    a.paint(plate, |x, y| (ramp(&[(0.0, INK0), (0.55, INK1), (1.0, INK2)], 0.35 * x + 0.65 * (1.0 - y)), 1.0));
-    a.light(hex(0x2f7fb0), |x, y| 0.30 * fall((x - 0.55).hypot(y - 0.5), 0.40));
-    a.paint(|_, _| -1.0, |x, y| (hex(0x02070f), 0.60 * fall(near.at(x - 0.004, y - 0.018).d - m.w, 0.030)));
-    a.light(CYAN, |x, y| {
-        let n = near.at(x, y);
-        0.40 * n.t * n.t * fall(n.d - m.w, 0.045)
+    // 地: 起動画面の濃紺。光のまわりだけ、わずかに明るい
+    a.paint(ground, |x, y| {
+        let c = ramp(&[(0.0, hex(0x215371)), (0.42, hex(0x0f2d46)), (1.0, hex(0x050e19))], x * 0.22 + y * 0.86);
+        (mix(c, hex(0x2f8199), 0.34 * fall((x - 0.5).hypot((y - 0.47) * 0.8), 0.40)), 1.0)
     });
-    ribbon(&mut a, &near, m.w, [0.0, 1.0], if size >= 96 { 1.0 } else { 0.0 });
-    a.light(CORAL, |x, y| 0.95 * fall(circle(x, y, dot, m.dot[1]), if fine { 0.070 } else { 0.045 }));
-    defect(&mut a, dot, m.dot[1]);
-    // 地の縁の明るい線（暗いタスクバーでも形が溶けない。小さい絵は 1px ぶんの太さで濃く）
-    let (w, all) = if fine { (0.010, 0.16) } else { (1.0 / size as f32, 0.34) };
-    a.light(hex(0xa8dcff), |x, y| {
-        let on = 1.0 - ((plate(x, y) + w * 0.5).abs() / (w * 0.5)).min(1.0).powi(4);
-        on * (all + 0.40 * (1.0 - y).powi(2))
+
+    // 板: 影・厚み・面
+    let face = [[0.5 - FAR[1], FAR[0]], [0.5 + FAR[1], FAR[0]], [0.5 + NEAR[1], NEAR[0]], [0.5 - NEAR[1], NEAR[0]]];
+    let thick = 0.040;
+    let front = |x: f32, y: f32| round_rect(x, y, [0.5, NEAR[0] + thick * 0.5], [NEAR[1], thick * 0.5], 0.0);
+    a.paint(ground, |x, y| (hex(0x01060c), 0.62 * fall(round_rect(x, y, [0.5, 0.90], [0.37, 0.012], 0.01), 0.075)));
+    a.paint(front, |x, _| (ramp(&[(0.0, hex(0x5b7b91)), (0.4, hex(0x31495e)), (1.0, hex(0x1a2c3e))], x), 1.0));
+    a.paint(
+        |x, y| polygon(x, y, &face),
+        |x, y| {
+            let c = ramp(&[(FAR[0], hex(0x54788e)), (LINE, hex(0xcfe2eb)), (0.70, hex(0xcfe0e8)), (NEAR[0], hex(0x9db9c8))], y);
+            // ロール目（進む向き＝手前へ。奥ほど詰まる）と、線状の照明がぼんやり映る明るみ
+            let [u, v] = on_plate(x, y).map(|v| v / width(MARK));
+            let marks = if fine { roll_marks(u, v * 1.6) } else { 0.0 };
+            let c = mix(c, if marks > 0.0 { WHITE } else { hex(0x4d7186) }, 0.20 * marks.abs());
+            (mix(c, WHITE, 0.32 * fall((u + 0.10).abs(), 0.62) * smooth(NEAR[0] + 0.06, LINE, y)), 1.0)
+        },
+    );
+    // 板の縁の光（奥と両脇は白・手前の下はミント）
+    let hair = if fine { 0.0032 } else { 0.45 / s };
+    if fine {
+        a.paint(|x, y| (polygon(x, y, &face) + hair).abs() - hair, |_, _| (WHITE, 0.62));
+    }
+    a.paint(|x, y| round_rect(x, y, [0.5, NEAR[0] + thick], [NEAR[1], hair * 1.3], 0.0), |_, _| (MINT, 0.95));
+
+    // カメラの大きさと、レンズの口の高さ
+    let big = 1.0 + 0.16 * tiny + 0.10 * least;
+    let mouth = 0.352 + 0.008 * tiny;
+    // 小さい絵ほど首を太く短く、箱を横に広くする（細い首と広がる胴は、三角フラスコに見える）
+    let lens = [(0.070 + 0.022 * tiny) * big, 0.019 * big];
+    let neck = (0.067 - 0.034 * tiny) * big;
+
+    // 光の扇: レンズの口から、板の上の線まで
+    // 板は光より広く張り出す（斜めの辺が 1 本につながらない）
+    let reach = width(LINE) * (0.82 - 0.14 * tiny);
+    let fan = [[0.5 - lens[0] * 0.92, mouth], [0.5 + lens[0] * 0.92, mouth], [0.5 + reach, LINE], [0.5 - reach, LINE]];
+    a.paint(
+        |x, y| polygon(x, y, &fan),
+        |x, y| {
+            let t = (y - mouth) / (LINE - mouth);
+            let side = (x - 0.5).abs() / (lens[0] + (reach - lens[0]) * t).max(1e-3);
+            let v = ramp(&[(0.0, [0.96; 3]), (0.24, [0.76; 3]), (1.0, [0.40; 3])], t)[0] + 0.16 * tiny;
+            (mix(WHITE, hex(0x6fe3ea), 0.35 + 0.65 * smooth(0.0, 0.30, t)), v * (0.86 + 0.14 * smooth(0.2, 0.95, side)))
+        },
+    );
+    // 光が当たる線（にじみ・芯）
+    let w = 0.0068 + 0.011 * tiny;
+    let bar = |x: f32, y: f32| round_rect(x, y, [0.5, LINE], [reach + 0.010, w], w);
+    a.light(hex(0x5fe6f0), |x, y| 0.95 * fall(bar(x, y), 0.040));
+    a.paint(bar, |_, _| (WHITE, 1.0));
+
+    // 汚れと、囲む枠（いちばん小さい絵は、汚れごと橙の印にする）
+    let frame = [0.124 + 0.038 * tiny, 0.078 + 0.004 * tiny];
+    let leg = [0.066 + 0.022 * tiny, 0.043];
+    let bold = 0.0245 + 0.0195 * tiny;
+    if size >= 32 {
+        let spot = [0.023 + 0.020 * tiny, 0.058 + 0.008 * tiny];
+        a.paint(|x, y| polygon(x, y, &face), |x, y| (hex(0x3d4b55), (0.66 + 0.20 * tiny) * stain(on_plate(x, y), spot)));
+        if fine {
+            a.paint(|x, y| corners(on_plate(x, y - 0.006), frame, leg, bold), |_, _| (hex(0x3a1c14), 0.30));
+        }
+        a.paint(
+            |x, y| corners(on_plate(x, y), frame, leg, bold),
+            |_, y| (mix(hex(0xff7540), hex(0xff5527), (y - MARK) / (2.0 * frame[1]) + 0.5), 1.0),
+        );
+    } else {
+        // 画素の境目にそろえる（にじませない）
+        let at = |v: f32| (v * s).round() / s;
+        let (up, down) = (at(MARK - 0.051), at(MARK + 0.077));
+        a.paint(|x, y| round_rect(x, y, [0.5, (up + down) * 0.5], [at(0.142), (down - up) * 0.5], 0.0), |_, _| (HOT, 1.0));
+    }
+
+    // カメラ: 鏡筒・レンズ・胴
+    let top = mouth - 0.243 * big;
+    let (cy, body) = ((top + mouth - neck) * 0.5, [(0.126 + 0.034 * tiny) * big, (mouth - neck - top) * 0.5]);
+    let r = 0.030 * big;
+    let barrel =
+        |x: f32, y: f32| round_rect(x, y, [0.5, mouth - 0.045 * big], [lens[0], 0.045 * big], 0.0).min(ellipse(x, y, [0.5, mouth], lens));
+    let shell = |x: f32, y: f32| round_rect(x, y, [0.5, cy], body, r);
+    a.paint(barrel, |x, _| {
+        (
+            ramp(
+                &[(0.0, hex(0x4d6a7e)), (0.22, hex(0xf2f9fc)), (0.50, hex(0xa3bccb)), (0.72, hex(0xdde9ef)), (1.0, hex(0x40596c))],
+                (x - 0.5 + lens[0]) / (2.0 * lens[0]),
+            ),
+            1.0,
+        )
     });
-    a.mask(plate);
+    if fine {
+        // 鏡筒の溝
+        for up in [0.026, 0.040] {
+            a.paint(
+                |x, y| ellipse(x, y, [0.5, mouth - up * big], lens).max(-ellipse(x, y, [0.5, mouth - (up + 0.006) * big], lens)),
+                |_, _| (hex(0x2a4254), 0.85),
+            );
+        }
+    }
+    a.paint(|x, y| ellipse(x, y, [0.5, mouth], lens), |_, _| (hex(0x081724), 1.0));
+    a.paint(|x, y| ellipse(x, y, [0.5, mouth + 0.001], [lens[0] * 0.80, lens[1] * 0.76]), |_, _| (hex(0xcffbfb), 1.0));
+    a.paint(shell, |x, y| {
+        (
+            ramp(
+                &[(0.0, hex(0x9dbccd)), (0.34, hex(0x64859b)), (0.70, hex(0x3d5a70)), (1.0, hex(0x294256))],
+                (x - 0.5 + body[0]) / body[0] * 0.20 + (y - top) / (2.0 * body[1]) * 0.60,
+            ),
+            1.0,
+        )
+    });
+    let edge = if fine { 0.0045 } else { 0.8 / s };
+    a.paint(|x, y| (shell(x, y) + edge * 0.5).abs() - edge * 0.5, |_, y| (hex(0xbfe2ef), 0.92 - 0.62 * smooth(top, top + body[1], y)));
+    if size >= 32 {
+        let lamp = [0.024 * big + 0.006 * tiny, 0.0115 * big + 0.006 * tiny];
+        let c = [0.5 + body[0] - 0.045 * big, top + 0.050 * big];
+        a.light(MINT, |x, y| 0.55 * fall(round_rect(x, y, c, lamp, 0.004), 0.030));
+        a.paint(|x, y| round_rect(x, y, c, lamp, 0.006), |_, _| (MINT, 1.0));
+    }
+
+    // 地の縁: 上は明るい線、下は暗い背景でも形が分かる弱い線（小さい絵は 1px ぶんの太さ）
+    let rim = if fine { 0.0085 } else { 1.0 / s };
+    a.paint(
+        |x, y| (ground(x, y) + rim * 0.5).abs() - rim * 0.5,
+        |x, y| (ramp(&[(0.0, hex(0xa4e2ef)), (0.45, hex(0x4f7f98)), (1.0, hex(0x4b7189))], x * 0.15 + y * 0.85), 0.86),
+    );
+    a.mask(ground);
     a.shrink(k as usize).rgba(false)
 }
 
@@ -198,35 +247,43 @@ pub fn ico() -> Vec<u8> {
 mod tests {
     use super::*;
 
-    /// 塗りの色（帯は青緑か白・欠陥は橙・地は藍）
     fn kind([r, g, b, a]: [u8; 4]) -> &'static str {
         let (r, g, b) = (r as i32, g as i32, b as i32);
         match () {
             _ if a == 0 => "透明",
-            _ if r > 180 && r > b + 60 => "欠陥",
-            _ if g > 110 && b > 120 => "帯",
-            _ if b > r && g < 110 => "地",
-            _ => "?",
+            _ if r > 170 && r > b + 70 => "枠",
+            _ if r + g + b > 3 * 150 && b < r + 45 => "明るい板",
+            _ if g > r + 45 && g + b > 2 * 110 => "光",
+            _ if r + g + b < 3 * 110 => "暗がり",
+            _ => "間",
         }
     }
 
-    /// どの大きさでも: 角の外は透明・左の辺は帯・D の中に欠陥・角の内は地
+    /// どの大きさでも: 角の外は透明・両脇は暗がり・真ん中は光・橙は板の上（光の線の下）だけにあり、見つけられる広さがある
     #[test]
-    fn draws_a_d_with_the_defect_inside_at_every_size() {
+    fn the_light_falls_on_the_plate_and_only_the_defect_is_orange() {
         for size in SIZES {
             let px = rgba(size);
-            let at = |i: u32, j: u32| -> [u8; 4] { px[((j * size + i) * 4) as usize..][..4].try_into().unwrap() };
-            let row = |j: u32| (0..size).map(|i| kind(at(i, j))).collect::<Vec<_>>();
-            assert_eq!(kind(at(0, 0)), "透明", "{size}px の角の外");
-            assert_eq!(kind(at(size / 2, size / 12)), "地", "{size}px の上の縁の内");
-            let lines: Vec<Vec<&str>> = (size / 3..size * 2 / 3).map(row).collect();
-            assert!(
-                lines.iter().any(|l| {
-                    let dot = l.iter().position(|k| *k == "欠陥");
-                    dot.is_some_and(|d| l[..d].contains(&"帯") && l[d..].contains(&"帯"))
-                }),
-                "{size}px: 欠陥の左と右に帯がある"
-            );
+            let at = |x: f32, y: f32| -> &'static str {
+                let i = |v: f32| (v * size as f32) as u32;
+                kind(px[((i(y) * size + i(x)) * 4) as usize..][..4].try_into().unwrap())
+            };
+            assert_eq!(at(0.0, 0.0), "透明", "{size}px の角の外");
+            assert_eq!((at(0.16, 0.42), at(0.84, 0.42)), ("暗がり", "暗がり"), "{size}px の両脇");
+            assert_eq!(at(0.5, 0.48), "光", "{size}px の光の扇");
+            assert_eq!(at(0.21, 0.76), "明るい板", "{size}px の板");
+            let mut hits = 0;
+            for j in 0..size {
+                for i in 0..size {
+                    let (x, y) = ((i as f32 + 0.5) / size as f32, (j as f32 + 0.5) / size as f32);
+                    if at(x, y) == "枠" {
+                        hits += 1;
+                        assert!(y > LINE && y < NEAR[0] && (x - 0.5).abs() < width(y), "{size}px: 板の外に橙がある（{x:.2}, {y:.2}）");
+                    }
+                }
+            }
+            let part = hits as f32 / (size * size) as f32;
+            assert!(part > 0.006, "{size}px: 橙が少なすぎる（{:.1}%）", part * 100.0);
         }
     }
 

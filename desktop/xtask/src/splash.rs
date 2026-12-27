@@ -37,14 +37,12 @@ const HEAD: f32 = LENS + 0.49;
 /// 照明の、撮る線からの遠さ
 const LAMP: f32 = 0.56;
 
-const SPOTS: [Spot; 7] = [
-    Spot { at: [-1.95, -0.30], half: [0.050, 0.050] },
-    Spot { at: [0.98, -0.30], half: [0.050, 0.050] },
-    Spot { at: [1.02, 0.42], half: [0.17, 0.010] },
-    Spot { at: [1.42, 0.06], half: [0.055, 0.045] },
-    Spot { at: [1.42, -0.70], half: [0.20, 0.010] },
-    Spot { at: [1.94, 0.52], half: [0.050, 0.050] },
-    Spot { at: [2.02, -0.34], half: [0.20, 0.010] },
+/// 板に付いた汚れ（進む向きに伸びる）。1 つ目は撮る線の手前で、まだ見つかっていない
+const SPOTS: [Spot; 4] = [
+    Spot { at: [-1.95, -0.30], half: [0.20, 0.042] },
+    Spot { at: [1.02, 0.42], half: [0.17, 0.042] },
+    Spot { at: [1.42, -0.70], half: [0.20, 0.042] },
+    Spot { at: [2.02, -0.34], half: [0.20, 0.042] },
 ];
 
 /// 絵 1 枚と、窓の中の置き場（論理 px の x・y・幅・高さ）。
@@ -164,7 +162,7 @@ fn letters() -> (Vec<(bool, Path)>, f32) {
             'r' => vec![vec![[x, 0.32], [x, 1.0]], arc([x + 0.27, 0.59], 0.27, 180.0, 285.0, 16).collect()],
             _ => vec![arc([x + 0.34, 0.66], 0.34, 0.0, 360.0, 48).collect(), vec![[x + 0.68, 0.32], [x + 0.68, 1.0]]],
         };
-        out.extend(lines.into_iter().map(|p| (k >= 6, Path::new(p))));
+        out.extend(lines.into_iter().map(|p| (k >= 6, Path(p))));
         x += w + gap;
     }
     (out, x)
@@ -176,7 +174,7 @@ fn word(px: f32) -> Part {
     let (edge, half) = (0.06, 0.058);
     let mut a = Art::new(((w + 2.0 * edge) * px) as usize, ((1.0 + 2.0 * edge) * px) as usize, px);
     for (second, p) in lines {
-        a.paint(|x, y| p.near(x - edge, y - edge).d - half, |_, _| (if second { hex(0x7be6ea) } else { WHITE }, 1.0));
+        a.paint(|x, y| p.dist(x - edge, y - edge) - half, |_, _| (if second { hex(0x7be6ea) } else { WHITE }, 1.0));
     }
     part("word", &a, [0, 0, a.w, a.h], false)
 }
