@@ -1,6 +1,6 @@
 [package]
 name = "defecttrace-ui"
-version = "5.14.0"
+version = "5.15.0"
 description = "DefectTrace（検査計画像ビュワー）の画面（GPUI）"
 edition = "2021"
 rust-version = "1.100"
@@ -37,8 +37,8 @@ futures-channel = "0.3"
 # 窓を開く（この OS の描き手と字の仕組み）
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.16", default-features = false, features = ["font-kit", "wayland", "x11"] }
 
-# 拡大画面の絵を最近傍で引き伸ばす（GPUI の絵の器 image::Frame。GPUI が使っている物と同じ版。新しい箱は増えない）
-image = { version = "0.25", default-features = false }
+# 拡大画面の絵を最近傍で引き伸ばす・起動画面の絵（PNG）を開く（GPUI の絵の器 image::Frame。GPUI が使っている物と同じ版。新しい箱は増えない）
+image = { version = "0.25", default-features = false, features = ["png"] }
 
 # ロット表の式（extract・match など。中身 dt_core が使っている物と同じ版。新しい箱は増えない）
 regex = "1"

@@ -44,8 +44,6 @@ const READY_LIMIT: Duration = Duration::from_secs(30);
 const HANDED_PATIENCE: Duration = Duration::from_secs(15);
 /// 窓の見回り（起動画面の描き直し・中身の係ができたか・2 つ目の窓の頼み）の間。
 const TICK: Duration = Duration::from_millis(100);
-/// 起動画面のアイコン（作るとき build.rs が xtask/src/icon.rs で描く）。
-const ICON_PNG: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/icon.png"));
 
 fn selftest_on() -> bool {
     std::env::var_os("DT_SELFTEST").is_some()
@@ -457,13 +455,7 @@ fn main() {
             ..Default::default()
         };
         let state = splash.clone();
-        let opening = cx.open_window(opts, move |window, cx| {
-            cx.new(|cx| {
-                let mut v = Splash::new(state, window, cx);
-                v.set_icon(ICON_PNG.to_vec(), cx);
-                v
-            })
-        });
+        let opening = cx.open_window(opts, move |window, cx| cx.new(|cx| Splash::new(state, window, cx)));
         // 窓を閉じたら終わる（更新の係などの裏の糸は待たない）
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {

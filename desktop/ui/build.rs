@@ -1,5 +1,5 @@
-//! 作る前の準備: アイコンを描き、Windows の exe にアイコンと版の情報を埋め込む。
-//! アイコンの絵は作業用の道具 `xtask/src/icon.rs` の 1 箇所が描く（.ico をリポジトリへ置くと同じ絵が 2 箇所になるので、作るたびに書き出す）。
+//! 作る前の準備: アイコンと起動画面の絵を描き、Windows の exe にアイコンと版の情報を埋め込む。
+//! アイコンの絵は作業用の道具 `xtask/src/icon.rs`、起動画面の絵は `xtask/src/splash.rs` の 1 箇所が描く（.ico をリポジトリへ置くと同じ絵が 2 箇所になるので、作るたびに書き出す）。
 //! 窓の DPI の扱い（Per-Monitor V2）と部品の見た目の宣言（manifest）は GPUI が埋め込む（gpui の windows-manifest）。
 use std::path::{Path, PathBuf};
 
@@ -17,12 +17,41 @@ fn main() {
     println!("cargo:rerun-if-changed=../../program/app/brand.json");
     println!("cargo:rerun-if-changed=build.rs");
     let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR"));
-    // 窓の中で使う絵（起動画面・ショートカットのアイコン）。include_bytes!(concat!(env!("OUT_DIR"), …)) で取り込む
-    write_if_changed(&out.join("icon.png"), &xtask::icon::png(256));
+    // 窓の中で使う絵。include_bytes!(concat!(env!("OUT_DIR"), …)) で取り込む
     write_if_changed(&out.join("icon.ico"), &xtask::icon::ico());
+    splash_art(&out);
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         windows_resource(&out);
     }
+}
+
+/// 起動画面の絵（xtask/src/splash.rs）を書き出し、置き場の表 splash_art.rs を作る（ui/src/views/splash.rs が include! で取り込む）。
+fn splash_art(out: &Path) {
+    use xtask::splash;
+    let mut parts = String::new();
+    for p in splash::parts() {
+        let file = format!("splash-{}.png", p.name);
+        write_if_changed(&out.join(&file), &p.png);
+        parts += &format!("    ({:?}, {:?}, include_bytes!(concat!(env!(\"OUT_DIR\"), \"/{file}\"))),\n", p.name, p.at);
+    }
+    let edges = splash::edges();
+    let code = format!(
+        "/// 絵（名前・窓の中の置き場〈論理 px の x・y・幅・高さ〉・PNG）\n\
+         const PARTS: &[(&str, [f32; 4], &[u8])] = &[\n{parts}];\n\
+         /// 窓の大きさ（この大きさのときの置き場で書いてある）\n\
+         const FRAME: [f32; 2] = {:?};\n\
+         /// 板の先の縁（目盛りごとの、左の端の x・y と右の端の x・y）\n\
+         const EDGES: [[f32; 4]; {}] = {edges:?};\n\
+         /// 起動したときの板の先（目盛り）\n\
+         const START: f32 = {:?};\n\
+         /// 区切り（目盛り・灯の x・y）\n\
+         const GATES: [[f32; 3]; 3] = {:?};\n",
+        splash::FRAME,
+        edges.len(),
+        splash::start(),
+        splash::gates(),
+    );
+    write_if_changed(&out.join("splash_art.rs"), code.as_bytes());
 }
 
 /// exe のアイコン（ID 1。GPUI の窓が題名の横・タスクバーに出すのもこの ID）と、プロパティの「詳細」に出る版の情報。

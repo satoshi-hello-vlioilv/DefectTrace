@@ -1,6 +1,6 @@
 [package]
 name = "defecttrace-desktop"
-version = "5.14.0"
+version = "5.15.0"
 description = "DefectTrace（検査計画像ビュワー）の中身（検査データ・画像・解析・更新と配布）"
 edition = "2021"
 rust-version = "1.100"
@@ -75,3 +75,8 @@ opt-level = 3
 # 依存（GPUI など）のデバッグ情報は持たない。持つと試しの exe が 1 GB を超え、更新の通し（cargo xtask verify-update）で
 # 配る ZIP の上限（update.rs の MAX_BYTES）に掛かる。自分の箱（中身・画面・道具）のデバッグ情報は残る
 debug = false
+# 絵（アイコン・起動画面）は作るたびに xtask が 1 点ずつ描く。最適化しないと数十秒かかる
+[profile.dev.package.xtask]
+opt-level = 3
+[profile.release.package.xtask]
+opt-level = 3

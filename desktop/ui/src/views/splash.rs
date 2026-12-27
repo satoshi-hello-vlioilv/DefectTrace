@@ -1,40 +1,40 @@
 //! 起動画面（版 4.14 の desktop/splash/index.html を移した物）。窓（main.rs）が確かめた事実だけで進み具合を言う:
 //! ① アプリの中身を探す ② 新しい版を確かめる ③ 画面を開く。
 //!
-//! 窓は裏の糸から `SplashState` を書き（step・fail・set_version）、画面は 100ms ごとに描き直して読む。
+//! 窓は裏の糸から `SplashState` を書き（step・fail・set_version）、画面は描き直すたび（33ms ごと）に読む。
 //! state: wait（まだ）・now（いま）・ok（済んだ）・warn（注意しつつ進む）・bad（止まった）。
-//! 名乗り（アイコン・名前・版）を中央に大きく、そのすぐ下に進み具合を「流れる板と検査のカメラ」で見せる（2 回の案出しと採点で決めた:
-//! program/tools/proposals/2026-10-27-splash*）。板を段ごとに 3 区間に分け、済んだ区間は検査済みの色と欠陥の印、いまの区間の上に
-//! カメラが乗って光を落とし、板の上を走査線が走る。絵の下に段の名前（済んだ段に ✓・いまの段を太く）、その下に数と詳しい文。
-//! 止まったら、同じ名乗りの下の白い面に「次にすること」を主に、理由は控えに（コピーできる）。地は画面の見出しと同じ藍。
+//! 絵は検査ライン（決め方の記録: program/tools/proposals/2026-12-27-splash.json）。鋼板が検査カメラの下をくぐって
+//! 手前へ流れ、線を越えた所から検査済みになって欠陥に枠が付く。板の先が、段が済むごとに次の区切りを越え、区切りの灯が
+//! 左の列の段と同じ印になる（済 ✓・いま ●・まだ ○・止まった ✕）。絵は作るとき xtask/src/splash.rs が描き、ここは重ねて動かすだけ。
+//! 止まったら、左の列はそのまま（どの段で止まったかが分かる）、右の白い面に「次にすること」を主に、理由は控えに（コピーできる）。
 
 use crate::theme::{mono_font, u};
 use crate::views::Scene;
 use gpui::prelude::*;
 use gpui::{
-    canvas, div, img, linear_color_stop, linear_gradient, point, px, rgb, rgba, Bounds, ClipboardItem, Context, FontWeight, Hsla, Image,
-    ImageFormat, PathBuilder, Pixels, Rgba, SharedString, Task, Window,
+    canvas, div, img, point, px, rgb, size, Bounds, ClipboardItem, Context, FontWeight, Hsla, ImageSource, PathBuilder, Pixels,
+    RenderImage, Rgba, SharedString, Task, Window,
 };
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-/// 起動画面の色（藍の地・青緑・琥珀・珊瑚。index.html の :root。起動画面だけの色）。
+include!(concat!(env!("OUT_DIR"), "/splash_art.rs"));
+
+/// 起動画面の色（藍の地・青緑・琥珀。起動画面だけの色。橙は絵の中の欠陥の枠と、止まった段だけに使う）。
 mod c {
-    pub const NAVY: u32 = 0x1c3550;
-    pub const BLUE: u32 = 0x2b5f79;
-    pub const DEEP: u32 = 0x0f1f30;
+    pub const NAVY: u32 = 0x0a1b30;
+    pub const VEIL: u32 = 0x071322;
+    pub const MINT: u32 = 0x7be6ea;
+    pub const WAIT: u32 = 0xb3c2cf;
+    pub const WARNED: u32 = 0xffc066;
+    pub const CORAL: u32 = 0xff9a80;
     pub const TEAL: u32 = 0x2f7d78;
-    pub const MINT: u32 = 0x7fd3c9;
     pub const AMBER: u32 = 0xe6a52e;
-    pub const CORAL: u32 = 0xff8a7a;
     pub const INK: u32 = 0x1b2733;
     pub const MUTED: u32 = 0x5d6b77;
     pub const LINE: u32 = 0xdbe3e9;
     pub const WARN: u32 = 0x8a5a00;
     pub const CODE: u32 = 0xf5f7f9;
-    pub const CAM: u32 = 0x3b5d7a;
-    pub const LAMP: u32 = 0xbff3ec;
-    pub const BEAM: u32 = 0xe8fffb;
 }
 
 /// 段 1 つ。
@@ -136,37 +136,118 @@ impl SplashState {
         }
     }
 
+    /// 済んだ段の数（頭から続けて）
+    fn done(&self) -> usize {
+        self.steps.iter().take_while(|s| s.state == "ok").count()
+    }
+
     fn elapsed(&self) -> f32 {
         self.ended.unwrap_or_else(Instant::now).duration_since(self.started).as_secs_f32()
+    }
+}
+
+/// 板の先の動き（目盛り〈EDGES の番号〉で測る）。段が済むと次の区切りを越え、いまの段では次の区切りの手前まで、だんだんゆっくり進む
+/// （区切りを越えるのは、窓が確かめた後だけ）。
+struct Motion {
+    head: f32,
+    done: usize,
+    /// いまの段に入ってからの秒
+    since: f32,
+}
+
+impl Motion {
+    fn new() -> Self {
+        Motion { head: START, done: 0, since: 0. }
+    }
+
+    fn advance(&mut self, done: usize, dt: f32) {
+        self.since = if done == self.done { self.since + dt } else { 0. };
+        self.done = done;
+        let gate = |k: usize| GATES.get(k).map_or((EDGES.len() - 1) as f32, |g| g[0]);
+        let from = if done == 0 { START } else { gate(done - 1) + 1. };
+        let goal = if done >= GATES.len() { gate(done) } else { from + (gate(done) - from) * (0.88 - 0.55 * (-self.since / 2.5).exp()) };
+        self.head += (goal - self.head).max(0.) * (1. - (-dt / 0.16).exp());
     }
 }
 
 /// 起動画面。
 pub struct Splash {
     state: SplashShared,
-    icon: Option<Arc<Image>>,
+    icon: Arc<RenderImage>,
+    word: Arc<RenderImage>,
+    ground: Arc<RenderImage>,
+    /// 検査した板（元の絵）と、窓の大きさに合わせた物（合わせた大きさ・絵）
+    strip: image::RgbaImage,
+    fitted: Option<(Fit, Arc<RenderImage>)>,
+    motion: Motion,
+    drawn: Instant,
     /// 「理由をコピー」を押した時刻（1.6 秒「コピーしました」）
     copied: Option<Instant>,
     _tick: Task<()>,
 }
 
+/// 描き直しの間（板の動きがなめらかに見える間）
+const FRAME_TIME: Duration = Duration::from_millis(33);
+
 impl Splash {
     pub fn new(state: SplashShared, _window: &mut Window, cx: &mut Context<Self>) -> Self {
-        // 100ms ごとに描き直す（窓が書いた状態を読む・経過の秒・カメラの光と走査線）
+        // 描き直し続ける（窓が書いた状態を読む・経過の秒・板の動き）
         let tick = cx.spawn(async move |this, cx| loop {
-            cx.background_executor().timer(Duration::from_millis(100)).await;
+            cx.background_executor().timer(FRAME_TIME).await;
             if this.update(cx, |_, cx| cx.notify()).is_err() {
                 return;
             }
         });
-        Splash { state, icon: None, copied: None, _tick: tick }
+        Splash {
+            state,
+            icon: picture(open("icon")),
+            word: picture(open("word")),
+            ground: picture(open("ground")),
+            strip: open("strip"),
+            fitted: None,
+            motion: Motion::new(),
+            drawn: Instant::now(),
+            copied: None,
+            _tick: tick,
+        }
     }
 
-    /// アイコン（xtask::icon::png(256) と同じ絵の PNG）。無ければ絵を出さない。
-    pub fn set_icon(&mut self, png: Vec<u8>, cx: &mut Context<Self>) {
-        self.icon = Some(Arc::new(Image::from_bytes(ImageFormat::Png, png)));
-        cx.notify();
+    /// 窓の大きさに合わせた「検査した板」（窓の大きさが変わったときだけ作り直す）。
+    fn strip_for(&mut self, fit: Fit, window: &mut Window, cx: &mut Context<Self>) -> Arc<RenderImage> {
+        if self.fitted.as_ref().is_none_or(|(f, _)| *f != fit) {
+            let new = picture(fit.sample(&self.strip, seat("strip")));
+            if let Some((_, old)) = self.fitted.replace((fit, new)) {
+                cx.drop_image(old, Some(window));
+            }
+        }
+        self.fitted.as_ref().expect("いま入れた").1.clone()
     }
+}
+
+fn part(name: &str) -> &'static (&'static str, [f32; 4], &'static [u8]) {
+    PARTS.iter().find(|p| p.0 == name).expect("作るとき描いた絵")
+}
+
+fn seat(name: &str) -> [f32; 4] {
+    part(name).1
+}
+
+fn open(name: &str) -> image::RgbaImage {
+    image::load_from_memory(part(name).2).expect("作るとき描いた絵").into_rgba8()
+}
+
+/// GPUI の絵にする（色の並びは BGRA）。
+fn picture(mut im: image::RgbaImage) -> Arc<RenderImage> {
+    for p in im.pixels_mut() {
+        p.0.swap(0, 2);
+    }
+    Arc::new(RenderImage::new(vec![image::Frame::new(im)]))
+}
+
+/// 絵 name を、幅 w で出す。
+fn sized(im: &Arc<RenderImage>, name: &str, w: f32) -> gpui::Img {
+    let [_, _, pw, ph] = seat(name);
+    img(ImageSource::Render(im.clone())).flex_none().w(u(w)).h(u(w * ph / pw))
 }
 
 fn hsla(v: u32, a: f32) -> Hsla {
@@ -175,105 +256,178 @@ fn hsla(v: u32, a: f32) -> Hsla {
     c.into()
 }
 
-/// 欠陥の印（画面の MAP と同じ: ● 穴 赤・▲ 汚れ 青・■ キズ 緑・★ 周期 橙）。
-fn mark(window: &mut Window, k: usize, o: gpui::Point<Pixels>, x: f32, y: f32, r: f32) {
-    let col = [0xe0412c, 0x4c8dff, 0x2fbf71, 0xe6a52e][k];
-    let p = |dx: f32, dy: f32| point(o.x + px(x + dx), o.y + px(y + dy));
-    match k {
-        0 => window.paint_quad(gpui::fill(Bounds::new(p(-r, -r), gpui::size(px(2. * r), px(2. * r))), rgb(col)).corner_radii(px(r))),
-        2 => window.paint_quad(gpui::fill(Bounds::new(p(-r, -r), gpui::size(px(2. * r), px(2. * r))), rgb(col))),
-        _ => {
-            let pts: Vec<(f32, f32)> = if k == 1 {
-                vec![(0., -1.), (1., 1.), (-1., 1.)]
-            } else {
-                (0..10)
-                    .map(|i| {
-                        let a = -std::f32::consts::FRAC_PI_2 + i as f32 * std::f32::consts::PI / 5.;
-                        let m = if i % 2 == 1 { 0.45 } else { 1. };
-                        (a.cos() * m, a.sin() * m)
-                    })
-                    .collect()
-            };
-            let mut b = PathBuilder::fill();
-            for (i, (dx, dy)) in pts.iter().enumerate() {
-                let q = p(dx * r, dy * r);
-                if i == 0 {
-                    b.move_to(q)
-                } else {
-                    b.line_to(q)
-                }
-            }
-            b.close();
-            if let Ok(path) = b.build() {
-                window.paint_path(path, rgb(col));
-            }
-        }
+/// 段の色
+fn tone(state: &str) -> Hsla {
+    match state {
+        "ok" => hsla(c::MINT, 1.),
+        "now" => hsla(0xffffff, 1.),
+        "warn" => hsla(c::WARNED, 1.),
+        "bad" => hsla(c::CORAL, 1.),
+        _ => hsla(c::WAIT, 1.),
     }
 }
 
-/// 板の 3 区間とカメラ（720×140）。t: 経過の秒（光の呼吸と走査線）。
-fn paint_run(bounds: Bounds<Pixels>, states: &[&'static str], t: f32, window: &mut Window) {
-    let o = bounds.origin;
-    let n = states.len().max(1) as f32;
-    let w = 720. / n;
-    const SY: f32 = 106.;
-    // 印の置き場は決まった乱数で毎回同じ
-    let mut seed: u64 = 7;
-    let mut rnd = || {
-        seed = seed * 16807 % 2147483647;
-        seed as f32 / 2147483647.
-    };
-    let at = |x: f32, y: f32| point(o.x + px(x), o.y + px(y));
-    for (i, st) in states.iter().enumerate() {
-        let x = i as f32 * w;
-        let cx = x + w / 2.;
-        let dots: Vec<(usize, f32, f32)> =
-            (0..6).map(|k| (k % 4, x + 20. + (k as f32 + 0.2 + rnd() * 0.6) * ((w - 40.) / 6.), SY + 7. + rnd() * 12.)).collect();
-        let now = *st == "now";
-        // 光（いまの区間だけ。息をするように明るさが変わる）
-        if now {
-            let breathe = 0.4 + 0.6 * (0.5 - 0.5 * (t / 1.4 * std::f32::consts::TAU).cos());
-            let mut b = PathBuilder::fill();
-            b.move_to(at(cx - 7., 40.));
-            b.line_to(at(x + 14., SY));
-            b.line_to(at(x + w - 14., SY));
-            b.line_to(at(cx + 7., 40.));
-            b.close();
-            if let Ok(p) = b.build() {
-                window.paint_path(p, hsla(c::MINT, 0.26 * breathe));
-            }
-        }
-        let (fill, stroke) = match *st {
-            "ok" => (hsla(c::MINT, 0.2), hsla(c::MINT, 1.)),
-            "warn" => (hsla(c::AMBER, 0.18), hsla(c::AMBER, 1.)),
-            "bad" => (hsla(c::CORAL, 0.14), hsla(c::CORAL, 1.)),
-            "now" => (hsla(0xffffff, 0.06), hsla(c::LAMP, 1.)),
-            _ => (hsla(0xffffff, 0.06), hsla(0xffffff, 0.2)),
+/// 段の印の中の形（印の大きさを 1 とした折れ線）。字ではなく線で描く（小さくても太さが揃い、字体に左右されない）。
+fn sign(state: &str) -> &'static [&'static [[f32; 2]]] {
+    match state {
+        "ok" => &[&[[0.26, 0.52], [0.43, 0.69], [0.74, 0.34]]],
+        "warn" => &[&[[0.5, 0.22], [0.5, 0.56]], &[[0.5, 0.70], [0.5, 0.80]]],
+        "bad" => &[&[[0.31, 0.31], [0.69, 0.69]], &[[0.69, 0.31], [0.31, 0.69]]],
+        _ => &[],
+    }
+}
+
+/// 段の印（済 ✓・いま ●・まだ ○・注意 !・止まった ✕）。左の列と、絵の中の区切りの灯の両方に使う。
+fn bead(state: &str, size: f32) -> gpui::Div {
+    let col = tone(state);
+    let d = div().flex_none().relative().flex().items_center().justify_center().size(u(size)).rounded_full();
+    let lines = sign(state);
+    match state {
+        "now" => d.border_2().border_color(col).bg(rgb(c::VEIL)).child(div().size(u(size * 0.42)).rounded_full().bg(col)),
+        _ if lines.is_empty() => d.border_2().border_color(col).bg(rgb(c::VEIL)),
+        _ => d.bg(col).child(
+            canvas(
+                |_, _, _| {},
+                move |b, _, window, _| {
+                    for line in lines {
+                        let mut p = PathBuilder::stroke(b.size.width * 0.13);
+                        for (i, [x, y]) in line.iter().enumerate() {
+                            let at = b.origin + point(b.size.width * *x, b.size.height * *y);
+                            if i == 0 {
+                                p.move_to(at)
+                            } else {
+                                p.line_to(at)
+                            }
+                        }
+                        if let Ok(p) = p.build() {
+                            window.paint_path(p, rgb(c::VEIL));
+                        }
+                    }
+                },
+            )
+            .absolute()
+            .size_full(),
+        ),
+    }
+}
+
+/// 絵を窓いっぱいに広げる置き方（画面の画素で測る。余りは切る。検査機の梁と、いちばん手前の区切りの両方が残るよう、上を多めに切る）。
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Fit {
+    /// 論理 px → 画素
+    scale: f32,
+    /// 絵の全体の左上と大きさ（画素。整数）
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+}
+
+impl Fit {
+    fn new(vw: f32, vh: f32, scale: f32) -> Fit {
+        let (vw, vh) = (vw * scale, vh * scale);
+        let k = (vw / FRAME[0]).max(vh / FRAME[1]);
+        let (w, h) = ((FRAME[0] * k).round(), (FRAME[1] * k).round());
+        Fit { scale, x: ((vw - w) * 0.8).round(), y: ((vh - h) * 0.75).round(), w, h }
+    }
+
+    /// 絵の中の点（FRAME の測り方）→ 画素
+    fn at(&self, x: f32, y: f32) -> [f32; 2] {
+        [self.x + x / FRAME[0] * self.w, self.y + y / FRAME[1] * self.h]
+    }
+
+    /// 絵の 1（FRAME の測り方）が、画面では何論理 px か
+    fn unit(&self) -> f32 {
+        self.h / FRAME[1] / self.scale
+    }
+
+    /// 囲み（FRAME の測り方）が占める画素（左・上・幅・高さ。端の画素まで絵がある所）
+    fn cover(&self, [x, y, w, h]: [f32; 4]) -> [f32; 4] {
+        let ([x0, y0], [x1, y1]) = (self.at(x, y), self.at(x + w, y + h));
+        // 画素ちょうどの端を、小数の誤差で 1 画素内側へ寄せない
+        const NEAR: f32 = 0.01;
+        let ([x0, y0], [x1, y1]) = ([x0, y0].map(|v| (v - NEAR).ceil()), [x1, y1].map(|v| (v + NEAR).floor()));
+        [x0, y0, x1 - x0, y1 - y0]
+    }
+
+    fn bounds(&self, [x, y, w, h]: [f32; 4]) -> Bounds<Pixels> {
+        let v = |v: f32| px(v / self.scale);
+        Bounds::new(point(v(x), v(y)), size(v(w), v(h)))
+    }
+
+    /// 囲み at に置く絵を、画面の画素ちょうどの大きさにする（となりの 4 点をならす。画面が ground を縮めるのと同じならし方なので、重ねてもずれない）。
+    fn sample(&self, im: &image::RgbaImage, at: [f32; 4]) -> image::RgbaImage {
+        let [left, top, w, h] = self.cover(at);
+        let sharp = im.width() as f32 / at[2];
+        // 画素の番号 → 元の絵の 2 点と、後ろの点の重さ（1/256）
+        let axis = |n: f32, from: f32, all: f32, frame: f32, start: f32, len: u32| -> Vec<(u32, u32, u32)> {
+            (0..n as u32)
+                .map(|i| {
+                    let v = (((from + i as f32 + 0.5) / all * frame - start) * sharp - 0.5).clamp(0., (len - 1) as f32);
+                    (v as u32, (v as u32 + 1).min(len - 1), (v.fract() * 256.) as u32)
+                })
+                .collect()
         };
-        window.paint_quad(
-            gpui::fill(Bounds::new(at(x + 6., SY), gpui::size(px(w - 12.), px(26.))), fill)
-                .corner_radii(px(2.))
-                .border_widths(px(1.))
-                .border_color(stroke),
-        );
-        if matches!(*st, "ok" | "warn") {
-            for (k, dx, dy) in dots {
-                mark(window, k, o, dx, dy, 4.2);
+        let (xs, ys) =
+            (axis(w, left - self.x, self.w, FRAME[0], at[0], im.width()), axis(h, top - self.y, self.h, FRAME[1], at[1], im.height()));
+        let (src, stride) = (im.as_raw(), im.width() as usize * 4);
+        let mut out = Vec::with_capacity(xs.len() * ys.len() * 4);
+        for (y0, y1, ty) in ys {
+            let (a, b) = (&src[y0 as usize * stride..][..stride], &src[y1 as usize * stride..][..stride]);
+            for (x0, x1, tx) in &xs {
+                for c in 0..4 {
+                    let mix = |r: &[u8]| r[*x0 as usize * 4 + c] as u32 * (256 - tx) + r[*x1 as usize * 4 + c] as u32 * tx;
+                    out.push(((mix(a) * (256 - ty) + mix(b) * ty + (1 << 15)) >> 16) as u8);
+                }
             }
         }
-        if now {
-            // 走査線（1.5 秒で区間を渡る）
-            let sweep = (t % 1.5) / 1.5 * 200.;
-            window.paint_quad(gpui::fill(Bounds::new(at(x + 8. + sweep, SY - 2.), gpui::size(px(3.), px(30.))), rgb(c::BEAM)));
-            // カメラとランプ
-            window.paint_quad(
-                gpui::fill(Bounds::new(at(cx - 28., 10.), gpui::size(px(56.), px(30.))), rgb(c::CAM))
-                    .corner_radii(px(5.))
-                    .border_widths(px(1.))
-                    .border_color(rgb(c::LAMP)),
-            );
-            window.paint_quad(gpui::fill(Bounds::new(at(cx - 6., 19.), gpui::size(px(12.), px(12.))), rgb(c::LAMP)).corner_radii(px(6.)));
+        image::RgbaImage::from_raw(w as u32, h as u32, out).expect("大きさどおりに詰めた")
+    }
+}
+
+/// 検査ライン: 地に、検査した板（絵と、先の目盛り）を先の線まで重ね、先の縁と検査の線の光を引く
+/// （t: 経過の秒。線は息をするように明るさが変わる）。板が無いとき（止まった画面）は地だけ。
+fn paint_line(fit: Fit, ground: Arc<RenderImage>, strip: Option<(Arc<RenderImage>, f32)>, t: f32, window: &mut Window) {
+    let whole = fit.bounds([fit.x, fit.y, fit.w, fit.h]);
+    let show = |part: Bounds<Pixels>, all: Bounds<Pixels>, im: &Arc<RenderImage>, window: &mut Window| {
+        if let Err(e) = window.paint_image(part, all, Default::default(), im.clone(), 0, false) {
+            eprintln!("起動画面の絵を描けません: {e}");
         }
+    };
+    show(whole, whole, &ground, window);
+    let Some((strip, head)) = strip else { return };
+    // 目盛り k の、板の先の両端（画素）
+    let edge = |k: f32| {
+        let (a, b) = (EDGES[k as usize], EDGES[(k as usize + 1).min(EDGES.len() - 1)]);
+        let v = [0, 1, 2, 3].map(|i| a[i] + (b[i] - a[i]) * k.fract());
+        (fit.at(v[0], v[1]), fit.at(v[2], v[3]))
+    };
+    // 板の先は斜めなので、細い柱に分けて柱ごとの高さまで見せる（段は先の縁の線に隠れる）
+    const COLUMN: f32 = 6.;
+    let [x, y, w, h] = fit.cover(seat("strip"));
+    let ([x0, y0], [x1, y1]) = edge(head);
+    for i in 0..(w / COLUMN).ceil() as usize {
+        let left = i as f32 * COLUMN;
+        let col = COLUMN.min(w - left);
+        let down = y0 + (x + left + col / 2. - x0) * (y1 - y0) / (x1 - x0) - y;
+        show(fit.bounds([x + left, y, col, down.round().clamp(0., h)]), fit.bounds([x, y, w, h]), &strip, window);
+    }
+    let mut line = |k: f32, dy: f32, wide: f32, col: Hsla| {
+        let (a, b) = edge(k);
+        let one = fit.unit();
+        let mut p = PathBuilder::stroke(px(wide * one));
+        p.move_to(point(px(a[0] / fit.scale), px(a[1] / fit.scale + dy * one)));
+        p.line_to(point(px(b[0] / fit.scale), px(b[1] / fit.scale + dy * one)));
+        if let Ok(p) = p.build() {
+            window.paint_path(p, col);
+        }
+    };
+    let breath = 0.5 - 0.5 * (t / 1.6 * std::f32::consts::TAU).cos();
+    for w in [4., 10., 18.] {
+        line(0., -5., w, hsla(0xe8fdff, 0.16 * breath));
+    }
+    for (w, a) in [(20., 0.08), (12., 0.14), (5., 1.)] {
+        line(head, 0., w, hsla(c::MINT, a));
     }
 }
 
@@ -281,143 +435,129 @@ impl Render for Splash {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let st = self.state.lock().map(|s| s.clone()).unwrap_or_else(|e| e.into_inner().clone());
         let t = st.elapsed();
-        let failed = st.fail.is_some();
-        let states: Vec<&'static str> = st.steps.iter().map(|s| s.state).collect();
-        let (count, detail) = st.current();
-        let vh = f32::from(window.viewport_size().height);
-        let logo = if failed { 72. } else { 112. };
+        if st.fail.is_none() {
+            // 止まっていた間（窓を隠した など）の分は 1 コマに詰めない
+            self.motion.advance(st.done(), self.drawn.elapsed().as_secs_f32().min(0.1));
+        }
+        self.drawn = Instant::now();
+        let view = window.viewport_size();
+        let (vw, vh) = (f32::from(view.width), f32::from(view.height));
+        let fit = Fit::new(vw, vh, window.scale_factor());
 
-        // 名乗り
-        let mut hero = div()
-            .relative()
+        // 止まったときは、検査した板と灯を出さない（沈めた絵の中では読めず、白い面の下から切れ端がのぞく。段は左の列にある）
+        let ground = self.ground.clone();
+        let strip = st.fail.is_none().then(|| (self.strip_for(fit, window, cx), self.motion.head));
+        let lamps = st.steps.iter().zip(GATES).filter(|_| st.fail.is_none()).map(|(s, [_, x, y])| {
+            let ([x, y], r) = (fit.at(x, y).map(|v| v / fit.scale), 9. * fit.unit().min(1.));
+            div().absolute().left(u(x - r)).top(u(y - r)).child(bead(s.state, 2. * r))
+        });
+        let line = div()
+            .absolute()
+            .inset_0()
+            .child(canvas(|_, _, _| {}, move |_, _, window, _| paint_line(fit, ground, strip, t, window)).absolute().size_full())
+            .children(lamps);
+
+        // 左の列: 名乗りと段
+        let (_, detail) = st.current();
+        let last = st.steps.len();
+        let steps = st.steps.iter().enumerate().map(|(i, s)| {
+            let current = CURRENT.contains(&s.state);
+            let rail = div().w(u(2.)).flex_1().bg(if s.state == "ok" { hsla(c::MINT, 0.8) } else { hsla(c::WAIT, 0.35) });
+            let text = div()
+                .flex_1()
+                .min_w_0()
+                .child(
+                    div()
+                        .text_size(u(18.))
+                        .line_height(u(22.))
+                        .text_color(tone(s.state))
+                        .when(current, |d| d.font_weight(FontWeight::BOLD))
+                        .child(s.title),
+                )
+                .when(current && st.fail.is_none(), |d| {
+                    d.child(
+                        div()
+                            .mt(u(5.))
+                            .text_size(u(14.))
+                            .text_color(hsla(0xffffff, 0.84))
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .child(detail.clone()),
+                    )
+                });
+            div()
+                .flex()
+                .gap(u(16.))
+                .h(u(if i + 1 < last { 68. } else { 46. }))
+                .child(div().flex().flex_col().items_center().child(bead(s.state, 22.)).when(i + 1 < last, |d| d.child(rail)))
+                .child(text)
+        });
+        let version = if st.version.is_empty() { String::new() } else { format!("版 {}", st.version) };
+        let width = (vw * 0.29).min(500.);
+        let column = div()
+            .absolute()
+            .left(u(vw * 0.065))
+            .top_0()
+            .h_full()
+            .w(u(width))
             .flex()
             .flex_col()
-            .items_center()
-            .w(u(820.))
-            .max_w(gpui::relative(0.9))
-            .text_color(rgb(0xffffff))
-            .children(self.icon.clone().map(|i| img(i).size(u(logo))))
+            .justify_center()
+            // 絵の角丸の外の空き（3px）の分だけ左へ出し、名前の左の端に揃える
+            .child(sized(&self.icon, "icon", 84.).ml(u(-3.)))
+            .child(sized(&self.word, "word", width).mt(u(18.)))
             .child(
                 div()
-                    .mt(u(if failed { 12. } else { 22. }))
-                    .text_size(u(if failed { 30. } else { 44. }))
-                    .font_weight(FontWeight::BOLD)
-                    .line_height(gpui::relative(1.15))
-                    .child(st.name.clone()),
+                    .flex()
+                    .items_center()
+                    .gap(u(12.))
+                    .mt(u(14.))
+                    .text_size(u(18.))
+                    .text_color(hsla(0xffffff, 0.9))
+                    .child(st.subtitle.clone())
+                    .when(!version.is_empty(), |d| d.child(div().w(u(1.)).h(u(15.)).bg(hsla(0xffffff, 0.4))))
+                    .child(div().text_size(u(15.)).text_color(hsla(0xffffff, 0.8)).child(version)),
             )
-            .child(div().mt(u(4.)).text_size(u(18.)).opacity(0.82).child(st.subtitle.clone()))
-            .child(
-                div()
-                    .mt(u(12.))
-                    .min_h(u(12.))
-                    .text_size(u(11.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .opacity(0.78)
-                    .child(if st.version.is_empty() { String::new() } else { spaced(&format!("VER {}", st.version)) }),
-            );
-        if let Some((title, why)) = &st.fail {
-            hero = hero.child(self.fail_panel(title, why, cx));
-        } else {
-            let legs = div().grid().grid_cols(3).mt(u(10.)).text_size(u(13.5)).children(st.steps.iter().map(|s| {
-                let (col, bold, pre) = match s.state {
-                    "now" => (hsla(0xffffff, 1.), true, ""),
-                    "ok" => (hsla(c::MINT, 1.), false, "✓ "),
-                    "warn" => (hsla(c::AMBER, 1.), false, "! "),
-                    "bad" => (hsla(c::CORAL, 1.), true, ""),
-                    _ => (hsla(0xffffff, 0.72), false, ""),
-                };
-                div()
-                    .flex()
-                    .justify_center()
-                    .text_color(col)
-                    .when(bold, |d| d.font_weight(FontWeight::BOLD))
-                    .child(format!("{pre}{}", s.title))
-            }));
-            hero = hero.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .w(u(720.))
-                    .mt(u(40.))
-                    .child(canvas(|_, _, _| {}, move |b, _, window, _| paint_run(b, &states, t, window)).w(u(720.)).h(u(140.)))
-                    .child(legs)
-                    .child(
-                        div()
-                            .flex()
-                            .justify_center()
-                            .gap(u(10.))
-                            .mt(u(12.))
-                            .min_h(u(19.))
-                            .text_size(u(12.5))
-                            .opacity(0.78)
-                            .child(div().flex_none().child(format!("{count} / {}", st.steps.len())))
-                            .child(div().max_w(u(640.)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(detail)),
-                    ),
-            );
-        }
+            // 右の空きは、狭い窓で説明の字が絵の中の灯に触れないため
+            .child(div().mt(u(44.)).pr(u(20.)).flex().flex_col().children(steps));
 
-        // 下に敷く板とローラーの淡い断面（何も伝えない飾り。読む物の後ろには来ない）
-        let mh = vh * 0.46;
-        let vw = f32::from(window.viewport_size().width);
-        let motif = div()
-            .absolute()
-            .left_0()
-            .bottom_0()
-            .w_full()
-            .h(u(mh))
-            .child(div().absolute().left_0().w_full().top(u(mh * 330. / 400.)).h(u(mh * 14. / 400.)).bg(hsla(c::MINT, 0.04)))
-            .children([100., 420., 740., 1060., 1380.].map(|x: f32| {
-                let r = 26. * mh / 400.;
-                let r = r.max(10.);
-                div()
-                    .absolute()
-                    .left(u(x / 1600. * vw - r))
-                    .top(u(mh * 372. / 400. - r))
-                    .size(u(2. * r))
-                    .rounded_full()
-                    .border_3()
-                    .border_color(hsla(c::MINT, 0.08))
-            }));
         div()
             .id("splash")
             .relative()
-            .flex()
-            .items_center()
-            .justify_center()
             .size_full()
             .overflow_hidden()
             .bg(rgb(c::NAVY))
-            // 地: 上 35% で明るい青へ、下へ深い藍へ（CSS の radial-gradient の代わり。GPUI は 2 色の線形だけなので 2 枚に分ける）
-            .child(div().absolute().left_0().top_0().w_full().h(gpui::relative(0.35)).bg(linear_gradient(
-                180.,
-                linear_color_stop(rgb(c::NAVY), 0.),
-                linear_color_stop(rgb(c::BLUE), 1.),
-            )))
-            .child(div().absolute().left_0().bottom_0().w_full().h(gpui::relative(0.65)).bg(linear_gradient(
-                180.,
-                linear_color_stop(rgb(c::BLUE), 0.),
-                linear_color_stop(rgb(c::DEEP), 1.),
-            )))
             .font_family(crate::theme::ui_font())
             .text_size(u(15.))
-            .child(motif)
-            .child(hero)
+            .text_color(rgb(0xffffff))
+            .child(line)
+            .when_some(st.fail.as_ref(), |d, (title, why)| {
+                let left = vw * 0.065 + width + 48.;
+                d.child(div().absolute().inset_0().bg(hsla(c::VEIL, 0.74))).child(
+                    div()
+                        .absolute()
+                        .left(u(left))
+                        .top_0()
+                        .h_full()
+                        .w(u((vw - left - 48.).min(820.)))
+                        .flex()
+                        .flex_col()
+                        .justify_center()
+                        .child(self.fail_panel(title, why, cx)),
+                )
+            })
+            .child(column)
             .child(
                 div()
                     .absolute()
                     .right(u(24.))
                     .bottom(u(18.))
-                    .font_family(mono_font())
-                    .text_size(u(12.))
-                    .text_color(rgba(0xffffff99))
-                    .child(format!("{:.1} 秒", t)),
+                    .text_size(u(12.5))
+                    .text_color(hsla(0xffffff, 0.8))
+                    .child(format!("{t:.1} 秒")),
             )
     }
-}
-
-/// 字の間を空ける（版の字。CSS の letter-spacing の代わり）。
-fn spaced(t: &str) -> String {
-    t.chars().map(|c| c.to_string()).collect::<Vec<_>>().join("\u{2009}")
 }
 
 impl Splash {
@@ -428,9 +568,7 @@ impl Splash {
         let why_s: SharedString = why.to_string().into();
         let label = |t: &'static str| div().text_color(rgb(c::WARN)).text_size(u(13.)).font_weight(FontWeight::BOLD).child(t);
         div()
-            .w(u(820.))
-            .max_w(gpui::relative(1.))
-            .mt(u(34.))
+            .w_full()
             .px(u(28.))
             .py(u(24.))
             .rounded(u(16.))
@@ -449,7 +587,7 @@ impl Splash {
                     .border_color(rgb(0xf0d9a8))
                     .relative()
                     .overflow_hidden()
-                    .child(div().absolute().left_0().top_0().bottom_0().w(u(4.)).bg(rgb(c::AMBER)))
+                    .child(div().absolute().left_0().top_0().bottom_0().w(u(5.)).rounded_l(u(9.)).bg(rgb(c::AMBER)))
                     .child(label("次にすること"))
                     .child(div().mt(u(2.)).text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).line_height(gpui::relative(1.7)).child(n))
             }))
@@ -501,24 +639,17 @@ impl Splash {
     }
 }
 
-/// 撮影の場面（試しの窓の根を起動画面に替える）。アイコンは作るとき build.rs が書く物（OUT_DIR の icon.png。窓と同じ絵）。
+/// 撮影の場面（試しの窓の根を起動画面に替える）。
 pub fn scenes() -> Vec<Scene> {
     fn show(window: &mut Window, cx: &mut gpui::App, f: fn(&mut SplashState)) {
         let mut s = SplashState::new("DefectTrace", "検査計画像ビュワー");
         s.set_version(env!("CARGO_PKG_VERSION"));
         f(&mut s);
         let shared: SplashShared = Arc::new(Mutex::new(s));
-        let icon = Some(include_bytes!(concat!(env!("OUT_DIR"), "/icon.png")).to_vec());
-        window.replace_root(cx, move |window, cx| {
-            let mut v = Splash::new(shared, window, cx);
-            if let Some(png) = icon {
-                v.icon = Some(Arc::new(Image::from_bytes(ImageFormat::Png, png)));
-            }
-            v
-        });
+        window.replace_root(cx, move |window, cx| Splash::new(shared, window, cx));
     }
     vec![
-        Scene { name: "splash", run: |w, cx| show(w, cx, |_| {}), settle_ms: 300 },
+        Scene { name: "splash", run: |w, cx| show(w, cx, |_| {}), settle_ms: 1500 },
         Scene {
             name: "splash-update",
             run: |w, cx| {
@@ -527,7 +658,7 @@ pub fn scenes() -> Vec<Scene> {
                     s.step("update", "now", "新しい版が配られていないか確かめています…");
                 })
             },
-            settle_ms: 300,
+            settle_ms: 1500,
         },
         Scene {
             name: "splash-fail",
@@ -540,7 +671,7 @@ pub fn scenes() -> Vec<Scene> {
                     );
                 })
             },
-            settle_ms: 300,
+            settle_ms: 1500,
         },
     ]
 }
@@ -550,7 +681,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_finished_step_moves_the_camera_to_the_next() {
+    fn a_finished_step_moves_on_to_the_next() {
         let mut s = SplashState::new("DefectTrace", "検査計画像ビュワー");
         assert_eq!(s.current(), (1, "exe と並ぶ program フォルダ".to_string()));
         s.step("program", "ok", "C:\\app\\program");
@@ -559,6 +690,41 @@ mod tests {
         s.step("update", "ok", "");
         s.step("open", "ok", "");
         assert_eq!(s.current().0, 3);
+    }
+
+    #[test]
+    fn the_strip_crosses_a_gate_only_after_the_step_is_confirmed() {
+        let mut m = Motion::new();
+        for (done, gate) in GATES.iter().enumerate() {
+            let before = m.head;
+            for _ in 0..600 {
+                m.advance(done, 0.033);
+            }
+            assert!(m.head > before, "待つ間も進む");
+            assert!(m.head < gate[0], "確かめる前に区切り {done} を越えない");
+        }
+        for _ in 0..100 {
+            m.advance(GATES.len(), 0.033);
+        }
+        assert!(m.head > GATES[2][0] && m.head <= (EDGES.len() - 1) as f32, "全部済んだら最後の区切りを越える");
+    }
+
+    #[test]
+    fn at_the_drawn_size_the_strip_is_used_as_it_is() {
+        let im = open("strip");
+        let sharp = im.width() as f32 / seat("strip")[2];
+        let same = Fit::new(FRAME[0], FRAME[1], sharp).sample(&im, seat("strip"));
+        assert_eq!(same.dimensions(), im.dimensions());
+        let off = same.iter().zip(im.iter()).filter(|(a, b)| a.abs_diff(**b) > 1).count();
+        assert_eq!(off, 0);
+    }
+
+    #[test]
+    fn the_picture_fills_any_window() {
+        for (w, h) in [(1728., 1152.), (1536., 864.), (1280., 720.), (3440., 1440.), (900., 1000.)] {
+            let f = Fit::new(w, h, 1.5);
+            assert!(f.x <= 0. && f.y <= 0. && f.x + f.w >= (w * 1.5_f32).floor() && f.y + f.h >= (h * 1.5_f32).floor(), "{w}x{h}: {f:?}");
+        }
     }
 
     #[test]
