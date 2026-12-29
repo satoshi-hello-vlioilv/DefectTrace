@@ -42,6 +42,7 @@ const SETTINGS: &[Step] = &[
     ("設定を開く", "open", 1500),
     ("配布の頁を開く", "release", 2600),
     ("ZIP を置く", "place", 3600),
+    ("配る版を選ぶ", "dist", 3000),
     ("読み直す", "reload", 1800),
     ("配布をもう一度開く", "again", 2600),
 ];
@@ -65,6 +66,7 @@ const SCREENS: &[Step] = &[
 struct Slow {
     inner: ShootBackend,
     placed: Mutex<bool>,
+    switched: Mutex<bool>,
     bytes: AtomicU64,
 }
 
@@ -75,6 +77,9 @@ impl Slow {
             if let Some(a) = r["versions"].as_array_mut() {
                 a.insert(0, json!({"version": "4.8.0", "placedAt": "2026-10-27T09:00:00", "placedBy": "maint", "bytes": 6200000}));
             }
+        }
+        if *self.switched.lock().unwrap() {
+            r["distributed"] = json!({"version": "4.8.0", "setAt": "2026-10-27T09:05:00", "setBy": "maint", "previous": "4.6.0"});
         }
         r["cached"] = json!(cached);
         r
@@ -96,7 +101,12 @@ impl dt_ui::Backend for Slow {
                     wait(120);
                 }
                 *self.placed.lock().unwrap() = true;
-                Reply::json(&json!({"ok": true, "version": "4.8.0"}))
+                Reply::json(&json!({"version": "4.8.0", "view": self.release(true)}))
+            }
+            ("POST", "/__desktop/release/distribute") => {
+                wait(1500);
+                *self.switched.lock().unwrap() = true;
+                Reply::json(&json!({"version": "4.8.0", "notes": [], "view": self.release(true)}))
             }
             ("GET", "/__desktop/release/progress") => Reply::json(&json!({"done": self.bytes.load(Ordering::SeqCst), "total": 6_200_000})),
             ("GET", p) if p.starts_with("/api/presence") => {
@@ -207,7 +217,8 @@ fn main() {
     let version = dt_core::update::program_version(&program).unwrap_or_else(|| "dev".into());
     let core = Core::new(cfg, Some(program));
     let inner = ShootBackend { core, fake: serde_json::from_str(FAKE).unwrap(), version };
-    let backend: Arc<dyn dt_ui::Backend> = Arc::new(Slow { inner, placed: Mutex::default(), bytes: AtomicU64::new(0) });
+    let backend: Arc<dyn dt_ui::Backend> =
+        Arc::new(Slow { inner, placed: Mutex::default(), switched: Mutex::default(), bytes: AtomicU64::new(0) });
     let other = lot.ancestors().nth(5).unwrap().join("DL2/2026/2026_10/2026_10_23/2026_10_23_21_27_46");
     let zip = work.join("DefectTrace-4.8.0-windows.zip");
     std::fs::write(&zip, b"zip").unwrap();

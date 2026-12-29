@@ -42,10 +42,9 @@ pub fn turn([x, y, z]: V, a: f32) -> V {
 pub const W: f32 = 1.0;
 pub const THICK: f32 = 0.032;
 const FLOOR: f32 = -1.15;
-/// 照明の光の色・検査済みの色・欠陥の枠の色
+/// 照明の光の色・検査済みの色
 pub const LIGHT: Rgb = [0.72, 0.97, 1.0];
 const DONE: Rgb = hex(0x4fe0e6);
-const FOUND: Rgb = [1.25, 0.46, 0.26];
 
 #[derive(Clone, Copy)]
 pub enum Shape {
@@ -184,13 +183,6 @@ impl Shape {
     }
 }
 
-/// 板の上の欠陥（進む向きに伸びた汚れ。真ん中の x・z と、長さ〈x〉・幅〈z〉の半分）
-#[derive(Clone, Copy)]
-pub struct Spot {
-    pub at: [f32; 2],
-    pub half: [f32; 2],
-}
-
 /// 見る所。画面の中の点は、高さを 1・真ん中を 0 とし、x は右・y は下が正。
 #[derive(Clone, Copy)]
 pub struct Eye {
@@ -215,12 +207,18 @@ impl Eye {
         unit(add(mul(f, self.zoom), add(mul(r, x - self.shift[0]), mul(up, self.shift[1] - y))))
     }
 
-    /// 点の、画面の中の置き場
-    pub fn project(&self, p: V) -> [f32; 2] {
+    /// 点の、画面の中の置き場（奥行きで割る前の x・y と、奥行き）。点の座標の 1 次式なので、向きごとの増え方を足して使える
+    pub fn lens(&self, p: V) -> V {
         let (r, up, f, _) = self.frame();
         let q = sub(p, self.from);
-        let k = self.zoom / dot(q, f);
-        [dot(q, r) * k + self.shift[0], self.shift[1] - dot(q, up) * k]
+        let k = dot(q, f);
+        [dot(q, r) * self.zoom + self.shift[0] * k, self.shift[1] * k - dot(q, up) * self.zoom, k]
+    }
+
+    /// 点の、画面の中の置き場
+    pub fn project(&self, p: V) -> [f32; 2] {
+        let [x, y, k] = self.lens(p);
+        [x / k, y / k]
     }
 
     /// こちらを向いた板の横の縁の z
@@ -233,7 +231,6 @@ pub struct Scene<'a> {
     pub eye: Eye,
     pub rigs: [Rig; 3],
     pub wrap: Wrap,
-    pub spots: &'a [Spot],
     /// 板の始まりと先の x
     pub ends: [f32; 2],
     /// カメラを倒す角度（ラジアン）。照明は反対の側へ同じだけ倒れている（正反射）
@@ -301,7 +298,7 @@ impl Scene<'_> {
             let above = |t: f32| on(t)[1] > self.wrap.at(on(t)[0]).0;
             const N: usize = 40;
             let mut last = (from, true);
-            for i in 1..N {
+            for i in 1..=N {
                 let t = from + (to - from) * i as f32 / N as f32;
                 let now = above(t);
                 if now != last.1 {
@@ -321,12 +318,13 @@ impl Scene<'_> {
         (to > 0.0 && seen(to) && on(to)[0].abs() >= self.wrap.apart).then_some(to)
     }
 
-    /// 板の面。ロール目・映り込み・照明・欠陥・検査済みの印
+    /// 板の面。ロール目・映り込み・照明・検査済みの色。板は流れるので、進む向きに変わる物はここに描かない
+    /// （汚れと枠は ui/src/views/splash.rs が、板と一緒に動かして重ねる。ロール目は進む向きに通し、流れても見え方が変わらないようにする）
     fn strip(&self, p: V, d: V) -> Rgb {
         let (x, z) = (p[0], p[2]);
         let cell = |a: f32, b: f32| noise((x * a).floor() as i32, (z * b).floor() as i32);
         // ロール目はごく薄い（アルミニウムは、鋼板のような強いヘアラインにならない）
-        let g = 0.5 + 0.26 * roll_marks(z / W, x / W);
+        let g = 0.5 + 0.26 * roll_marks(z / W, 0.0);
         let n = unit([-self.wrap.at(x).1, 1.0, 0.0]);
         let facing = dot(d, n);
         if facing > 0.0 {
@@ -352,29 +350,8 @@ impl Scene<'_> {
         // 照明のあたる帯と、カメラが見ている 1 本の線
         c = lit(c, LIGHT, 0.36 * (-(x / 0.17).powi(2)).exp() * (0.6 + 0.6 * g));
         c = lit(c, [1.0; 3], 1.25 * (-(x / 0.016).powi(2)).exp());
-        let done = smooth(-0.01, 0.01, x);
-        for s in self.spots {
-            let (dx, dz) = (x - s.at[0], z - s.at[1]);
-            c = mix(c, hex(0x0b1a26), 0.62 * stain([dz, dx], [s.half[1], s.half[0]]));
-            if x > 0.0 {
-                // 見つけた欠陥の枠（四隅のかぎ）
-                let (hx, hz) = (s.half[0] + 0.10, s.half[1] + 0.098);
-                let (ax, az) = (dx.abs(), dz.abs());
-                let on = |v: f32, h: f32| (v - h).abs() < 0.011;
-                if ax < hx + 0.011 && az < hz + 0.011 {
-                    c = lit(c, hex(0xff5b3a), 0.16);
-                    if (on(ax, hx) || on(az, hz)) && ax > hx - 0.075 && az > hz - 0.062 {
-                        c = FOUND;
-                    }
-                }
-            }
-        }
-        if x > 0.0 {
-            // 位置を測ってある印の升目
-            let line = |v: f32| 1.0 - smooth(0.0, 0.012, ((v * 4.0 + 200.0).fract() - 0.5).abs() / 4.0);
-            c = lit(c, DONE, done * (0.035 + 0.055 * line(x).max(line(z))));
-        }
-        c
+        // 検査済みの板は、わずかに青緑
+        lit(c, DONE, 0.035 * smooth(-0.01, 0.01, x))
     }
 
     fn color(&self, o: V, d: V, v: f32, far: f32) -> Rgb {
@@ -436,26 +413,44 @@ impl Scene<'_> {
         c
     }
 
-    /// w×h の絵（1 点を 2×2 に分けてならす）。
+    /// 絵の点（高さを 1 とする x・y）を 2×2 に分けた光線の向き
+    fn rays(&self, a: &Art, x: f32, y: f32) -> [V; 4] {
+        let half = 0.25 / a.h as f32;
+        [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)]
+            .map(|(i, j)| self.eye.ray(x + i * half - 0.5 * a.w as f32 / a.h as f32, y + j * half - 0.5))
+    }
+
+    /// w×h の絵。
     pub fn draw(&self, w: usize, h: usize) -> Art {
         let far = self.eye.frame().3;
+        // 明るすぎる所をなだらかに抑える
+        let soft = |v: f32| if v < 0.7 { v } else { 1.0 - 0.3 * (-(v - 0.7) / 0.3).exp() };
         let mut a = Art::new(w, h, h as f32);
-        let half = 0.25 / h as f32;
+        let blank = Art::new(w, h, h as f32);
         a.paint(
             |_, _| -1e4,
             |x, y| {
-                let mut sum = [0.0; 3];
-                for (i, j) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
-                    let (x, y) = (x + i * half, y + j * half);
-                    let d = self.eye.ray(x - 0.5 * w as f32 / h as f32, y - 0.5);
-                    // 明るすぎる所をなだらかに抑える
-                    let soft = |v: f32| if v < 0.7 { v } else { 1.0 - 0.3 * (-(v - 0.7) / 0.3).exp() };
-                    sum = add(sum, self.color(self.eye.from, d, y, far).map(soft));
-                }
-                (mul(sum, 0.25), 1.0)
+                (
+                    mul(
+                        self.rays(&blank, x, y).iter().fold([0.0; 3], |sum, d| add(sum, self.color(self.eye.from, *d, y, far).map(soft))),
+                        0.25,
+                    ),
+                    1.0,
+                )
             },
         );
         a
+    }
+
+    /// 絵のうち、板の手前にある物だけを残す（板の上に重ねた汚れと枠を、ロールや照明の陰に隠すため）。
+    pub fn over(&self, mut picture: Art) -> Art {
+        let blank = Art::new(picture.w, picture.h, picture.s);
+        let hides = |d: &V| {
+            let strip = if d[1] < -1e-5 { self.on_strip(self.eye.from, *d) } else { None };
+            strip.is_some_and(|t| self.nearest(self.eye.from, *d).is_some_and(|(h, _)| h.t < t))
+        };
+        picture.fade(|x, y| 0.25 * self.rays(&blank, x, y).iter().filter(|d| hides(d)).count() as f32);
+        picture
     }
 }
 

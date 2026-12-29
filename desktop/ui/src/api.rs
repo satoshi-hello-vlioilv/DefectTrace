@@ -87,10 +87,16 @@ impl Api {
     /// `send` と同じ。答えまで何十秒も待つことがある物（LotDsp を読む）に使う: 専用の糸で待ち、裏の糸（数は CPU の数）を塞がない
     /// （塞ぐと、その間の縮小画像や一覧の読み込みが遅れる）。
     pub fn send_long(&self, cx: &App, method: &str, path: &str, body: Value) -> Task<Res<Value>> {
-        let (me, method, path) = (self.clone(), method.to_string(), path.to_string());
+        let (method, path) = (method.to_string(), path.to_string());
+        self.long(cx, move |me| me.call_json(&method, &path, "", Some(&body)))
+    }
+
+    /// 長く掛かる問い合わせを、専用の糸で待つ。
+    pub fn long(&self, cx: &App, call: impl FnOnce(&Self) -> Res<Value> + Send + 'static) -> Task<Res<Value>> {
+        let me = self.clone();
         let (tx, rx) = futures_channel::oneshot::channel();
         let made = std::thread::Builder::new().name("dt-long".into()).spawn(move || {
-            let _ = tx.send(me.call_json(&method, &path, "", Some(&body)));
+            let _ = tx.send(call(&me));
         });
         cx.background_executor().spawn(async move {
             made.map_err(|e| format!("裏の仕事を始められません: {e}"))?;

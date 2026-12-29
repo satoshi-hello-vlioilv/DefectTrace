@@ -14,8 +14,8 @@
 //! 置くときは `.<版>.placing-<pid>` へ写して指紋を確かめ直し、release.json を書いてから名前を変える（各 PC が置きかけを読まない）。
 //! 消すときは逆に、先に `.<版>.removing-<pid>` へ名前を変えてから中身を消す（各 PC が消しかけを読まない）。
 
-use crate::release::{self, Release, Scan, DISTRIBUTE, MARKER};
-use crate::update::{self, dist_root, extract_zip, read_json, sha256_file, validate_dist, write_json, Paths};
+use crate::release::{self, Distribute, Release, Scan, DISTRIBUTE, MARKER};
+use crate::update::{self, dist_root, extract_zip, read_json, sha256_file, sha256_of, validate_dist, write_json, Paths};
 use serde_json::{json, Value};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -54,27 +54,39 @@ fn dist_brand(root: &Path) -> Result<Value, String> {
     read_json(&root.join("program").join("app").join("brand.json")).ok_or_else(|| "ZIP に program\\app\\brand.json がありません".into())
 }
 
-/// 写しながら進み具合を伝える。
-fn copy_with_progress(from: &Path, to: &Path, progress: Progress) -> Result<u64, String> {
-    let total = std::fs::metadata(from).map(|m| m.len()).unwrap_or(0);
-    let mut r = std::fs::File::open(from).map_err(|e| format!("{} を開けません: {e}", from.display()))?;
-    let mut w = std::fs::File::create(to).map_err(|e| format!("{} を書けません: {e}", to.display()))?;
-    let (mut buf, mut done) = (vec![0u8; 1 << 20], 0u64);
-    loop {
-        let n = r.read(&mut buf).map_err(|e| e.to_string())?;
-        if n == 0 {
-            break;
-        }
-        w.write_all(&buf[..n]).map_err(|e| format!("置き場へ書けません: {e}"))?;
-        done += n as u64;
-        progress("copy", done, total);
-    }
-    w.sync_all().map_err(|e| e.to_string())?;
-    Ok(done)
+/// 置き場を変えた結果: 答えと、変えた後の置き場の様子（画面が、もう一度たどるのを待たずに出せるように）。
+#[derive(Debug)]
+pub struct Changed {
+    pub reply: Value,
+    pub scan: Scan,
 }
 
-/// 画面から選んだ ZIP を置き場に置く。→ 置いた版の release.json
-pub fn place(p: &Paths, found: &Path, zip: &Path, source_name: &str, app_id: &str, who: &Who, progress: Progress) -> Result<Value, String> {
+/// 読みながら to へ書き、進み具合を stage として伝える。
+fn pump(from: &Path, to: &mut impl Write, stage: &str, progress: Progress) -> Result<(), String> {
+    let mut r = std::fs::File::open(from).map_err(|e| format!("{} を開けません: {e}", from.display()))?;
+    let total = r.metadata().map(|m| m.len()).unwrap_or(0);
+    let (mut buf, mut done) = (vec![0u8; 1 << 20], 0u64);
+    loop {
+        let n = r.read(&mut buf).map_err(|e| format!("{} を読めません: {e}", from.display()))?;
+        if n == 0 {
+            return Ok(());
+        }
+        to.write_all(&buf[..n]).map_err(|e| format!("書けません: {e}"))?;
+        done += n as u64;
+        progress(stage, done, total);
+    }
+}
+
+/// 画面から選んだ ZIP を置き場に置く。→ 置いた版の release.json と、置いた後の様子
+pub fn place(
+    p: &Paths,
+    found: &Path,
+    zip: &Path,
+    source_name: &str,
+    app_id: &str,
+    who: &Who,
+    progress: Progress,
+) -> Result<Changed, String> {
     progress("check", 0, 0);
     let work = p.work();
     std::fs::create_dir_all(&work).map_err(|e| e.to_string())?;
@@ -97,7 +109,7 @@ pub fn place(p: &Paths, found: &Path, zip: &Path, source_name: &str, app_id: &st
     })();
     let _ = std::fs::remove_dir_all(&tmp);
     let (version, exe, name) = checked?;
-    let scan = release::scan(found, app_id);
+    let mut scan = release::scan(found, app_id);
     if scan.find(&version).is_some() {
         return Err(format!("版 {version} はもう置いてあります（同じ版は置けません。取り込んだ PC と中身が食い違うため）"));
     }
@@ -111,9 +123,13 @@ pub fn place(p: &Paths, found: &Path, zip: &Path, source_name: &str, app_id: &st
         std::fs::create_dir_all(&placing).map_err(|e| format!("置き場にフォルダを作れません（{}）: {e}", placing.display()))?;
         let zip_name = format!("{name}-{version}-windows.zip");
         let sha = sha256_file(zip).map_err(|e| e.to_string())?;
-        copy_with_progress(zip, &placing.join(&zip_name), progress)?;
+        let to = placing.join(&zip_name);
+        let mut file = std::fs::File::create(&to).map_err(|e| format!("{} を書けません: {e}", to.display()))?;
+        pump(zip, &mut file, "copy", progress)?;
+        file.sync_all().map_err(|e| e.to_string())?;
+        drop(file);
         progress("finish", 0, 0);
-        if sha256_file(&placing.join(&zip_name)).map_err(|e| e.to_string())? != sha {
+        if sha256_file(&to).map_err(|e| e.to_string())? != sha {
             return Err("置き場へ写した ZIP の指紋が元と違います（写す途中で壊れました）".to_string());
         }
         let rel = json!({"schema": 1, "app_id": app_id, "name": name, "version": version, "zip": zip_name, "sha256": sha, "exe": exe,
@@ -126,13 +142,16 @@ pub fn place(p: &Paths, found: &Path, zip: &Path, source_name: &str, app_id: &st
     if result.is_err() {
         let _ = std::fs::remove_dir_all(&placing);
     }
-    result
+    let reply = result?;
+    scan.versions.extend(release::release_of(&dest, reply.clone(), app_id)?);
+    Ok(Changed { reply, scan })
 }
 
+/// 読み終えた配る ZIP。
+type Zip<'a> = zip::ZipArchive<std::io::Cursor<&'a [u8]>>;
+
 /// ZIP の中から配る形の exe を取り出す（配る入口にする）。
-fn extract_exe(zip: &Path, exe: &str, to: &Path) -> Result<(), String> {
-    let f = std::fs::File::open(zip).map_err(|e| e.to_string())?;
-    let mut z = zip::ZipArchive::new(f).map_err(|e| e.to_string())?;
+fn extract_exe(z: &mut Zip, exe: &str, to: &Path) -> Result<(), String> {
     let names: Vec<String> = z.file_names().map(|n| n.map(|n| n.into_owned()).map_err(|e| e.to_string())).collect::<Result<_, _>>()?;
     // 配る形の根（program/app/static/index.html の program の隣）の exe
     let root = names
@@ -146,23 +165,29 @@ fn extract_exe(zip: &Path, exe: &str, to: &Path) -> Result<(), String> {
     std::fs::write(to, buf).map_err(|e| format!("{} を書けません: {e}", to.display()))
 }
 
-/// 配る版を決める: distribute.json を書き、配る入口（その版の ZIP の exe）をアプリのフォルダの直下に置く。→ {version, notes}
-pub fn set_distributed(found: &Path, version: &str, app_id: &str, who: &Who) -> Result<Value, String> {
-    let scan = release::scan(found, app_id);
+/// 配る版を決める: distribute.json を書き、配る入口（その版の ZIP の exe）をアプリのフォルダの直下に置く。→ {version, notes} と、決めた後の様子
+pub fn set_distributed(found: &Path, version: &str, app_id: &str, who: &Who, progress: Progress) -> Result<Changed, String> {
+    progress("check", 0, 0);
+    let mut scan = release::scan(found, app_id);
     let rel: &Release = scan.find(version).ok_or_else(|| format!("版 {version} は置き場にありません"))?;
-    if sha256_file(&rel.zip_path()).map_err(|e| format!("版 {version} の ZIP を読めません: {e}"))? != rel.sha256 {
+    // 共有の ZIP を読むのは 1 回だけ（指紋を確かめるのも、入口を取り出すのも、読んだ物から）
+    let mut body = Vec::new();
+    pump(&rel.zip_path(), &mut body, "check", progress).map_err(|e| format!("版 {version} の ZIP を読めません: {e}"))?;
+    if sha256_of(&body) != rel.sha256 {
         return Err(format!("版 {version} の ZIP の指紋が release.json と違います（置いている途中か、壊れています）"));
     }
+    let mut z = Zip::new(std::io::Cursor::new(&body)).map_err(|e| format!("版 {version} の ZIP を読めません: {e}"))?;
+    progress("entry", 0, 0);
     let folder = app_folder(found, &scan, &rel.name);
     let mut notes = vec![];
     // 配る入口: 指紋を確かめた ZIP からだけ取り出す
     let entry = folder.join(&rel.exe);
     let tmp = folder.join(format!(".{}.new-{}", rel.exe, std::process::id()));
-    extract_exe(&rel.zip_path(), &rel.exe, &tmp)?;
+    extract_exe(&mut z, &rel.exe, &tmp)?;
     if let Err(e) = update::rename_patiently(&tmp, &entry) {
         let _ = std::fs::remove_file(&tmp);
         notes.push(format!(
-            "配る入口（{}）を置き換えられませんでした（だれかが入口を開いている最中かもしれません）。少し待ってから、もう一度「この版を配る」を押してください: {e}",
+            "配る入口（{}）を置き換えられませんでした（だれかが入口を開いている最中かもしれません）。少し待ってから、もう一度この版を配ってください: {e}",
             entry.display()
         ));
     }
@@ -178,7 +203,7 @@ pub fn set_distributed(found: &Path, version: &str, app_id: &str, who: &Who) -> 
             continue;
         }
         let tmp = folder.join(format!(".{old}.new-{}", std::process::id()));
-        let kept = extract_exe(&rel.zip_path(), &old, &tmp).is_ok() && update::rename_patiently(&tmp, &folder.join(&old)).is_ok();
+        let kept = extract_exe(&mut z, &old, &tmp).is_ok() && update::rename_patiently(&tmp, &folder.join(&old)).is_ok();
         let _ = std::fs::remove_file(&tmp);
         if kept {
             aliases.push(old);
@@ -189,17 +214,18 @@ pub fn set_distributed(found: &Path, version: &str, app_id: &str, who: &Who) -> 
     let d = json!({"schema": 1, "app_id": app_id, "version": version, "entry": rel.exe, "aliases": aliases, "setAt": now_text(),
                    "setBy": who.login, "setPc": who.pc, "previous": previous});
     write_json(&folder.join(DISTRIBUTE), &d)?;
-    Ok(json!({"version": version, "notes": notes, "entry": entry}))
+    scan.distribute = Some(Distribute { dir: folder, version: version.into(), raw: d });
+    Ok(Changed { reply: json!({"version": version, "notes": notes, "entry": entry}), scan })
 }
 
 /// 推奨アップデートの札を付ける・外す（配っている版にだけ。配る版はそのまま）。note は知らせに添える短い理由（120 字まで）。→ {version, recommended}
-pub fn set_recommended(found: &Path, app_id: &str, version: &str, on: bool, note: &str, who: &Who) -> Result<Value, String> {
-    let scan = release::scan(found, app_id);
-    let dist = scan.distribute.as_ref().ok_or("配る版がまだ決まっていません。先に「この版を配る」で配る版を決めてください")?;
+pub fn set_recommended(found: &Path, app_id: &str, version: &str, on: bool, note: &str, who: &Who) -> Result<Changed, String> {
+    let mut scan = release::scan(found, app_id);
+    let dist = scan.distribute.as_mut().ok_or("配る版がまだ決まっていません。先に「この版を配る」で配る版を決めてください")?;
     if dist.version != version {
         return Err(format!("推奨の札は、配っている版（{}）にだけ付けられます（版 {version} は配っていません）", dist.version));
     }
-    let mut d = dist.raw.clone();
+    let d = &mut dist.raw;
     let rec = on.then(|| {
         let note: String = note.trim().chars().take(120).collect();
         json!({"note": note, "setAt": now_text(), "setBy": who.login, "setPc": who.pc})
@@ -212,15 +238,15 @@ pub fn set_recommended(found: &Path, app_id: &str, version: &str, on: bool, note
             }
         }
     }
-    write_json(&dist.dir.join(DISTRIBUTE), &d)?;
-    Ok(json!({"version": dist.version, "recommended": rec}))
+    write_json(&dist.dir.join(DISTRIBUTE), d)?;
+    Ok(Changed { reply: json!({"version": version, "recommended": rec}), scan })
 }
 
 /// 置いた版を消す（配っている版は消さない）。→ {version, removed, notes}
 /// 版のフォルダを `.<版>.removing-<pid>` に変えてから消す。名前を変えた時点で各 PC からは見えない（scan は「.」で始まる物を見ない）ので、
 /// 中身を消しきれなくても（同期・だれかが開いている）消しかけの版を取り込む PC は無い。残った物は理由を添えて言う。
-pub fn remove_version(found: &Path, version: &str, app_id: &str) -> Result<Value, String> {
-    let scan = release::scan(found, app_id);
+pub fn remove_version(found: &Path, version: &str, app_id: &str) -> Result<Changed, String> {
+    let mut scan = release::scan(found, app_id);
     if scan.distribute.as_ref().is_some_and(|d| d.version == version) {
         return Err(format!("版 {version} は配っている版なので消せません。先にほかの版を配ってから消してください"));
     }
@@ -239,7 +265,8 @@ pub fn remove_version(found: &Path, version: &str, app_id: &str) -> Result<Value
             notes.push(format!("各 PC からはもう見えませんが、{} を消しきれませんでした。あとで手で消してください: {e}", gone.display()));
         }
     }
-    Ok(json!({"version": version, "removed": removed, "notes": notes}))
+    scan.versions.retain(|r| r.version != version);
+    Ok(Changed { reply: json!({"version": version, "removed": removed, "notes": notes}), scan })
 }
 
 /// 配布の画面の答え（GET /__desktop/release）。置き場をたどる（同期フォルダでは遅い）。
@@ -349,7 +376,7 @@ mod tests {
         let who = Who { login: "maint".into(), pc: "PC1".into() };
         let none = |_: &str, _: u64, _: u64| {};
         make_zip(&d.join("a.zip"), "3.10.0", "exe-1", ID);
-        let r = place(&p, &rels, &d.join("a.zip"), "a.zip", ID, &who, &none).unwrap();
+        let r = place(&p, &rels, &d.join("a.zip"), "a.zip", ID, &who, &none).unwrap().reply;
         assert_eq!((r["version"].as_str(), r["placedBy"].as_str()), (Some("3.10.0"), Some("maint")));
         assert!(rels.join("App").join("versions").join("3.10.0").join(MARKER).is_file(), "置き場\\アプリ名\\versions\\版");
         assert!(place(&p, &rels, &d.join("a.zip"), "a.zip", ID, &who, &none).unwrap_err().contains("もう置いて"), "同じ版は置かない");
@@ -363,20 +390,26 @@ mod tests {
         assert_eq!(release::scan(&rels, ID).newest().unwrap().version, "3.10.0");
         // 配る
         make_zip(&d.join("b.zip"), "3.10.1", "exe-2", ID);
-        place(&p, &rels, &d.join("b.zip"), "b.zip", ID, &who, &none).unwrap();
-        let s = set_distributed(&rels, "3.10.1", ID, &who).unwrap();
+        let mut done = place(&p, &rels, &d.join("b.zip"), "b.zip", ID, &who, &none).unwrap().scan;
+        done.versions.sort_by(|a, b| a.dir.cmp(&b.dir));
+        assert_eq!(done, release::scan(&rels, ID));
+        let done = set_distributed(&rels, "3.10.1", ID, &who, &none).unwrap();
+        assert_eq!(done.scan, release::scan(&rels, ID), "返す様子は、たどり直した物と同じ");
+        let s = done.reply;
         assert!(s["notes"].as_array().unwrap().is_empty(), "{s}");
         let entry = rels.join("App").join("App.exe");
         assert_eq!(std::fs::read_to_string(&entry).unwrap(), "exe-2", "配る入口はその版の exe");
-        let back = set_distributed(&rels, "3.10.0", ID, &who).unwrap();
+        let back = set_distributed(&rels, "3.10.0", ID, &who, &none).unwrap().reply;
         assert_eq!(back["version"], "3.10.0");
         let dj = read_json(&rels.join("App").join(DISTRIBUTE)).unwrap();
         assert_eq!((dj["version"].as_str(), dj["previous"].as_str()), (Some("3.10.0"), Some("3.10.1")), "戻すのも選び直し・前の版を覚える");
         assert_eq!(std::fs::read_to_string(&entry).unwrap(), "exe-1");
-        assert!(set_distributed(&rels, "9.9.9", ID, &who).is_err());
+        assert!(set_distributed(&rels, "9.9.9", ID, &who, &none).is_err());
         // 推奨アップデートの札: 配っている版にだけ付く・理由を添える・外せる・配る版を選び直すと外れる
         assert!(set_recommended(&rels, ID, "3.10.1", true, "", &who).unwrap_err().contains("配っている版"), "配っていない版には付けない");
-        let r = set_recommended(&rels, ID, "3.10.0", true, "  画像の読み込みの直し  ", &who).unwrap();
+        let done = set_recommended(&rels, ID, "3.10.0", true, "  画像の読み込みの直し  ", &who).unwrap();
+        assert_eq!(done.scan, release::scan(&rels, ID));
+        let r = done.reply;
         let dj = read_json(&rels.join("App").join(DISTRIBUTE)).unwrap();
         assert_eq!(
             (dj["recommended"]["note"].as_str(), dj["version"].as_str()),
@@ -386,11 +419,11 @@ mod tests {
         set_recommended(&rels, ID, "3.10.0", false, "", &who).unwrap();
         assert!(read_json(&rels.join("App").join(DISTRIBUTE)).unwrap()["recommended"].is_null(), "外せる");
         set_recommended(&rels, ID, "3.10.0", true, "", &who).unwrap();
-        set_distributed(&rels, "3.10.1", ID, &who).unwrap();
+        set_distributed(&rels, "3.10.1", ID, &who, &none).unwrap();
         let dj = read_json(&rels.join("App").join(DISTRIBUTE)).unwrap();
         assert!(dj["recommended"].is_null(), "選び直すと札は外れる");
-        set_distributed(&rels, "3.10.0", ID, &who).unwrap(); // 後の確かめのため、配る版を 3.10.0 に戻す
-                                                             // 画面の答え
+        set_distributed(&rels, "3.10.0", ID, &who, &none).unwrap(); // 後の確かめのため、配る版を 3.10.0 に戻す
+                                                                    // 画面の答え
         let v = view(&rels, false, "src", ID, "App", json!({}));
         assert_eq!((v["versions"].as_array().unwrap().len(), v["entry"]["exists"].as_bool()), (2, Some(true)));
         // 新しい PC: 入口を開くだけで配る版を取り込み、app に据える
@@ -404,7 +437,9 @@ mod tests {
         assert_eq!(install_from_entry(&p, &rels.join("App"), ID, &|_| {}).unwrap(), "3.10.0", "2 回目は写さない");
         // 消す: 配っている版は消さない。ほかの版は消え、各 PC の一覧からも消える
         assert!(remove_version(&rels, "3.10.0", ID).unwrap_err().contains("配っている版"), "配っている版は消さない");
-        let r = remove_version(&rels, "3.10.1", ID).unwrap();
+        let done = remove_version(&rels, "3.10.1", ID).unwrap();
+        assert_eq!(done.scan, release::scan(&rels, ID));
+        let r = done.reply;
         assert_eq!((r["removed"].as_u64(), r["notes"].as_array().unwrap().len()), (Some(1), 0), "{r}");
         assert!(!rels.join("App").join("versions").join("3.10.1").exists(), "版のフォルダが消える");
         let left: Vec<_> = std::fs::read_dir(rels.join("App").join("versions")).unwrap().flatten().map(|e| e.file_name()).collect();
@@ -424,11 +459,11 @@ mod tests {
         let app = rels.join("App");
         make_zip(&d.join("a.zip"), "3.18.2", "old-exe", ID);
         place(&p, &rels, &d.join("a.zip"), "a.zip", ID, &who, &none).unwrap();
-        set_distributed(&rels, "3.18.2", ID, &who).unwrap();
+        set_distributed(&rels, "3.18.2", ID, &who, &none).unwrap();
         // 名前を変えた版: 入口は New.exe、ZIP に前の名前の App.exe を同じ中身で入れる
         make_zip_named(&d.join("b.zip"), "3.19.0", "New.exe", "new-exe", ID, &["App.exe"]);
         place(&p, &rels, &d.join("b.zip"), "b.zip", ID, &who, &none).unwrap();
-        set_distributed(&rels, "3.19.0", ID, &who).unwrap();
+        set_distributed(&rels, "3.19.0", ID, &who, &none).unwrap();
         assert_eq!(std::fs::read_to_string(app.join("New.exe")).unwrap(), "new-exe", "新しい名前の入口");
         assert_eq!(std::fs::read_to_string(app.join("App.exe")).unwrap(), "new-exe", "前の名前の入口は新しい中身で残す");
         assert_eq!(read_json(&app.join(DISTRIBUTE)).unwrap()["aliases"], json!(["App.exe"]));
@@ -437,7 +472,7 @@ mod tests {
         // 名前の歴史を外した版（ZIP に App.exe が無い）を配れば、前の名前の入口は消える
         make_zip_named(&d.join("c.zip"), "3.20.0", "New.exe", "newer", ID, &[]);
         place(&p, &rels, &d.join("c.zip"), "c.zip", ID, &who, &none).unwrap();
-        set_distributed(&rels, "3.20.0", ID, &who).unwrap();
+        set_distributed(&rels, "3.20.0", ID, &who, &none).unwrap();
         assert!(!app.join("App.exe").exists() && read_json(&app.join(DISTRIBUTE)).unwrap()["aliases"] == json!([]));
         assert_eq!(entry_folder(&app.join("App.exe"), ID), None);
         let _ = std::fs::remove_dir_all(&d);
@@ -461,7 +496,7 @@ mod tests {
         let scan = release::scan(&rels, ID);
         assert_eq!(scan.by_version().iter().map(|r| r.version.as_str()).collect::<Vec<_>>(), ["3.11.0", "3.10.0"], "前の形の版も読む");
         assert_eq!(app_folder(&rels, &scan, "App"), rels.join("App"), "versions の下の版のアプリのフォルダは versions の上");
-        set_distributed(&rels, "3.10.0", ID, &who).unwrap();
+        set_distributed(&rels, "3.10.0", ID, &who, &none).unwrap();
         assert_eq!(std::fs::read_to_string(rels.join("App").join("App.exe")).unwrap(), "exe-1", "前の形の版も配れる");
         // 置き場にアプリのフォルダそのもの（空）を書いたとき: その下に versions を作る（アプリ名のフォルダを重ねない）
         let own = d.join("Box").join("App");
@@ -469,7 +504,7 @@ mod tests {
         make_zip(&d.join("c.zip"), "3.12.0", "exe-3", ID);
         place(&p, &own, &d.join("c.zip"), "c.zip", ID, &who, &none).unwrap();
         assert!(own.join("versions").join("3.12.0").join(MARKER).is_file(), "置き場\\versions\\版");
-        set_distributed(&own, "3.12.0", ID, &who).unwrap();
+        set_distributed(&own, "3.12.0", ID, &who, &none).unwrap();
         assert!(own.join(DISTRIBUTE).is_file() && own.join("App.exe").is_file(), "配る版・配る入口はアプリのフォルダの直下");
         assert_eq!(install_from_entry(&p, &own, ID, &|_| {}).unwrap(), "3.12.0", "配る入口から versions の下の版を取り込む");
         let _ = std::fs::remove_dir_all(&d);

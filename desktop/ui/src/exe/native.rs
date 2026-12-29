@@ -139,11 +139,8 @@ impl Native {
             }
             ("POST", "/__desktop/shortcut/decline") => reply_of(install::decline(&upd.paths).map_err(|e| (500, e))),
             ("GET", "/__desktop/release") => Reply::json(&upd.release_view(&settings(), arg("cached") == "1")),
-            ("GET", "/__desktop/release/progress") => Reply::json(&upd.place_progress()),
-            ("POST", "/__desktop/release/place") => reply_of(upd.place(&settings(), &arg("name"), body).map(|r| {
-                upd.wake();
-                json!({"version": r["version"], "bytes": r["bytes"]})
-            })),
+            ("GET", "/__desktop/release/progress") => Reply::json(&upd.change_progress()),
+            ("POST", "/__desktop/release/place") => reply_of(upd.place(&settings(), &arg("name"), body)),
             ("POST", "/__desktop/release/distribute") => reply_of(upd.distribute(&settings(), &s("version"))),
             ("POST", "/__desktop/release/recommend") => {
                 reply_of(upd.set_recommended(&settings(), &s("version"), v["on"] == true, &s("note")))

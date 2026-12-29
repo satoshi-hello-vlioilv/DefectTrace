@@ -8,6 +8,7 @@
 //!   POST /__desktop/update/probe（置き場の「確かめる」: この PC での見え方で置き場を探す）
 //! - 配布の画面（GET /__desktop/release）は、置き場をたどった結果を覚える。cached=1 なら覚えた結果をすぐ返し（cachedAt つき）、
 //!   画面は裏で cached なしを尋ねて確かめ直す（同期フォルダの置き場をたどるのは遅い）
+//! - 置き場を変える操作（置く・配る・推奨・消す）は、答えに変えた後の画面（view）を付ける。画面はたどり直しを待たずに出せる
 
 use dt_core::brand::brand;
 use dt_core::distribute::{self, Who};
@@ -15,6 +16,7 @@ use dt_core::guard::{guard, rest, Hold};
 use dt_core::release;
 use dt_core::update::{self, Paths};
 use serde_json::{json, Map, Value};
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
@@ -29,11 +31,24 @@ pub struct Updater {
     pub current: String,
     state: Mutex<Map<String, Value>>,
     wake: (Mutex<bool>, Condvar),
-    /// 版を置いている最中の進み具合（1 台で同時に置けるのは 1 本）
-    placing: Mutex<Option<Value>>,
-    /// 配布の画面の答えの覚え（置き場の設定, 答え（me なし）, たどった時刻）
-    view_cache: Mutex<Option<(String, Value, String)>>,
+    /// 確かめている最中か（取り込みまで）
+    checking: AtomicBool,
+    /// 置き場を変えている最中（版を置く・配る版を選ぶ・推奨・消す）の進み具合。1 台で同時にできるのは 1 つ
+    changing: Mutex<Option<Value>>,
+    known: Mutex<Known>,
 }
+
+/// 置き場の様子の覚え。
+#[derive(Default)]
+struct Known {
+    /// この窓が置き場を変えた回数。たどっている間に増えたら、そのたどった答えは古い
+    changes: u64,
+    /// 配布の画面の答え（置き場の設定, 答え（me なし）, たどった時刻）
+    view: Option<(String, Value, String)>,
+}
+
+/// たどり終えた置き場: 見つけた場所・この PC での見え方に合わせたか・中身。
+type Seen = (std::path::PathBuf, bool, release::Scan);
 
 /// 置き場の設定（参照先 update.source）に、配る入口から入れた PC が控えた置き場を後ろの候補として足す。
 pub fn source_with_entry(paths: &Paths, source: &str) -> String {
@@ -47,14 +62,6 @@ pub fn source_with_entry(paths: &Paths, source: &str) -> String {
         }
         _ => source.to_string(),
     }
-}
-
-/// 配布の画面の答えに、だれか（me）と、覚えた答えなら いつたどった物か（cachedAt）を入れる。
-fn with_me(mut v: Value, me: Value, cached_at: Option<&str>) -> Value {
-    v["me"] = me;
-    v["cached"] = json!(cached_at.is_some());
-    v["checkedAt"] = json!(cached_at.map(str::to_string).unwrap_or_else(|| chrono::Local::now().format("%Y-%m-%dT%H:%M:%S").to_string()));
-    v
 }
 
 /// 更新の置き場の設定と、だれか（Windows のログイン名・PC の名前・版を置いてよいか）。
@@ -83,14 +90,18 @@ impl Updater {
             current,
             state: Mutex::new(st),
             wake: (Mutex::new(false), Condvar::new()),
-            placing: Mutex::new(None),
-            view_cache: Mutex::new(None),
+            checking: AtomicBool::new(installed),
+            changing: Mutex::new(None),
+            known: Mutex::default(),
         })
     }
 
     /// 画面へ（GET /__desktop/update）。
     pub fn status(&self) -> Value {
         let mut s = self.state.hold().clone();
+        // 確かめ・取り込みの途中か、これから始める所か（済むまで、画面は短い間隔で尋ね直す）
+        let busy = self.installed && (self.checking.load(SeqCst) || *self.wake.0.hold());
+        s.insert("busy".into(), json!(busy));
         s.insert("failed".into(), json!(update::failed_versions(&self.paths)));
         Value::Object(s)
     }
@@ -121,9 +132,11 @@ impl Updater {
             if let Err(e) = guard("更新の確かめ", || me.check(&ask, log)) {
                 me.set(json!({"state": "error", "problem": e}));
             }
+            me.checking.store(false, SeqCst);
             let (m, cv) = (&me.wake.0, &me.wake.1);
             let g = m.hold();
             let (mut g, _) = rest(cv.wait_timeout_while(g, EVERY, |w| !*w));
+            me.checking.store(true, SeqCst);
             *g = false;
         });
     }
@@ -131,7 +144,10 @@ impl Updater {
     /// 1 回確かめる（取り込みまで）。
     pub fn check(&self, ask: &dyn Fn() -> Result<Value, String>, log: fn(&str)) {
         let b = brand();
-        self.set(json!({"state": "checking"}));
+        // 取り込み済みの版は、違うと分かるまで出したままにする（確かめるたびに「更新」のボタンが消えないように）
+        if self.state.hold()["state"] != "ready" {
+            self.set(json!({"state": "checking"}));
+        }
         let settings = match ask() {
             Ok(v) => v,
             Err(e) => return self.set(json!({"state": "error", "problem": format!("更新の置き場の設定を読めません: {e}")})),
@@ -149,27 +165,10 @@ impl Updater {
             let _ = std::fs::remove_file(self.paths.want());
             return self.set(json!({"state": "off"}));
         }
-        let (found, adjusted) = match release::locate_source(&source) {
-            Ok(f) => f,
+        let (_, _, scan) = match self.survey(&source) {
+            Ok(seen) => seen,
             Err(e) => return self.set(json!({"state": "error", "problem": e})),
         };
-        let scan = release::scan(&found, &b.app_id);
-        self.remember_view(&source, distribute::view_of(&scan, &found, adjusted, &source, &b.name, Value::Null));
-        {
-            let mut s = self.state.hold();
-            s.insert("found".into(), json!(found.display().to_string()));
-            s.insert("adjusted".into(), json!(adjusted));
-            s.insert("distributed".into(), scan.distribute.as_ref().map(|d| d.raw.clone()).unwrap_or(Value::Null));
-        }
-        // 配る版（画面が「最新版か」を出すのに使う）。決まっていなければ消す
-        match &scan.distribute {
-            Some(d) => {
-                let _ = update::write_json(&self.paths.want(), &d.raw);
-            }
-            None => {
-                let _ = std::fs::remove_file(self.paths.want());
-            }
-        }
         let (target, direction) = match update::pick(&scan, &update::failed_versions(&self.paths), &self.current) {
             update::Pick::Take(t, d) => (t, d),
             update::Pick::Stay(why) => {
@@ -201,101 +200,141 @@ impl Updater {
         }
     }
 
-    /// 配布の画面（GET /__desktop/release）。settings は置き場と、だれか（settings_of）。
-    pub fn release_view(&self, settings: &Value, cached: bool) -> Value {
-        let b = brand();
-        let who = &settings["who"];
-        let me = json!({"canRelease": who["canRelease"] == true, "users": who["users"], "login": who["login"], "pc": who["pc"],
-                        "current": self.current});
-        let source = source_with_entry(&self.paths, settings["source"].as_str().unwrap_or(""));
-        if cached {
-            if let Some((src, v, at)) = self.view_cache.hold().clone() {
-                if src == source {
-                    return with_me(v, me, Some(&at));
-                }
+    /// 置き場をたどり、様子を覚える。たどっている間にこの窓が置き場を変えたら、その答えは古いので、たどり直す。
+    fn survey(&self, source: &str) -> Result<Seen, String> {
+        loop {
+            let turn = self.known.hold().changes;
+            let seen = release::locate_source(source).map(|(found, adjusted)| {
+                let scan = release::scan(&found, &brand().app_id);
+                (found, adjusted, scan)
+            });
+            let mut known = self.known.hold();
+            if known.changes == turn {
+                self.remember(&mut known, source, &seen);
+                return seen;
             }
         }
-        let v = match release::locate_source(&source) {
-            Ok((found, adjusted)) => distribute::view(&found, adjusted, &source, &b.app_id, &b.name, Value::Null),
+    }
+
+    /// 置き場の様子を覚える（配布の画面の答え・見出しの配る版・使用状況の数え方の、どれも同じ様子から出す）。
+    fn remember(&self, known: &mut Known, source: &str, seen: &Result<Seen, String>) {
+        let view = match seen {
+            Ok((found, adjusted, scan)) => {
+                update::remember_distributed(&self.paths, scan);
+                let mut s = self.state.hold();
+                s.insert("found".into(), json!(found.display().to_string()));
+                s.insert("adjusted".into(), json!(adjusted));
+                s.insert("distributed".into(), scan.distribute.as_ref().map(|d| d.raw.clone()).unwrap_or(Value::Null));
+                distribute::view_of(scan, found, *adjusted, source, &brand().name, Value::Null)
+            }
             Err(e) => json!({"reachable": false, "why": e, "folder": source, "found": null, "versions": []}),
         };
-        self.remember_view(&source, v.clone());
-        with_me(v, me, None)
-    }
-
-    /// 置き場をたどった結果を覚える（画面の答え・裏の確認のどちらがたどっても）。
-    fn remember_view(&self, source: &str, v: Value) {
         let at = chrono::Local::now().format("%Y-%m-%dT%H:%M:%S").to_string();
-        *self.view_cache.hold() = Some((source.to_string(), v, at));
+        known.view = Some((source.to_string(), view, at));
     }
 
-    /// 置いている最中の進み具合（GET /__desktop/release/progress）。
-    pub fn place_progress(&self) -> Value {
-        self.placing.hold().clone().unwrap_or_else(|| json!({"state": "idle"}))
+    /// 配布の画面（GET /__desktop/release）。settings は置き場と、だれか（settings_of）。
+    /// cached: 覚えた答えがあればそれを返す（無ければたどる）。
+    pub fn release_view(&self, settings: &Value, cached: bool) -> Value {
+        let source = self.source_of(settings);
+        let known = |cached: bool| {
+            let k = self.known.hold();
+            let (_, v, at) = k.view.as_ref().filter(|(src, ..)| *src == source)?;
+            Some(self.with_me(v.clone(), settings, at, cached))
+        };
+        if let Some(v) = cached.then(|| known(true)).flatten() {
+            return v;
+        }
+        let _ = self.survey(&source); // 届かないことも、様子として覚える
+        known(false).unwrap_or_default()
+    }
+
+    fn source_of(&self, settings: &Value) -> String {
+        source_with_entry(&self.paths, settings["source"].as_str().unwrap_or(""))
+    }
+
+    /// 配布の画面の答えに、だれか（me）と、いつたどった物かを入れる。
+    fn with_me(&self, mut v: Value, settings: &Value, at: &str, cached: bool) -> Value {
+        let who = &settings["who"];
+        v["me"] = json!({"canRelease": who["canRelease"] == true, "users": who["users"], "login": who["login"], "pc": who["pc"],
+                         "current": self.current});
+        v["cached"] = json!(cached);
+        v["checkedAt"] = json!(at);
+        v
+    }
+
+    /// 置き場を変えている最中の進み具合（GET /__desktop/release/progress）。
+    pub fn change_progress(&self) -> Value {
+        self.changing.hold().clone().unwrap_or_else(|| json!({"state": "idle"}))
+    }
+
+    /// 置き場を変える（開発者だけ・1 度に 1 つ）。答えの view は、変えた後の配布の画面（もう一度たどらずに出せる）。
+    /// can は断るときの言葉（「版を置ける」など）。
+    fn change(
+        &self,
+        settings: &Value,
+        can: &str,
+        f: impl FnOnce(&std::path::Path, distribute::Progress) -> Result<distribute::Changed, String>,
+    ) -> Result<Value, (u16, String)> {
+        if settings["who"]["canRelease"] != true {
+            return Err((403, format!("{can}のは、開発者（設定の窓の「権限」の頁で決めた人）だけです。")));
+        }
+        let t0 = std::time::Instant::now();
+        let progress = |stage: &str, done: u64, total: u64| json!({"state": "running", "stage": stage, "done": done, "total": total, "elapsed": t0.elapsed().as_secs_f64()});
+        {
+            let mut g = self.changing.hold();
+            if g.as_ref().is_some_and(|v| v["state"] == "running") {
+                return Err((409, "置き場への前の操作がまだ終わっていません。終わってからもう一度押してください。".into()));
+            }
+            *g = Some(progress("check", 0, 0));
+        }
+        let source = self.source_of(settings);
+        let result = guard("置き場の操作", || {
+            let (found, adjusted) = release::locate_source(&source)?;
+            let done = f(&found, &|stage, done, total| *self.changing.hold() = Some(progress(stage, done, total)))?;
+            let mut known = self.known.hold();
+            known.changes += 1;
+            self.remember(&mut known, &source, &Ok((found, adjusted, done.scan)));
+            Ok(done.reply)
+        })
+        .and_then(|r| r);
+        let state = if result.is_ok() { "done" } else { "failed" };
+        *self.changing.hold() = Some(json!({"state": state, "elapsed": t0.elapsed().as_secs_f64()}));
+        let mut reply = result.map_err(|e| (400, e))?;
+        self.wake();
+        reply["view"] = self.release_view(settings, true);
+        Ok(reply)
     }
 
     /// 画面から選んだ ZIP（読み終えたバイト列）を置き場に置く（POST /__desktop/release/place）。→ Ok(release.json) か (状態, 理由)
     pub fn place(&self, settings: &Value, file_name: &str, body: &[u8]) -> Result<Value, (u16, String)> {
-        let b = brand();
-        if settings["who"]["canRelease"] != true {
-            return Err((403, "版を置けるのは、開発者（設定の窓の「権限」の頁で決めた人）だけです。".into()));
-        }
-        let (found, _) = release::locate_source(settings["source"].as_str().unwrap_or("")).map_err(|e| (400, e))?;
-        {
-            let mut g = self.placing.hold();
-            if g.as_ref().is_some_and(|v| v["state"] == "running") {
-                return Err((409, "ほかの版を置いている最中です。終わってからもう一度選んでください。".into()));
-            }
-            *g = Some(json!({"state": "running", "stage": "check", "done": 0, "total": 0, "elapsed": 0.0}));
-        }
-        let t0 = std::time::Instant::now();
-        let dl = self.paths.work().join(format!("place-{}.zip", std::process::id()));
-        let result = (|| {
+        self.change(settings, "版を置ける", |found, progress| {
+            let dl = self.paths.work().join(format!("place-{}.zip", std::process::id()));
             std::fs::create_dir_all(self.paths.work()).map_err(|e| e.to_string())?;
             std::fs::write(&dl, body).map_err(|e| format!("受け取った ZIP を書けません: {e}"))?;
-            let progress = |stage: &str, done: u64, total: u64| {
-                *self.placing.hold() = Some(json!({"state": "running", "stage": stage, "done": done, "total": total,
-                                                             "elapsed": t0.elapsed().as_secs_f64()}));
-            };
-            distribute::place(&self.paths, &found, &dl, file_name, &b.app_id, &who_of(settings), &progress)
-        })();
-        let _ = std::fs::remove_file(&dl);
-        let state = if result.is_ok() { "done" } else { "failed" };
-        *self.placing.hold() = Some(json!({"state": state, "elapsed": t0.elapsed().as_secs_f64()}));
-        result.map_err(|e| (400, e))
+            let done = distribute::place(&self.paths, found, &dl, file_name, &brand().app_id, &who_of(settings), progress);
+            let _ = std::fs::remove_file(&dl);
+            done
+        })
     }
 
     /// 配る版を決める（POST /__desktop/release/distribute）。
     pub fn distribute(&self, settings: &Value, version: &str) -> Result<Value, (u16, String)> {
-        if settings["who"]["canRelease"] != true {
-            return Err((403, "配る版を決められるのは、開発者（設定の窓の「権限」の頁で決めた人）だけです。".into()));
-        }
-        let (found, _) = release::locate_source(settings["source"].as_str().unwrap_or("")).map_err(|e| (400, e))?;
-        let r = distribute::set_distributed(&found, version, &brand().app_id, &who_of(settings)).map_err(|e| (400, e))?;
-        self.wake();
-        Ok(r)
+        self.change(settings, "配る版を決められる", |found, progress| {
+            distribute::set_distributed(found, version, &brand().app_id, &who_of(settings), progress)
+        })
     }
 
     /// 推奨アップデートの札を付ける・外す（POST /__desktop/release/recommend {version, on, note}）
     pub fn set_recommended(&self, settings: &Value, version: &str, on: bool, note: &str) -> Result<Value, (u16, String)> {
-        if settings["who"]["canRelease"] != true {
-            return Err((403, "推奨の札を付けられるのは、開発者（設定の窓の「権限」の頁で決めた人）だけです。".into()));
-        }
-        let (found, _) = release::locate_source(settings["source"].as_str().unwrap_or("")).map_err(|e| (400, e))?;
-        let r = distribute::set_recommended(&found, &brand().app_id, version, on, note, &who_of(settings)).map_err(|e| (400, e))?;
-        self.wake();
-        Ok(r)
+        self.change(settings, "推奨の札を付けられる", |found, _| {
+            distribute::set_recommended(found, &brand().app_id, version, on, note, &who_of(settings))
+        })
     }
 
     /// 置いた版を消す（POST /__desktop/release/remove）。配っている版は消さない。
     pub fn remove(&self, settings: &Value, version: &str) -> Result<Value, (u16, String)> {
-        if settings["who"]["canRelease"] != true {
-            return Err((403, "版を消せるのは、開発者（設定の窓の「権限」の頁で決めた人）だけです。".into()));
-        }
-        let (found, _) = release::locate_source(settings["source"].as_str().unwrap_or("")).map_err(|e| (400, e))?;
-        let r = distribute::remove_version(&found, version, &brand().app_id).map_err(|e| (400, e))?;
-        self.wake();
-        Ok(r)
+        self.change(settings, "版を消せる", |found, _| distribute::remove_version(found, version, &brand().app_id))
     }
 
     /// 参照先の「確かめる」（この PC での見え方で探し、見つけた版を言う）。
@@ -354,6 +393,35 @@ mod tests {
         let other = json!({"source": d.join("無い").display().to_string(), "who": {}});
         let v = upd.release_view(&other, true);
         assert_eq!((v["reachable"].as_bool(), v["cached"].as_bool()), (Some(false), Some(false)), "置き場が変われば覚えは使わない: {v}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// 置き場を変えたら、答えにも・覚えにも・見出しにも、すぐ変えた後の様子が出る。たどっている途中だった古い答えには戻らない。
+    #[test]
+    fn a_change_shows_at_once_and_an_older_look_never_wins() {
+        let d = std::env::temp_dir().join(format!("da-updater-change-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let rels = d.join("Releases");
+        put(&rels, "3.1.0");
+        put(&rels, "3.2.0");
+        let upd = Updater::new(Paths::new(&d.join("local")), true, "3.1.0".into(), vec![]);
+        let settings = json!({"source": rels.display().to_string(), "who": {"canRelease": true, "login": "u", "pc": "PC"}});
+        let nobody = json!({"source": rels.display().to_string(), "who": {"canRelease": false}});
+        assert_eq!(upd.remove(&nobody, "3.1.0").unwrap_err().0, 403, "開発者でなければ断る");
+        upd.release_view(&settings, false);
+        let source = upd.source_of(&settings);
+        let old = upd.known.hold().changes;
+        let r = upd.remove(&settings, "3.1.0").unwrap();
+        let list = |v: &Value| v["versions"].as_array().unwrap().iter().map(|x| x["version"].clone()).collect::<Vec<_>>();
+        assert_eq!(list(&r["view"]), ["3.2.0"], "答えに、変えた後の一覧が付く");
+        assert_eq!(r["view"]["me"]["canRelease"], true);
+        assert_eq!(list(&upd.release_view(&settings, true)), ["3.2.0"], "覚えた答えも変えた後の物");
+        assert_ne!(upd.known.hold().changes, old, "変える前からたどっていた答えは、番号が違うので捨てる");
+        assert_eq!(upd.survey(&source).unwrap().2.versions.len(), 1);
+        assert_eq!(upd.status()["busy"], true, "この PC の確かめが、これから始まる");
+        assert!(upd.remove(&settings, "9.9.9").is_err());
+        assert_eq!(upd.change_progress()["state"], "failed", "失敗しても、次の操作を塞がない");
+        assert!(upd.remove(&settings, "3.2.0").is_ok());
         let _ = std::fs::remove_dir_all(&d);
     }
 }

@@ -119,6 +119,30 @@ pub fn stain(p: [f32; 2], half: [f32; 2]) -> f32 {
     fall(p[0].abs(), half[0] * (0.35 + 0.65 * body)) * body * body * cloud
 }
 
+/// 汚れ（stain）の濃さが同じ所をつないだ輪 N 枚（薄い方から。幅の向き・進む向きを、それぞれの半分の長さを 1 として）。
+/// 同じ濃さで重ねると、縁と両端のぼけた汚れになる。動く汚れを、絵を作り直さずに描くため
+pub fn stain_rings<const N: usize>() -> [Vec<[f32; 2]>; N] {
+    const SIDE: usize = 12;
+    let at = |u: f32, t: f32| stain([u, t], [1.0, 1.0]);
+    let top = (-100..=100).map(|i| at(0.0, i as f32 / 100.0)).fold(0.0, f32::max);
+    std::array::from_fn(|k| {
+        let level = top * (k as f32 + 0.5) / N as f32;
+        // 濃さが level を切る所を、内（濃い）と外（薄い）で挟んで探す
+        let cut = |f: &dyn Fn(f32) -> f32, inner: f32, outer: f32| {
+            (0..30).fold([inner, outer], |[a, b], _| if f((a + b) / 2.0) > level { [(a + b) / 2.0, b] } else { [a, (a + b) / 2.0] })[0]
+        };
+        let mid = (-100..=100).map(|i| i as f32 / 100.0).max_by(|a, b| at(0.0, *a).total_cmp(&at(0.0, *b))).expect("点がある");
+        let [from, to] = [-1.0, 1.0].map(|end| cut(&|t| at(0.0, t), mid, end));
+        let right = (0..=SIDE).map(|i| {
+            // 両端ほど細かく
+            let t = from + (to - from) * (0.5 - 0.5 * (i as f32 / SIDE as f32 * std::f32::consts::PI).cos());
+            [cut(&|u| at(u, t), 0.0, 2.0), t]
+        });
+        let right: Vec<_> = right.collect();
+        right.iter().copied().chain(right.iter().rev().map(|[u, t]| [-u, *t])).collect()
+    })
+}
+
 pub struct Art {
     pub w: usize,
     pub h: usize,
@@ -187,13 +211,18 @@ impl Art {
         });
     }
 
+    /// 透け具合に amount を掛ける。
+    pub fn fade(&mut self, amount: impl Fn(f32, f32) -> f32 + Sync) {
+        self.each(|x, y, p| {
+            let k = amount(x, y);
+            p.iter_mut().for_each(|v| *v *= k);
+        });
+    }
+
     /// 形の外を消す。
     pub fn mask(&mut self, dist: impl Fn(f32, f32) -> f32 + Sync) {
         let s = self.s;
-        self.each(|x, y, p| {
-            let cov = (0.5 - dist(x, y) * s).clamp(0.0, 1.0);
-            p.iter_mut().for_each(|v| *v *= cov);
-        });
+        self.fade(|x, y| (0.5 - dist(x, y) * s).clamp(0.0, 1.0));
     }
 
     /// k×k を 1 つにまとめる（細かい絵を縮めてなめらかにする）。

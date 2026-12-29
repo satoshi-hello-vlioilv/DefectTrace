@@ -33,6 +33,10 @@ mod c {
     pub const INK: u32 = 0x1b2733;
     pub const MUTED: u32 = 0x5d6b77;
     pub const LINE: u32 = 0xdbe3e9;
+    /// 板の汚れ・見つけた印の枠・枠の中の照り
+    pub const STAIN: u32 = 0x0b1a26;
+    pub const FOUND: u32 = 0xf37542;
+    pub const GLOW: u32 = 0xffd9e6;
     pub const WARN: u32 = 0x8a5a00;
     pub const CODE: u32 = 0xf5f7f9;
 }
@@ -146,7 +150,7 @@ impl SplashState {
     }
 }
 
-/// 板の先の動き（目盛り〈EDGES の番号〉で測る）。段が済むと次の区切りを越え、いまの段では次の区切りの手前まで、だんだんゆっくり進む
+/// 板の先の動き（板の x で測る）。段が済むと次の区切りを越え、いまの段では次の区切りの手前まで、だんだんゆっくり進む
 /// （区切りを越えるのは、窓が確かめた後だけ）。
 struct Motion {
     head: f32,
@@ -157,18 +161,58 @@ struct Motion {
 
 impl Motion {
     fn new() -> Self {
-        Motion { head: START, done: 0, since: 0. }
+        Motion { head: TRAVEL[0], done: 0, since: 0. }
     }
 
     fn advance(&mut self, done: usize, dt: f32) {
         self.since = if done == self.done { self.since + dt } else { 0. };
         self.done = done;
-        let gate = |k: usize| GATES.get(k).map_or((EDGES.len() - 1) as f32, |g| g[0]);
-        let from = if done == 0 { START } else { gate(done - 1) + 1. };
+        let gate = |k: usize| GATES.get(k).map_or(TRAVEL[1], |g| g[0]);
+        let from = if done == 0 { TRAVEL[0] } else { gate(done - 1) + 0.03 };
         let goal = if done >= GATES.len() { gate(done) } else { from + (gate(done) - from) * (0.88 - 0.55 * (-self.since / 2.5).exp()) };
         self.head += (goal - self.head).max(0.) * (1. - (-dt / 0.16).exp());
     }
 }
+
+/// 板に付いた汚れ。板の先からの長さで置くので、板が進めば同じだけ進む（板の上を滑らない）。
+struct Stain {
+    /// 板の先からの長さ・幅の向きの置き場（板の幅の半分を 1 とする）・長さの半分
+    behind: f32,
+    z: f32,
+    long: f32,
+}
+
+/// z 0.45 の列は、同じ間隔でくり返す（ロールの傷や汚れは、ロールの 1 回りごとに付く。このアプリが見つける物）
+const STAINS: [Stain; 11] = {
+    const fn stain(behind: f32, z: f32, long: f32) -> Stain {
+        Stain { behind, z, long }
+    }
+    [
+        stain(0.40, 0.45, 0.16),
+        stain(0.95, -0.62, 0.20),
+        stain(1.65, 0.45, 0.16),
+        stain(2.25, -0.12, 0.19),
+        stain(2.90, 0.45, 0.16),
+        stain(3.55, -0.70, 0.20),
+        stain(4.15, 0.45, 0.16),
+        stain(4.80, 0.00, 0.18),
+        stain(5.40, 0.45, 0.16),
+        stain(6.10, -0.52, 0.20),
+        stain(6.65, 0.45, 0.16),
+    ]
+};
+
+/// 見えている汚れ 1 つ: 板の x と、枠の濃さ（撮る線を越えると付く）。
+/// 撮る線のすぐ奥（板が山の陰に入る所）と、板の始まりより奥は None。
+fn seen(stain: &Stain, head: f32) -> Option<(f32, f32)> {
+    let x = head - stain.behind;
+    let hidden = x < FROM + 2. * stain.long || (-APART..-stain.long).contains(&x);
+    (!hidden).then(|| (x, ((x - 0.14) / 0.22).clamp(0., 1.)))
+}
+
+/// 地に重ねる絵の名前（下から）と、窓の大きさに合わせた物
+const LAYERS: [&str; 2] = ["strip", "over"];
+type Layers = [Arc<RenderImage>; 2];
 
 /// 起動画面。
 pub struct Splash {
@@ -176,9 +220,9 @@ pub struct Splash {
     icon: Arc<RenderImage>,
     word: Arc<RenderImage>,
     ground: Arc<RenderImage>,
-    /// 検査した板（元の絵）と、窓の大きさに合わせた物（合わせた大きさ・絵）
-    strip: image::RgbaImage,
-    fitted: Option<(Fit, Arc<RenderImage>)>,
+    /// 地に重ねる絵（元の絵。検査した板・板の手前の物）と、窓の大きさに合わせた物（合わせた大きさ・絵）
+    layers: [image::RgbaImage; 2],
+    fitted: Option<(Fit, Layers)>,
     motion: Motion,
     drawn: Instant,
     /// 「理由をコピー」を押した時刻（1.6 秒「コピーしました」）
@@ -203,7 +247,7 @@ impl Splash {
             icon: picture(open("icon")),
             word: picture(open("word")),
             ground: picture(open("ground")),
-            strip: open("strip"),
+            layers: LAYERS.map(open),
             fitted: None,
             motion: Motion::new(),
             drawn: Instant::now(),
@@ -212,11 +256,11 @@ impl Splash {
         }
     }
 
-    /// 窓の大きさに合わせた「検査した板」（窓の大きさが変わったときだけ作り直す）。
-    fn strip_for(&mut self, fit: Fit, window: &mut Window, cx: &mut Context<Self>) -> Arc<RenderImage> {
+    /// 窓の大きさに合わせた、地に重ねる絵（窓の大きさが変わったときだけ作り直す）。
+    fn layers_for(&mut self, fit: Fit, window: &mut Window, cx: &mut Context<Self>) -> Layers {
         if self.fitted.as_ref().is_none_or(|(f, _)| *f != fit) {
-            let new = picture(fit.sample(&self.strip, seat("strip")));
-            if let Some((_, old)) = self.fitted.replace((fit, new)) {
+            let new = [0, 1].map(|i| picture(fit.sample(&self.layers[i], seat(LAYERS[i]))));
+            for old in self.fitted.replace((fit, new)).into_iter().flat_map(|(_, old)| old) {
                 cx.drop_image(old, Some(window));
             }
         }
@@ -375,19 +419,64 @@ impl Fit {
         for (y0, y1, ty) in ys {
             let (a, b) = (&src[y0 as usize * stride..][..stride], &src[y1 as usize * stride..][..stride]);
             for (x0, x1, tx) in &xs {
-                for c in 0..4 {
-                    let mix = |r: &[u8]| r[*x0 as usize * 4 + c] as u32 * (256 - tx) + r[*x1 as usize * 4 + c] as u32 * tx;
-                    out.push(((mix(a) * (256 - ty) + mix(b) * ty + (1 << 15)) >> 16) as u8);
+                // 色は透け具合の重みでならす（透けた所の色を縁へ混ぜない）
+                let four = [(a, x0, 256 - ty, 256 - tx), (a, x1, 256 - ty, *tx), (b, x0, ty, 256 - tx), (b, x1, ty, *tx)].map(
+                    |(row, x, ky, kx)| {
+                        let p = &row[*x as usize * 4..][..4];
+                        (p, (ky * kx) as u64 * p[3] as u64)
+                    },
+                );
+                let all: u64 = four.iter().map(|(_, k)| k).sum();
+                for c in 0..3 {
+                    out.push(((four.iter().map(|(p, k)| p[c] as u64 * k).sum::<u64>() + all / 2) / all.max(1)) as u8);
                 }
+                out.push(((all + (1 << 15)) >> 16) as u8);
             }
         }
         image::RgbaImage::from_raw(w as u32, h as u32, out).expect("大きさどおりに詰めた")
     }
 }
 
-/// 検査ライン: 地に、検査した板（絵と、先の目盛り）を先の線まで重ね、先の縁と検査の線の光を引く
-/// （t: 経過の秒。線は息をするように明るさが変わる）。板が無いとき（止まった画面）は地だけ。
-fn paint_line(fit: Fit, ground: Arc<RenderImage>, strip: Option<(Arc<RenderImage>, f32)>, t: f32, window: &mut Window) {
+/// 板の上の点（板の x・幅の向き〈板の幅の半分を 1〉・面からの高さ）の、絵の中の置き場（FRAME の測り方）。
+fn on_strip(x: f32, z: f32, up: f32) -> [f32; 2] {
+    let v = ((x - FROM) / STEP).clamp(0., (ROWS.len() - 1) as f32 - 0.001);
+    let (a, b) = (ROWS[v as usize], ROWS[v as usize + 1]);
+    let [x, y, deep] = [0, 1, 2].map(|i| a[i] + (b[i] - a[i]) * v.fract() + ACROSS[i] * z + UP[i] * up);
+    [x / deep, y / deep]
+}
+
+/// 汚れと、見つけた印の枠を、板の面に沿って描く（どちらも板と一緒に動く）。
+fn paint_stains(head: f32, mut fill: impl FnMut(&[[f32; 2]], Hsla)) {
+    for stain in &STAINS {
+        let Some((x, found)) = seen(stain, head) else { continue };
+        // 山の陰に入る所で切る
+        let at = |dx: f32, dz: f32| on_strip(if x < 0. { (x + dx).min(-APART) } else { (x + dx).max(0.) }, stain.z + dz, 0.);
+        const WIDE: f32 = 0.042;
+        let [hx, hz] = [stain.long + 0.10, WIDE + 0.098];
+        if found > 0. {
+            let side = |z: f32| (0..=6).map(move |i| (hx * (i as f32 / 3. - 1.), z));
+            let area: Vec<_> = side(-hz).chain(side(hz).collect::<Vec<_>>().into_iter().rev()).map(|(x, z)| at(x, z)).collect();
+            fill(&area, hsla(c::GLOW, 0.17 * found));
+        }
+        // 薄い輪を重ねて、縁と両端をぼかす
+        for ring in RINGS {
+            let ring: Vec<_> = ring.iter().map(|[u, t]| at(t * stain.long, u * WIDE)).collect();
+            fill(&ring, hsla(c::STAIN, 1. - 0.38_f32.powf(1. / RINGS.len() as f32)));
+        }
+        if found > 0. {
+            const LEG: [f32; 2] = [0.086, 0.073];
+            const THIN: f32 = 0.022;
+            for (sx, sz) in [(-1., -1.), (-1., 1.), (1., -1.), (1., 1.)] {
+                let hook = [(0., 0.), (LEG[0], 0.), (LEG[0], THIN), (THIN, THIN), (THIN, LEG[1]), (0., LEG[1])];
+                fill(&hook.map(|(dx, dz)| at(sx * (hx - dx), sz * (hz - dz))), hsla(c::FOUND, found));
+            }
+        }
+    }
+}
+
+/// 検査ライン: 地に、検査した板（板の先まで）・汚れと枠・板の手前の物を順に重ね、先の縁と検査の線の光を引く
+/// （layers: 重ねる絵と、板の先の x。t: 経過の秒。線は息をするように明るさが変わる）。板が無いとき（止まった画面）は地だけ。
+fn paint_line(fit: Fit, ground: Arc<RenderImage>, layers: Option<(Layers, f32)>, t: f32, window: &mut Window) {
     let whole = fit.bounds([fit.x, fit.y, fit.w, fit.h]);
     let show = |part: Bounds<Pixels>, all: Bounds<Pixels>, im: &Arc<RenderImage>, window: &mut Window| {
         if let Err(e) = window.paint_image(part, all, Default::default(), im.clone(), 0, false) {
@@ -395,38 +484,44 @@ fn paint_line(fit: Fit, ground: Arc<RenderImage>, strip: Option<(Arc<RenderImage
         }
     };
     show(whole, whole, &ground, window);
-    let Some((strip, head)) = strip else { return };
-    // 目盛り k の、板の先の両端（画素）
-    let ends = |v: [f32; 4]| (fit.at(v[0], v[1]), fit.at(v[2], v[3]));
-    let edge = |k: f32| {
-        let (a, b) = (EDGES[k as usize], EDGES[(k as usize + 1).min(EDGES.len() - 1)]);
-        ends([0, 1, 2, 3].map(|i| a[i] + (b[i] - a[i]) * k.fract()))
-    };
+    let Some(([strip, over], head)) = layers else { return };
+    let place = |[x, y]: [f32; 2]| fit.at(x, y);
+    // 板の先の縁（線の太さの角が左へはみ出さず、右はこちらを向いた横の縁の厚みまで届く）
+    let front = [-0.996, 1.008].map(|z| place(on_strip(head, z, -0.012)));
     // 板の先は斜めなので、細い柱に分けて柱ごとの高さまで見せる（段は先の縁の線に隠れる）
     const COLUMN: f32 = 6.;
     let [x, y, w, h] = fit.cover(seat("strip"));
-    let ([x0, y0], [x1, y1]) = edge(head);
+    let [[x0, y0], [x1, y1]] = front;
     for i in 0..(w / COLUMN).ceil() as usize {
         let left = i as f32 * COLUMN;
         let col = COLUMN.min(w - left);
         let down = y0 + (x + left + col / 2. - x0) * (y1 - y0) / (x1 - x0) - y;
         show(fit.bounds([x + left, y, col, down.round().clamp(0., h)]), fit.bounds([x, y, w, h]), &strip, window);
     }
-    let mut line = |(a, b): ([f32; 2], [f32; 2]), wide: f32, col: Hsla| {
-        let one = fit.unit();
-        let mut p = PathBuilder::stroke(px(wide * one));
-        p.move_to(point(px(a[0] / fit.scale), px(a[1] / fit.scale)));
-        p.line_to(point(px(b[0] / fit.scale), px(b[1] / fit.scale)));
+    let pen = |[x, y]: [f32; 2]| point(px(x / fit.scale), px(y / fit.scale));
+    paint_stains(head, |points, col| {
+        let mut p = PathBuilder::fill();
+        p.add_polygon(&points.iter().map(|v| pen(place(*v))).collect::<Vec<_>>(), true);
+        if let Ok(p) = p.build() {
+            window.paint_path(p, col);
+        }
+    });
+    let all = fit.bounds(fit.cover(seat("over")));
+    show(all, all, &over, window);
+    let mut line = |[a, b]: [[f32; 2]; 2], wide: f32, col: Hsla| {
+        let mut p = PathBuilder::stroke(px(wide * fit.unit()));
+        p.move_to(pen(a));
+        p.line_to(pen(b));
         if let Ok(p) = p.build() {
             window.paint_path(p, col);
         }
     };
     let breath = 0.5 - 0.5 * (t / 1.6 * std::f32::consts::TAU).cos();
     for w in [4., 10., 18.] {
-        line(ends(SCAN), w, hsla(0xe8fdff, 0.16 * breath));
+        line([-1., 1.].map(|z| place(on_strip(0., z, 0.))), w, hsla(0xe8fdff, 0.16 * breath));
     }
     for (w, a) in [(20., 0.08), (12., 0.14), (5., 1.)] {
-        line(edge(head), w, hsla(c::MINT, a));
+        line(front, w, hsla(c::MINT, a));
     }
 }
 
@@ -445,7 +540,7 @@ impl Render for Splash {
 
         // 止まったときは、検査した板と灯を出さない（沈めた絵の中では読めず、白い面の下から切れ端がのぞく。段は左の列にある）
         let ground = self.ground.clone();
-        let strip = st.fail.is_none().then(|| (self.strip_for(fit, window, cx), self.motion.head));
+        let layers = st.fail.is_none().then(|| (self.layers_for(fit, window, cx), self.motion.head));
         let lamps = st.steps.iter().zip(GATES).filter(|_| st.fail.is_none()).map(|(s, [_, x, y])| {
             let ([x, y], r) = (fit.at(x, y).map(|v| v / fit.scale), 9. * fit.unit().min(1.));
             div().absolute().left(u(x - r)).top(u(y - r)).child(bead(s.state, 2. * r))
@@ -453,7 +548,7 @@ impl Render for Splash {
         let line = div()
             .absolute()
             .inset_0()
-            .child(canvas(|_, _, _| {}, move |_, _, window, _| paint_line(fit, ground, strip, t, window)).absolute().size_full())
+            .child(canvas(|_, _, _| {}, move |_, _, window, _| paint_line(fit, ground, layers, t, window)).absolute().size_full())
             .children(lamps);
 
         // 左の列: 名乗りと段
@@ -659,6 +754,23 @@ pub fn scenes() -> Vec<Scene> {
             },
             settle_ms: 1500,
         },
+        // 段が済むほど板が進む（汚れと枠が、板の先と同じだけ動くことを、並べて確かめる）
+        Scene {
+            name: "splash-open",
+            run: |w, cx| {
+                show(w, cx, |s| {
+                    s.step("program", "ok", "");
+                    s.step("update", "ok", "");
+                    s.step("open", "now", "画面を開いています…");
+                })
+            },
+            settle_ms: 1500,
+        },
+        Scene {
+            name: "splash-done",
+            run: |w, cx| show(w, cx, |s| ["program", "update", "open"].iter().for_each(|k| s.step(k, "ok", ""))),
+            settle_ms: 1500,
+        },
         Scene {
             name: "splash-fail",
             run: |w, cx| {
@@ -705,7 +817,24 @@ mod tests {
         for _ in 0..100 {
             m.advance(GATES.len(), 0.033);
         }
-        assert!(m.head > GATES[2][0] && m.head <= (EDGES.len() - 1) as f32, "全部済んだら最後の区切りを越える");
+        assert!(m.head > GATES[2][0] && m.head <= TRAVEL[1], "全部済んだら最後の区切りを越える");
+    }
+
+    /// 汚れは板に付いているので、板の先と同じだけ進む。枠は撮る線を越えるまで付かず、越えたら付いたまま。
+    #[test]
+    fn the_stains_ride_on_the_strip() {
+        let mut framed = 0;
+        for stain in &STAINS {
+            let steps: Vec<_> = (0..=500).map(|i| TRAVEL[0] + (TRAVEL[1] - TRAVEL[0]) * i as f32 / 500.).collect();
+            for w in steps.windows(2) {
+                let (Some(a), Some(b)) = (seen(stain, w[0]), seen(stain, w[1])) else { continue };
+                assert!((b.0 - a.0 - (w[1] - w[0])).abs() < 1e-4, "板の先と違う速さで進む");
+                assert!(b.1 >= a.1, "付いた枠が消える");
+                assert!(b.0 > 0. || b.1 == 0., "撮る線の手前で枠が付く");
+            }
+            framed += seen(stain, TRAVEL[1]).is_some_and(|s| s.1 == 1.) as usize;
+        }
+        assert!(framed >= 3, "動く間に見つかる汚れが少ない: {framed}");
     }
 
     #[test]

@@ -2,7 +2,8 @@
 //!
 //! しるし「光の扇」: 検査計がすることの一場面。カメラから広がる光がアルミニウムの板に当たり、白い線の下で見つけた汚れを枠で囲む。
 //! 汚れは、板の進む向きに伸びた紡錘形（圧延で付いた物は伸びる）。
-//! 地の濃紺・青みの鋼・ミントの光・白い線・橙の枠は、起動画面（line.rs の検査ライン）と同じ物を同じ色で描く。
+//! 青みの鋼・レンズの光・白い線・橙の枠は、起動画面（line.rs の検査ライン）と同じ物を同じ色で描く。
+//! 地は黄色（利用者が選んだ色）。濃紺は LotScope・藍は DataRelay・青緑は PonStamp の地で、並べると取り違える。
 //! 橙は欠陥だけに使い、文字は使わない（頭文字の D は、同じ PC に並ぶほかのアプリの D と取り違えた）。
 //! 小さい絵ほどカメラ・光・枠を太くし、ロール目や鏡筒などの細部を減らす（16px でも「上から広がる光と、板の上の橙」が残る）。
 //! 描いた物は .ico・.png にして書き出す（リポジトリには置かない。同じ絵を 2 か所に持たない）。
@@ -17,6 +18,12 @@ pub const SIZES: [u32; 10] = [16, 20, 24, 32, 40, 48, 64, 96, 128, 256];
 pub const WHITE: Rgb = [1.0; 3];
 const MINT: Rgb = hex(0x7be6ea);
 const HOT: Rgb = hex(0xff6a3c);
+/// 地: 左上の明るい黄から、下の濃い黄へ。光のまわりは少し濃くして、白い光の扇を浮かせる
+const GROUND: [(f32, Rgb); 3] = [(0.0, hex(0xffe45c)), (0.42, hex(0xfdcb1c)), (1.0, hex(0xe09a06))];
+const AROUND: Rgb = hex(0xdf9404);
+/// 板が地に落とす影と、地の縁（明るい背景に溶けないように、地より濃い琥珀）
+const SHADE: Rgb = hex(0x5a3600);
+const RIM: [(f32, Rgb); 3] = [(0.0, hex(0xe9ae1e)), (0.45, hex(0xcf920e)), (1.0, hex(0xa06a04))];
 
 /// 板の面（1 辺を 1 とした座標）: 奥の高さ・手前の高さと、そこでの幅の半分
 const FAR: [f32; 2] = [0.552, 0.252];
@@ -58,17 +65,16 @@ pub fn rgba(size: u32) -> Vec<u8> {
     let half = 0.5 - (s * 0.036).floor() / s;
     let ground = move |x: f32, y: f32| round_rect(x, y, [0.5, 0.5], [half, half], 0.212);
 
-    // 地: 起動画面の濃紺。光のまわりだけ、わずかに明るい
     a.paint(ground, |x, y| {
-        let c = ramp(&[(0.0, hex(0x215371)), (0.42, hex(0x0f2d46)), (1.0, hex(0x050e19))], x * 0.22 + y * 0.86);
-        (mix(c, hex(0x2f8199), 0.34 * fall((x - 0.5).hypot((y - 0.47) * 0.8), 0.40)), 1.0)
+        let c = ramp(&GROUND, x * 0.22 + y * 0.86);
+        (mix(c, AROUND, 0.70 * fall((x - 0.5).hypot((y - 0.47) * 0.8), 0.40)), 1.0)
     });
 
     // 板: 影・厚み・面
     let face = [[0.5 - FAR[1], FAR[0]], [0.5 + FAR[1], FAR[0]], [0.5 + NEAR[1], NEAR[0]], [0.5 - NEAR[1], NEAR[0]]];
     let thick = 0.040;
     let front = |x: f32, y: f32| round_rect(x, y, [0.5, NEAR[0] + thick * 0.5], [NEAR[1], thick * 0.5], 0.0);
-    a.paint(ground, |x, y| (hex(0x01060c), 0.62 * fall(round_rect(x, y, [0.5, 0.90], [0.37, 0.012], 0.01), 0.075)));
+    a.paint(ground, |x, y| (SHADE, 0.62 * fall(round_rect(x, y, [0.5, 0.90], [0.37, 0.012], 0.01), 0.075)));
     a.paint(front, |x, _| (ramp(&[(0.0, hex(0x5b7b91)), (0.4, hex(0x31495e)), (1.0, hex(0x1a2c3e))], x), 1.0));
     a.paint(
         |x, y| polygon(x, y, &face),
@@ -81,12 +87,14 @@ pub fn rgba(size: u32) -> Vec<u8> {
             (mix(c, WHITE, 0.32 * fall((u + 0.10).abs(), 0.62) * smooth(NEAR[0] + 0.06, LINE, y)), 1.0)
         },
     );
-    // 板の縁の光（奥と両脇は白・手前の下はミント）
+    // 板の縁の光（奥と両脇は白・手前の下はミント。いちばん小さい絵では地の黄色と混ざって濁るので、鋼の厚みだけにする）
     let hair = if fine { 0.0032 } else { 0.45 / s };
     if fine {
         a.paint(|x, y| (polygon(x, y, &face) + hair).abs() - hair, |_, _| (WHITE, 0.62));
     }
-    a.paint(|x, y| round_rect(x, y, [0.5, NEAR[0] + thick], [NEAR[1], hair * 1.3], 0.0), |_, _| (MINT, 0.95));
+    if size >= 32 {
+        a.paint(|x, y| round_rect(x, y, [0.5, NEAR[0] + thick], [NEAR[1], hair * 1.3], 0.0), |_, _| (MINT, 0.95));
+    }
 
     // カメラの大きさと、レンズの口の高さ
     let big = 1.0 + 0.16 * tiny + 0.10 * least;
@@ -104,8 +112,8 @@ pub fn rgba(size: u32) -> Vec<u8> {
         |x, y| {
             let t = (y - mouth) / (LINE - mouth);
             let side = (x - 0.5).abs() / (lens[0] + (reach - lens[0]) * t).max(1e-3);
-            let v = ramp(&[(0.0, [0.96; 3]), (0.24, [0.76; 3]), (1.0, [0.40; 3])], t)[0] + 0.16 * tiny;
-            (mix(WHITE, hex(0x6fe3ea), 0.35 + 0.65 * smooth(0.0, 0.30, t)), v * (0.86 + 0.14 * smooth(0.2, 0.95, side)))
+            let v = ramp(&[(0.0, [0.96; 3]), (0.24, [0.93; 3]), (1.0, [0.84; 3])], t)[0] + 0.16 * tiny;
+            (WHITE, v * (0.86 + 0.14 * smooth(0.2, 0.95, side)))
         },
     );
     // 光が当たる線（にじみ・芯）
@@ -180,12 +188,9 @@ pub fn rgba(size: u32) -> Vec<u8> {
         a.paint(|x, y| round_rect(x, y, c, lamp, 0.006), |_, _| (MINT, 1.0));
     }
 
-    // 地の縁: 上は明るい線、下は暗い背景でも形が分かる弱い線（小さい絵は 1px ぶんの太さ）
+    // 地の縁: 明るい背景でも暗い背景でも形が分かる線（小さい絵は 1px ぶんの太さ）
     let rim = if fine { 0.0085 } else { 1.0 / s };
-    a.paint(
-        |x, y| (ground(x, y) + rim * 0.5).abs() - rim * 0.5,
-        |x, y| (ramp(&[(0.0, hex(0xa4e2ef)), (0.45, hex(0x4f7f98)), (1.0, hex(0x4b7189))], x * 0.15 + y * 0.85), 0.86),
-    );
+    a.paint(|x, y| (ground(x, y) + rim * 0.5).abs() - rim * 0.5, |x, y| (ramp(&RIM, x * 0.15 + y * 0.85), 0.86));
     a.mask(ground);
     a.shrink(k as usize).rgba(false)
 }
@@ -251,15 +256,15 @@ mod tests {
         let (r, g, b) = (r as i32, g as i32, b as i32);
         match () {
             _ if a == 0 => "透明",
-            _ if r > 170 && r > b + 70 => "枠",
-            _ if r + g + b > 3 * 150 && b < r + 45 => "明るい板",
-            _ if g > r + 45 && g + b > 2 * 110 => "光",
-            _ if r + g + b < 3 * 110 => "暗がり",
+            _ if g > b + 80 => "地",
+            _ if r > 170 && r > g.max(b) + 60 => "枠",
+            _ if r.min(g).min(b) > 170 && r > b + 8 => "光",
+            _ if r + g + b > 3 * 150 && b >= r => "明るい板",
             _ => "間",
         }
     }
 
-    /// どの大きさでも: 角の外は透明・両脇は暗がり・真ん中は光・橙は板の上（光の線の下）だけにあり、見つけられる広さがある
+    /// どの大きさでも: 角の外は透明・両脇は黄色の地・真ん中は光・橙は板の上（光の線の下）だけにあり、見つけられる広さがある
     #[test]
     fn the_light_falls_on_the_plate_and_only_the_defect_is_orange() {
         for size in SIZES {
@@ -269,7 +274,7 @@ mod tests {
                 kind(px[((i(y) * size + i(x)) * 4) as usize..][..4].try_into().unwrap())
             };
             assert_eq!(at(0.0, 0.0), "透明", "{size}px の角の外");
-            assert_eq!((at(0.16, 0.42), at(0.84, 0.42)), ("暗がり", "暗がり"), "{size}px の両脇");
+            assert_eq!((at(0.16, 0.42), at(0.84, 0.42)), ("地", "地"), "{size}px の両脇");
             assert_eq!(at(0.5, 0.48), "光", "{size}px の光の扇");
             assert_eq!(at(0.21, 0.76), "明るい板", "{size}px の板");
             let mut hits = 0;

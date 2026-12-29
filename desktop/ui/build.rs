@@ -34,25 +34,33 @@ fn splash_art(out: &Path) {
         write_if_changed(&out.join(&file), &p.png);
         parts += &format!("    ({:?}, {:?}, include_bytes!(concat!(env!(\"OUT_DIR\"), \"/{file}\"))),\n", p.name, p.at);
     }
-    let edges = splash::edges();
+    let splash::Rows { from, step, rows, across, up } = splash::rows();
+    let rings: [Vec<[f32; 2]>; 10] = xtask::art::stain_rings();
     let code = format!(
         "/// 絵（名前・窓の中の置き場〈論理 px の x・y・幅・高さ〉・PNG）\n\
          const PARTS: &[(&str, [f32; 4], &[u8])] = &[\n{parts}];\n\
          /// 窓の大きさ（この大きさのときの置き場で書いてある）\n\
          const FRAME: [f32; 2] = {:?};\n\
-         /// 板の先の縁（目盛りごとの、左の端の x・y と右の端の x・y）\n\
-         const EDGES: [[f32; 4]; {}] = {edges:?};\n\
-         /// カメラが撮る線（左の端の x・y と右の端の x・y）\n\
-         const SCAN: [f32; 4] = {:?};\n\
-         /// 起動したときの板の先（目盛り）\n\
-         const START: f32 = {:?};\n\
-         /// 区切り（目盛り・灯の x・y）\n\
-         const GATES: [[f32; 3]; 3] = {:?};\n",
+         /// 板の上の点の置き場の表: 始まりの x・間・板の真ん中の置き場（奥行きで割る前の x・y と、奥行き）・幅と上の向きの増え方\n\
+         const FROM: f32 = {from:?};\n\
+         const STEP: f32 = {step:?};\n\
+         const ROWS: [[f32; 3]; {}] = {rows:?};\n\
+         const ACROSS: [f32; 3] = {across:?};\n\
+         const UP: [f32; 3] = {up:?};\n\
+         /// 板の先の x（起動したとき・いちばん手前）と、両脇のロールまでの x\n\
+         const TRAVEL: [f32; 2] = {:?};\n\
+         const APART: f32 = {:?};\n\
+         /// 区切り（板の x・灯の x・y）\n\
+         const GATES: [[f32; 3]; 3] = {:?};\n\
+         /// 汚れの濃さが同じ所の輪（薄い方から。幅の向き・進む向き）\n\
+         const RINGS: [&[[f32; 2]]; {}] = [{}];\n",
         splash::FRAME,
-        edges.len(),
-        splash::scan(),
-        splash::start(),
+        rows.len(),
+        splash::TRAVEL,
+        splash::APART,
         splash::gates(),
+        rings.len(),
+        rings.iter().map(|r| format!("&{r:?}")).collect::<Vec<_>>().join(", "),
     );
     write_if_changed(&out.join("splash_art.rs"), code.as_bytes());
 }
