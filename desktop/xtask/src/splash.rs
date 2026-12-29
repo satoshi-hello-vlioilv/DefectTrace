@@ -2,13 +2,14 @@
 //!
 //! 絵は検査ライン（line.rs）。アルミニウム板が 3 本のロールに挟まれ、真ん中のロールに沿った頂点を、4 台のカメラが正反射で撮る。
 //! 板は手前へ流れ、撮る線を越えた所から検査済みになり、欠陥に枠が付く。
-//! 板の先が、起動の段ごとに次の区切りを越える。動かすため、検査した板がまだ無い絵（ground）と、全部検査した絵の違う所（strip）の
-//! 2 枚を書き出す。画面は strip を板の先の線まで見せる（線の外では 2 枚は同じ色なので、切り口は板の先だけになる）。
+//! 板の先が、起動の段ごとに次の区切りを越える。動かすため、検査した板がまだ無い絵（ground）と、全部検査した絵の違う所（strip）と、
+//! 板の手前にある物だけの絵（over）を書き出す。画面は strip を板の先の線まで見せ（線の外では ground と同じ色なので、切り口は板の先だけになる）、
+//! 板と一緒に動く汚れと枠を重ね、over で隠す。板の上の点の置き場は表（rows）で渡す。
 //! 置き場は、窓を 1728×1152（論理 px）としたときの物。
 
 use crate::art::*;
 use crate::icon::{self, WHITE};
-use crate::line::{turn, Eye, Mat, Rig, Scene, Shape, Spot, Wrap, THICK, W};
+use crate::line::{turn, Eye, Mat, Rig, Scene, Shape, Wrap, THICK, W};
 
 /// 窓の大きさ（論理 px）と、絵の細かさ（利用者の画面 125% で等倍）
 pub const FRAME: [f32; 2] = [1728.0, 1152.0];
@@ -17,11 +18,10 @@ const SHARP: f32 = 1.25;
 const GATES: [f32; 3] = [1.32, 1.76, 2.24];
 /// 起動したときの板の先の x（手前の照明に隠れない所）
 const START: f32 = 1.02;
-/// コイル（板の始まり）の x と、検査の線を越えた所（目盛りの 0）の x
+/// コイル（板の始まり）の x と、検査の線を越えた所の x
 const COIL: f32 = -4.0;
 const LINE: f32 = 0.04;
-/// 板の先の目盛り 1 つの幅（板の真ん中で測った論理 px）と、いちばん手前の x
-const STEP: f32 = 7.0;
+/// 板の先が進む、いちばん手前の x
 const NEAR: f32 = 3.6;
 const EYE: Eye = Eye { from: EYE_FROM, at: [0.0, 0.30, 0.0], zoom: 1.35, shift: [0.245, -0.080] };
 const EYE_FROM: [f32; 3] = [5.8, 3.2, 2.7];
@@ -36,14 +36,6 @@ const LENS: f32 = 0.98;
 const HEAD: f32 = LENS + 0.49;
 /// 照明の、撮る線からの遠さ
 const LAMP: f32 = 0.56;
-
-/// 板に付いた汚れ（進む向きに伸びる）。1 つ目は撮る線の手前で、まだ見つかっていない
-const SPOTS: [Spot; 4] = [
-    Spot { at: [-1.95, -0.30], half: [0.20, 0.042] },
-    Spot { at: [1.02, 0.42], half: [0.17, 0.042] },
-    Spot { at: [1.42, -0.70], half: [0.20, 0.042] },
-    Spot { at: [2.02, -0.34], half: [0.20, 0.042] },
-];
 
 /// 絵 1 枚と、窓の中の置き場（論理 px の x・y・幅・高さ）。
 pub struct Part {
@@ -116,15 +108,10 @@ fn machine(lit: f32) -> [Rig; 3] {
     [Rig { tilt, parts: cameras }, Rig { tilt: -tilt, parts: light }, Rig { tilt: 0.0, parts: frame }]
 }
 
-/// 画面の中の点（line.rs の測り方）を論理 px に。
-fn px(p: [f32; 2]) -> [f32; 2] {
-    [0.5 * FRAME[0] + p[0] * FRAME[1], (0.5 + p[1]) * FRAME[1]]
-}
-
-/// 板の真ん中の x を、目盛り（途中は小数）に。
-fn tick(x: f32) -> f32 {
-    let y = |x: f32| px(EYE.project([x, -WRAP.drop, 0.0]))[1];
-    (y(x) - y(LINE)) / STEP
+/// 点の、画面の中の置き場（奥行きで割る前の論理 px の x・y と、奥行き）
+fn lens(p: [f32; 3]) -> [f32; 3] {
+    let [x, y, k] = EYE.lens(p);
+    [0.5 * FRAME[0] * k + x * FRAME[1], 0.5 * FRAME[1] * k + y * FRAME[1], k]
 }
 
 /// 名前の字「DefectTrace」（このアプリだけの字。同じ太さの線で組む）。1 単位は大文字の高さ。
@@ -182,66 +169,68 @@ fn word(px: f32) -> Part {
 /// 起動画面の絵の全部: icon・word・ground（検査した板がまだ無い絵）・strip（全部検査した絵の、ground と違う所）。
 pub fn parts() -> Vec<Part> {
     let (w, h) = ((FRAME[0] * SHARP) as usize, (FRAME[1] * SHARP) as usize);
-    let draw = |end, lit| {
-        Scene {
-            eye: EYE,
-            rigs: machine(lit),
-            wrap: WRAP,
-            spots: &SPOTS,
-            ends: [COIL, end],
-            angle: ANGLE.to_radians(),
-            lens: (&CAMERAS, LENS),
-            lamp: LAMP,
-        }
-        .draw(w, h)
+    let scene = |end, lit| Scene {
+        eye: EYE,
+        rigs: machine(lit),
+        wrap: WRAP,
+        ends: [COIL, end],
+        angle: ANGLE.to_radians(),
+        lens: (&CAMERAS, LENS),
+        lamp: LAMP,
     };
-    let (mut ground, mut full) = (draw(LINE, 0.4), draw(NEAR, 1.0));
+    let (mut ground, mut full) = (scene(LINE, 0.4).draw(w, h), scene(NEAR, 1.0).draw(w, h));
     // こぼれる光は同じ物を足す（板の外で 2 枚の色が違わないように）
     let glow = ground.bloom();
     ground.shine(&glow, 0.9);
     full.shine(&glow, 0.9);
     // 縁の 1 点まで重なるよう、囲みは少し広げる（縮めたとき端の点が抜けると、下の絵がのぞく）
-    let [x0, y0, x1, y1] = ground.differs(&full);
-    let area = [x0.saturating_sub(4), y0.saturating_sub(4), (x1 + 4).min(w), (y1 + 4).min(h)];
+    let area = |a: &Art, b: &Art| {
+        let [x0, y0, x1, y1] = a.differs(b);
+        [x0.saturating_sub(4), y0.saturating_sub(4), (x1 + 4).min(w), (y1 + 4).min(h)]
+    };
+    let strip = part("strip", &full, area(&ground, &full), true);
+    let over = scene(NEAR, 1.0).over(full);
     vec![
         Part { name: "icon", at: [0.0, 0.0, 84.0, 84.0], png: icon::png(168) },
         word(150.0),
         part("ground", &ground, [0, 0, w, h], true),
-        part("strip", &full, area, true),
+        strip,
+        part("over", &over, area(&over, &Art::new(w, h, over.s)), true),
     ]
 }
 
-/// 板の先の縁（目盛りごとの、左の端の x・y と右の端の x・y。論理 px）。
-pub fn edges() -> Vec<[f32; 4]> {
-    // 板の真ん中が 目盛り k に当たる x を、挟んで探す
-    let at = |k: usize| {
-        (0..40).fold([LINE, NEAR], |[a, b], _| if tick((a + b) / 2.0) < k as f32 { [(a + b) / 2.0, b] } else { [a, (a + b) / 2.0] })[0]
-    };
-    (0..=tick(NEAR) as usize)
-        .map(|k| {
-            // 線の太さの角が左へはみ出さず、右はこちらを向いた横の縁の厚みまで届く
-            let [a, b] = [-W + 0.004, W + 0.008].map(|z| px(EYE.project([at(k), -WRAP.drop - 0.012, z])));
-            [a[0], a[1], b[0], b[1]]
-        })
-        .collect()
+/// 板の上の点を画面に置くための表: 始まりの x・間・間ごとの、板の真ん中の置き場（奥行きで割る前の x・y と、奥行き。ロールに沿って曲がる所も入る）と、
+/// 幅の向き・上の向きに 1 進んだときの増え方。
+pub struct Rows {
+    pub from: f32,
+    pub step: f32,
+    pub rows: Vec<[f32; 3]>,
+    pub across: [f32; 3],
+    pub up: [f32; 3],
 }
 
-/// カメラが撮る線の両端（左の x・y と右の x・y。論理 px）。
-pub fn scan() -> [f32; 4] {
-    let [a, b] = [-W, W].map(|z| px(EYE.project([0.0, 0.0, z])));
-    [a[0], a[1], b[0], b[1]]
+pub fn rows() -> Rows {
+    const STEP: f32 = 0.04;
+    let rows = (0..=((NEAR - COIL) / STEP).ceil() as usize).map(|i| COIL + i as f32 * STEP);
+    let grow = |p: [f32; 3]| [0, 1, 2].map(|i: usize| lens(p)[i] - lens([0.0; 3])[i]);
+    Rows {
+        from: COIL,
+        step: STEP,
+        rows: rows.map(|x| lens([x, WRAP.at(x).0, 0.0])).collect(),
+        across: grow([0.0, 0.0, W]),
+        up: grow([0.0, 1.0, 0.0]),
+    }
 }
 
-/// 起動したときの板の先（目盛り）。
-pub fn start() -> f32 {
-    tick(START)
-}
+/// 板の先の x（起動したとき・いちばん手前）と、両脇のロールまでの x（板がロールに沿って曲がる所）
+pub const TRAVEL: [f32; 2] = [START, NEAR];
+pub const APART: f32 = WRAP.apart;
 
-/// 区切り: 目盛りと、灯を置く点（左の軸受けの上。論理 px）。
+/// 区切り: 板の x と、灯を置く点（左の軸受けの上。論理 px）。
 pub fn gates() -> [[f32; 3]; 3] {
     GATES.map(|x| {
-        let [u, v] = px(EYE.project([x, -WRAP.drop - 0.065, -W - 0.19]));
-        [tick(x), u, v]
+        let [u, v, k] = lens([x, -WRAP.drop - 0.065, -W - 0.19]);
+        [x, u / k, v / k]
     })
 }
 
@@ -286,6 +275,22 @@ mod tests {
     #[test]
     fn the_strip_passes_the_gates_in_order() {
         let g = gates().map(|g| g[0]);
-        assert!(0.0 < start() && start() < g[0] && g[0] < g[1] && g[1] < g[2] && g[2] < tick(NEAR));
+        assert!(LINE < TRAVEL[0] && TRAVEL[0] < g[0] && g[0] < g[1] && g[1] < g[2] && g[2] < TRAVEL[1]);
+    }
+
+    /// 表から出す置き場は、板の面の点の置き場と同じ（ロールに沿って曲がる所も）。
+    #[test]
+    fn the_rows_follow_the_strip() {
+        let r = rows();
+        for x in [-3.9, -1.3, -0.3, 0.0, 0.13, 0.41, 0.62, 1.5, 3.59] {
+            for z in [-1.0, 0.2, 1.0] {
+                let v = (x - r.from) / r.step;
+                let (a, b) = (r.rows[v as usize], r.rows[v as usize + 1]);
+                let p = [0, 1, 2].map(|i: usize| a[i] + (b[i] - a[i]) * v.fract() + r.across[i] * z);
+                let q = lens([x, WRAP.at(x).0, z * W]);
+                let off = (p[0] / p[2] - q[0] / q[2]).hypot(p[1] / p[2] - q[1] / q[2]);
+                assert!(off < 0.6, "x {x}・z {z}: {off} px ずれる");
+            }
+        }
     }
 }

@@ -990,7 +990,7 @@ impl Render for SettingsWindow {
     }
 }
 
-/// 測る道具（examples/flashbench.rs）が、手で押すのと同じ道で頁を動かす: 設定を開く・配布の頁を出す・ZIP を置く・読み直す・閉じる。
+/// 測る道具（examples/flashbench.rs）が、手で押すのと同じ道で頁を動かす: 設定を開く・配布の頁を出す・ZIP を置く・配る版を選ぶ・読み直す・閉じる。
 pub fn drive(step: &str, zip: &std::path::Path, cx: &mut App) {
     views(cx).settings.update(cx, |s, cx| match step {
         "open" => {
@@ -1000,6 +1000,7 @@ pub fn drive(step: &str, zip: &std::path::Path, cx: &mut App) {
         "release" => s.show(Page::Release, cx),
         "fleet" => s.show(Page::Fleet, cx),
         "place" => s.place_file(zip.to_path_buf(), cx),
+        "dist" => s.distribute("4.8.0".into(), false, cx),
         "reload" => s.load_release(cx),
         _ => {
             s.open = false;
@@ -1085,6 +1086,8 @@ pub fn scenes() -> Vec<Scene> {
         // ZIP を置いている所・置いた後・まだたどっている所・届かない所
         Scene { name: "release-place", run: |_, cx| release::demo("place", cx), settle_ms: 1400 },
         Scene { name: "release-placed", run: |_, cx| release::demo("placed", cx), settle_ms: 1400 },
+        Scene { name: "release-switch", run: |_, cx| release::demo("switch", cx), settle_ms: 1400 },
+        Scene { name: "release-switched", run: |_, cx| release::demo("switched", cx), settle_ms: 1400 },
         Scene { name: "release-wait", run: |_, cx| release::demo("wait", cx), settle_ms: 1400 },
         Scene { name: "release-lost", run: |_, cx| release::demo("lost", cx), settle_ms: 1400 },
         Scene { name: "settings-history", run: |_, cx| open_at(Page::History, cx), settle_ms: 900 },

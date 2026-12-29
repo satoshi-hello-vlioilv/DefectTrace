@@ -113,7 +113,7 @@ impl CalcView {
         let key = key_of(row);
         let Some(g) = c.groups.iter().find(|g| g.key == key) else { return cell.into_any_element() };
         let on = self.row_picked(row);
-        let id = SharedString::from(format!("calcRoll-{key}"));
+        let id = SharedString::from(format!("calcRollCell-{key}"));
         let name = g.best().map(|r| r.name.clone());
         let strip = rolls::strip(g, c.tolerance);
         let strip_w = (w / f32::from(u(1.)) - 230.).min(120.);

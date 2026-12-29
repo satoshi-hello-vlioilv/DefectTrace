@@ -76,6 +76,12 @@ pub fn read_release(dir: &Path, app_id: &str) -> Result<Option<Release>, String>
     let bytes = std::fs::read(&file).map_err(|e| format!("{}: 読めません（{e}）", file.display()))?;
     let v: Value = serde_json::from_slice(bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes))
         .map_err(|e| format!("{}: 形が違います（{e}）", file.display()))?;
+    release_of(dir, v, app_id)
+}
+
+/// 読んだ release.json（v）を版にする。
+pub fn release_of(dir: &Path, v: Value, app_id: &str) -> Result<Option<Release>, String> {
+    let file = dir.join(MARKER);
     if v["app_id"].as_str() != Some(app_id) {
         return Ok(None);
     }
@@ -131,7 +137,7 @@ fn read_distribute(dir: &Path, app_id: &str) -> Result<Option<Distribute>, Strin
 }
 
 /// 置き場を探した結果。
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Default, Clone, PartialEq)]
 pub struct Scan {
     pub versions: Vec<Release>,
     pub distribute: Option<Distribute>,
@@ -160,49 +166,103 @@ impl Scan {
     }
 }
 
-/// 置き場の下を 3 段まで見て、このアプリの版と配る版を集める。
+/// フォルダ 1 つにあった物: 版・配る版・読めない物・下のフォルダ。
+#[derive(Default)]
+struct Look {
+    version: Option<Release>,
+    distribute: Option<Distribute>,
+    problem: Option<String>,
+    subs: Vec<PathBuf>,
+}
+
+/// フォルダ 1 つを見る。共有フォルダは 1 回の往復が遅いので、一覧を 1 回読み、目印がある所だけファイルを開く。
+fn look(dir: &Path, app_id: &str) -> Look {
+    let mut out = Look::default();
+    let (mut marker, mut dist) = (false, false);
+    match std::fs::read_dir(dir) {
+        Ok(entries) => {
+            for e in entries.flatten() {
+                let name = e.file_name().to_string_lossy().into_owned();
+                if e.file_type().is_ok_and(|t| t.is_dir()) {
+                    if !name.starts_with('.') {
+                        out.subs.push(e.path());
+                    }
+                } else {
+                    marker |= name.eq_ignore_ascii_case(MARKER);
+                    dist |= name.eq_ignore_ascii_case(DISTRIBUTE);
+                }
+            }
+            out.subs.sort();
+        }
+        // 一覧を見る権利が無くても、名前の分かっている物は読めることがある
+        Err(_) => (marker, dist) = (dir.join(MARKER).is_file(), true),
+    }
+    if marker {
+        out.subs.clear(); // 版のフォルダの下は見ない
+        match read_release(dir, app_id) {
+            Ok(r) => out.version = r,
+            Err(e) => out.problem = Some(e),
+        }
+    } else if dist {
+        match read_distribute(dir, app_id) {
+            Ok(d) => out.distribute = d,
+            Err(e) => out.problem = Some(e),
+        }
+    }
+    out
+}
+
+/// 同時に見るフォルダの数（待ちのほとんどは共有フォルダの往復なので、CPU の数より多くてよい）
+const LOOKERS: usize = 12;
+
+/// フォルダを手分けして見る（答えは dirs の順）。
+fn look_all(dirs: &[PathBuf], app_id: &str) -> Vec<Look> {
+    if let [one] = dirs {
+        return vec![look(one, app_id)];
+    }
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let take = || -> Vec<(usize, Look)> {
+        std::iter::from_fn(|| {
+            let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            dirs.get(i).map(|d| (i, look(d, app_id)))
+        })
+        .collect()
+    };
+    let mut got: Vec<(usize, Look)> = std::thread::scope(|s| {
+        let hands: Vec<_> = (0..LOOKERS.min(dirs.len())).map(|_| s.spawn(take)).collect();
+        hands.into_iter().flat_map(|h| h.join().unwrap_or_else(|e| std::panic::resume_unwind(e))).collect()
+    });
+    got.sort_by_key(|(i, _)| *i);
+    got.into_iter().map(|(_, l)| l).collect()
+}
+
+/// 置き場の下を 3 段まで見て、このアプリの版と配る版を集める（段ごとに、手分けして）。
 pub fn scan(root: &Path, app_id: &str) -> Scan {
     let mut out = Scan::default();
-    let mut queue = vec![(root.to_path_buf(), 0usize)];
-    let mut seen = 0usize;
-    while let Some((dir, depth)) = queue.pop() {
-        seen += 1;
-        if seen > MAX_DIRS {
+    let mut level = vec![root.to_path_buf()];
+    let mut left = MAX_DIRS;
+    for _ in 0..=MAX_DEPTH {
+        if level.len() > left {
             out.problems.push(format!("見るフォルダが {MAX_DIRS} 個を超えたので、そこで止めました"));
-            break;
+            level.truncate(left);
         }
-        if dir.join(MARKER).is_file() {
-            match read_release(&dir, app_id) {
-                Ok(Some(r)) => out.versions.push(r),
-                Ok(None) => {}
-                Err(e) => out.problems.push(e),
-            }
-            continue; // 版のフォルダの下は見ない
-        }
-        match read_distribute(&dir, app_id) {
+        left -= level.len();
+        let seen = look_all(&level, app_id);
+        level.clear();
+        for l in seen {
+            out.versions.extend(l.version);
+            out.problems.extend(l.problem);
+            level.extend(l.subs);
             // あとで決めた方が効く（アプリ名を変えて新しいフォルダで配ったときも、新しい方）
-            Ok(Some(d)) => {
+            if let Some(d) = l.distribute {
                 if out.distribute.as_ref().is_none_or(|cur| d.set_at() > cur.set_at()) {
                     out.distribute = Some(d);
                 }
             }
-            Ok(None) => {}
-            Err(e) => out.problems.push(e),
         }
-        if depth >= MAX_DEPTH {
-            continue;
+        if level.is_empty() || left == 0 {
+            break;
         }
-        let mut subs: Vec<PathBuf> = std::fs::read_dir(&dir)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false))
-            .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
-            .map(|e| e.path())
-            .collect();
-        subs.sort();
-        subs.reverse(); // pop で名前順に見る
-        queue.extend(subs.into_iter().map(|p| (p, depth + 1)));
     }
     out.versions.sort_by(|a, b| a.dir.cmp(&b.dir));
     out

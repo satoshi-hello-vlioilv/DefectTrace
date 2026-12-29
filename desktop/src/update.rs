@@ -112,11 +112,19 @@ pub fn validate_dist(dir: &Path, exe: &str, app_id: &str, expect: Option<&str>) 
     Ok(v)
 }
 
+pub fn sha256_of(body: &[u8]) -> String {
+    hex(&Sha256::digest(body))
+}
+
+fn hex(b: &[u8]) -> String {
+    b.iter().map(|b| format!("{b:02x}")).collect()
+}
+
 pub fn sha256_file(p: &Path) -> std::io::Result<String> {
     let mut f = std::fs::File::open(p)?;
     let mut h = Sha256::new();
     std::io::copy(&mut f, &mut h)?;
-    Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
+    Ok(hex(&h.finalize()))
 }
 
 /// ZIP を dest へ展開する。絶対パス・ドライブ名・`..`・リンクの名前があれば断る。合計が MAX_BYTES を超えれば断る。
@@ -372,6 +380,14 @@ pub enum Launch {
     Failed(String),
 }
 
+/// 配る版を作業場所に覚える（want.json。使用状況の「要更新」の数え方と、画面が「最新版か」を言うのに使う）。決まっていなければ消す。
+pub fn remember_distributed(p: &Paths, scan: &Scan) {
+    let _ = match &scan.distribute {
+        Some(d) => write_json(&p.want(), &d.raw),
+        None => std::fs::remove_file(p.want()).map_err(|e| e.to_string()),
+    };
+}
+
 /// 起動の最初（画面を開く前）: 置き場（source。区切りの候補つき）を探し、取り込む版があれば取り込む。
 /// 置き場を探すのは別の糸で、wait を過ぎたら待たない（届かない共有で起動を待たせない）。取り込みは進み具合を progress に言いながら待つ。
 /// 配る版を作業場所に覚える（want.json。裏の確かめと同じ）。
@@ -389,14 +405,7 @@ pub fn launch_check(p: &Paths, source: &str, app_id: &str, current: &str, wait: 
         Ok(Err(e)) => return Launch::Nothing(e),
         Err(_) => return Launch::Slow,
     };
-    match &scan.distribute {
-        Some(d) => {
-            let _ = write_json(&p.want(), &d.raw);
-        }
-        None => {
-            let _ = std::fs::remove_file(p.want());
-        }
-    }
+    remember_distributed(p, &scan);
     match pick(&scan, &failed_versions(p), current) {
         Pick::Stay(why) => Launch::Nothing(why.unwrap_or_else(|| format!("版 {current} が最新です"))),
         Pick::Take(rel, _) if staged(p).is_some_and(|s| s["version"] == json!(rel.version)) => Launch::Staged(rel.version.clone()),

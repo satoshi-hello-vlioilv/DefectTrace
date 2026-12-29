@@ -215,73 +215,97 @@ impl SettingsWindow {
             .into_any_element()
     }
 
+    /// 置き場を変える（置く・配る・推奨・消す）。押したらすぐ進み具合を出し、済んだら、答えに付いた変えた後の様子を出す
+    /// （共有フォルダへの読み書きは長く掛かることがあるので、専用の糸で待つ）。
+    fn rel_run(
+        &mut self,
+        prog: Prog,
+        call: impl FnOnce(&crate::api::Api) -> crate::api::Res<Value> + Send + 'static,
+        done: impl FnOnce(&Value) -> String + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        if self.prog.is_some() {
+            return;
+        }
+        self.prog = Some(prog);
+        self.put = None;
+        cx.notify();
+        let work = api(cx).long(cx, move |a| call(a));
+        // 終わるまで進み具合を読む
+        let poll = cx.spawn(async move |this, cx| loop {
+            cx.background_executor().timer(Duration::from_millis(200)).await;
+            let Ok(t) = this.update(cx, |_, cx| api(cx).get(cx, "/__desktop/release/progress", String::new())) else { return };
+            let Ok(now) = t.await else { continue };
+            let _ = this.update(cx, |me, cx| {
+                if let Some(p) = &mut me.prog {
+                    (p.stage, p.done, p.total) =
+                        (s(&now["stage"]), now["done"].as_f64().unwrap_or(0.), now["total"].as_f64().unwrap_or(0.));
+                    cx.notify();
+                }
+            });
+        });
+        cx.spawn(async move |this, cx| {
+            let r = work.await;
+            drop(poll);
+            let _ = this.update(cx, |me, cx| {
+                me.prog = None;
+                // 結果は押した所に出す（同じ場所・同じ高さ）
+                let (ok, msg) = match &r {
+                    Ok(v) => (true, done(v)),
+                    Err(e) => (false, e.clone()),
+                };
+                Self::say(msg.clone(), !ok, cx);
+                me.put = Some((ok, if ok { format!("✓ {msg}") } else { msg }));
+                match r {
+                    Ok(mut v) if v["view"].is_object() => {
+                        // 変える前からたどっていた答えは、後から届いても使わない
+                        me.rel_turn += 1;
+                        (me.rel, me.rel_age) = (Some(v["view"].take()), Age::Fresh);
+                    }
+                    _ => me.load_release(cx),
+                }
+                me.load_fleet(cx, |_, _| {});
+                desk(cx).update(cx, |d, cx| d.follow(cx));
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// 決まった形（JSON）の操作を送る。
+    fn rel_send(
+        &mut self,
+        prog: Prog,
+        path: &'static str,
+        body: Value,
+        done: impl FnOnce(&Value) -> String + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        self.rel_run(prog, move |a| a.call_json("POST", path, "", Some(&body)), done, cx);
+    }
+
     /// 版の表の操作（配る・戻す・消す・推奨）。
     fn rel_act(&mut self, kind: &'static str, version: String, window: &mut Window, cx: &mut Context<Self>) {
-        let after = |me: &mut Self, cx: &mut Context<Self>| {
-            me.load_release(cx);
-            me.load_fleet(cx, |_, _| {});
-            desk(cx).update(cx, |d, cx| d.refresh(cx));
-        };
-        let send = move |me: &mut Self, path: &'static str, body: Value, cx: &mut Context<Self>, msg: Box<dyn FnOnce(&Value) -> String>| {
-            let t = api(cx).send(cx, "POST", path, body);
-            cx.spawn(async move |this, cx| {
-                let r = t.await;
-                let _ = this.update(cx, |me, cx| {
-                    match r {
-                        Ok(v) => {
-                            let m = msg(&v);
-                            if !m.is_empty() {
-                                Self::say(m, false, cx);
-                            }
-                        }
-                        Err(e) => Self::say(e, true, cx),
-                    }
-                    after(me, cx);
-                });
-            })
-            .detach();
-            let _ = me;
-        };
         match kind {
             "dist" => {
                 // いま配っている版より古ければ「戻す」（押したボタンと同じ言葉で確かめる）
                 let now = self.rel.as_ref().map(|r| s(&r["distributed"]["version"])).unwrap_or_default();
-                let word = if !now.is_empty() && !newer(&version, &now) { "戻" } else { "配" };
-                let to = if word == "戻" {
+                let back = !now.is_empty() && !newer(&version, &now);
+                let to = if back {
                     format!("配る版を {now} から {version} に戻しますか？")
                 } else {
                     format!("版 {version} を配りますか？")
                 };
                 let q = format!("{to} 各 PC は次に確かめたとき（30 分ごと・開いたとき）にこの版を取り込みます。");
-                self.confirm(q, if word == "戻" { "戻す" } else { "配る" }, window, cx, move |me, cx| {
-                    let v2 = version.clone();
-                    send(
-                        me,
-                        "/__desktop/release/distribute",
-                        json!({"version": version}),
-                        cx,
-                        Box::new(move |r| {
-                            let notes: Vec<String> = r["notes"].as_array().map(|a| a.iter().map(s).collect()).unwrap_or_default();
-                            format!(
-                                "{}{}",
-                                if word == "戻" { format!("版 {v2} に戻しました") } else { format!("版 {v2} を配りました") },
-                                if notes.is_empty() { String::new() } else { format!("（{}）", notes.join(" / ")) }
-                            )
-                        }),
-                    )
-                });
+                self.confirm(q, if back { "戻す" } else { "配る" }, window, cx, move |me, cx| me.distribute(version, back, cx));
             }
             "del" => {
                 let q = format!("版 {version} を置き場から消しますか？（元に戻せません）");
                 self.confirm(q, "消す", window, cx, move |me, cx| {
-                    let v2 = version.clone();
-                    send(
-                        me,
-                        "/__desktop/release/remove",
-                        json!({"version": version}),
-                        cx,
-                        Box::new(move |_| format!("版 {v2} を消しました")),
-                    )
+                    let (prog, body) = (Prog::new(format!("版 {version} を消しています")), json!({"version": version}));
+                    let said = |r: &Value| format!("版 {} を消しました{}", s(&r["version"]), notes(r));
+                    me.rel_send(prog, "/__desktop/release/remove", body, said, cx);
                 });
             }
             "rec" => {
@@ -293,36 +317,34 @@ impl SettingsWindow {
                     self.rec = Some((version, input));
                     cx.notify();
                 } else {
-                    send(
-                        self,
-                        "/__desktop/release/recommend",
-                        json!({"version": version, "on": false, "note": ""}),
-                        cx,
-                        Box::new(|_| String::new()),
-                    );
+                    self.recommend(version, None, cx);
                 }
             }
             _ => {}
         }
     }
 
+    /// 配る版を決める（確かめた後）。back: 前の版へ戻す。
+    pub(super) fn distribute(&mut self, version: String, back: bool, cx: &mut Context<Self>) {
+        let mut prog = Prog::new(format!("配る版を {version} に切り替えています"));
+        prog.to = Some(version.clone());
+        let said = move |r: &Value| format!("版 {} {}{}", s(&r["version"]), if back { "に戻しました" } else { "を配りました" }, notes(r));
+        self.rel_send(prog, "/__desktop/release/distribute", json!({"version": version}), said, cx);
+    }
+
+    /// 推奨の札を付ける（note: 理由）・外す（None）。
+    fn recommend(&mut self, version: String, note: Option<String>, cx: &mut Context<Self>) {
+        let (doing, did) = if note.is_some() { ("付けて", "付けました") } else { ("外して", "外しました") };
+        let prog = Prog::new(format!("版 {version} の推奨の札を{doing}います"));
+        let body = json!({"version": version, "on": note.is_some(), "note": note.unwrap_or_default()});
+        self.rel_send(prog, "/__desktop/release/recommend", body, move |_| format!("版 {version} の推奨の札を{did}"), cx);
+    }
+
     /// 推奨の札を付ける（理由の入力欄の「付ける」）。
     fn rec_send(&mut self, cx: &mut Context<Self>) {
         let Some((version, input)) = self.rec.take() else { return };
-        let note: String = input.read(cx).value().chars().take(120).collect();
-        let t = api(cx).send(cx, "POST", "/__desktop/release/recommend", json!({"version": version, "on": true, "note": note}));
-        cx.spawn(async move |this, cx| {
-            let r = t.await;
-            let _ = this.update(cx, |me, cx| {
-                if let Err(e) = r {
-                    Self::say(e, true, cx);
-                }
-                me.load_release(cx);
-                desk(cx).update(cx, |d, cx| d.refresh(cx));
-            });
-        })
-        .detach();
-        cx.notify();
+        let note = input.read(cx).value().chars().take(120).collect();
+        self.recommend(version, Some(note), cx);
     }
 
     /// ZIP から版を置く（選んで、確かめて置く。置いている間は進み具合の帯）。
@@ -343,56 +365,14 @@ impl SettingsWindow {
 
     /// 選んだ ZIP を確かめて置く。
     pub(super) fn place_file(&mut self, p: std::path::PathBuf, cx: &mut Context<Self>) {
-        let a = api(cx);
-        cx.spawn(async move |this, cx| {
-            let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-            let _ = this.update(cx, |me, cx| {
-                me.prog = Some(Prog { name: name.clone(), done: 0., total: 0. });
-                me.put = None;
-                cx.notify();
-            });
-            let (a2, p2, n2) = (a.clone(), p.clone(), name.clone());
-            let place = cx.background_spawn(async move {
-                let bytes = std::fs::read(&p2).map_err(|e| format!("{} を読めません: {e}", p2.display()))?;
-                crate::api::json_of(a2.0.call("POST", "/__desktop/release/place", &crate::api::q(&[("name", &n2)]), &bytes))
-            });
-            // 置き終わるまで 0.3 秒ごとに進み具合を読む
-            let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-            let d2 = done.clone();
-            let a3 = a.clone();
-            let this2 = this.clone();
-            let poll = cx.spawn(async move |cx| {
-                while !d2.load(std::sync::atomic::Ordering::SeqCst) {
-                    let a4 = a3.clone();
-                    let p = cx.background_spawn(async move { a4.call_json("GET", "/__desktop/release/progress", "", None) }).await;
-                    if let Ok(p) = p {
-                        let (dn, tot) = (p["done"].as_f64().unwrap_or(0.), p["total"].as_f64().unwrap_or(0.));
-                        let _ = this2.update(cx, |me, cx| {
-                            if let Some(p) = &mut me.prog {
-                                (p.done, p.total) = (dn, tot);
-                                cx.notify();
-                            }
-                        });
-                    }
-                    cx.background_executor().timer(Duration::from_millis(300)).await;
-                }
-            });
-            let r = place.await;
-            done.store(true, std::sync::atomic::Ordering::SeqCst);
-            drop(poll);
-            let _ = this.update(cx, |me, cx| {
-                me.prog = None;
-                // 結果は押した所に出す（同じ場所・同じ高さ）
-                let (ok, msg) = match r {
-                    Ok(v) => (true, format!("✓ 版 {} を置きました。試してから配ってください。", s(&v["version"]))),
-                    Err(e) => (false, e),
-                };
-                Self::say(msg.clone(), !ok, cx);
-                me.put = Some((ok, msg));
-                me.load_release(cx);
-            });
-        })
-        .detach();
+        let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        let mut prog = Prog::new(format!("{name} を置いています"));
+        prog.note = "途中で閉じても、置きかけの版は配られません";
+        let call = move |a: &crate::api::Api| {
+            let bytes = std::fs::read(&p).map_err(|e| format!("{} を読めません: {e}", p.display()))?;
+            crate::api::json_of(a.0.call("POST", "/__desktop/release/place", &crate::api::q(&[("name", &name)]), &bytes))
+        };
+        self.rel_run(prog, call, |v| format!("版 {} を置きました。試してから配ってください。", s(&v["version"])), cx);
     }
 
     pub(super) fn release_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -451,7 +431,10 @@ impl SettingsWindow {
                     let t = api(cx).send(cx, "POST", "/__desktop/update/check", json!({}));
                     cx.spawn(async move |this, cx| {
                         let _ = t.await;
-                        let _ = this.update(cx, |me, cx| me.load_release(cx));
+                        let _ = this.update(cx, |me, cx| {
+                            me.load_release(cx);
+                            desk(cx).update(cx, |d, cx| d.follow(cx));
+                        });
                     })
                     .detach();
                 },
@@ -497,12 +480,22 @@ impl SettingsWindow {
         // 次の手: まだ配っていない新しい版があれば ② が主のボタン、無ければ ① が主のボタン
         let next = r.next().filter(|_| r.can);
         let put = self.rel_put_btn(r, next.is_none(), cx).into_any_element();
-        let now = ver(if r.dist.is_empty() { "—".into() } else { r.dist.clone() })
-            .text_size(u(30.))
-            .text_color(rgb(if r.dist.is_empty() { pal::FAINT } else { pal::OK_INK }));
-        let now = div().flex().items_center().gap(u(16.)).child(now).children(next.map(|v| {
-            // 置いている間は、置き終わる版が次になるので主にしない
-            rl_btn("step-dist", format!("{v} を配る"), if self.prog.is_none() { "pri" } else { "" })
+        // 切り替えている間は、選んだ版を先に出す（押した物が選ばれたと、すぐ分かるように）
+        let to = self.prog.as_ref().and_then(|p| p.to.clone());
+        let (big, tone) = match &to {
+            Some(v) => (v.clone(), pal::WARN_INK),
+            None if r.dist.is_empty() => ("—".into(), pal::FAINT),
+            None => (r.dist.clone(), pal::OK_INK),
+        };
+        let now = ver(big).text_size(u(30.)).text_color(rgb(tone));
+        let now = div().flex().items_center().gap(u(16.)).child(now).children(to.as_ref().map(|_| st_tag("切り替え中…", "rec")));
+        let now = now.children(next.filter(|_| to.is_none()).map(|v| {
+            let label = format!("{v} を配る");
+            // 置き場を変えている間は、終わるまで押せない
+            if self.prog.is_some() {
+                return crate::widgets::btn_off("step-dist", label).py(u(7.)).px(u(18.)).text_size(u(14.));
+            }
+            rl_btn("step-dist", label, "pri")
                 .py(u(7.))
                 .px(u(18.))
                 .text_size(u(14.))
@@ -553,17 +546,30 @@ impl SettingsWindow {
                             "配る版を選ぶ",
                             if r.dist.is_empty() { pal::META } else { pal::ACC },
                             now.into_any_element(),
-                            r.chosen.clone(),
+                            if to.is_some() {
+                                "切り替わると、ここに選んだ人と時刻が出ます".into()
+                            } else {
+                                r.chosen.clone()
+                            },
                         )
                         .flex_1(),
                     )
                     .child(arrow())
                     .child(part("3", "各 PC がそろう", tone3, join, wait).flex_1()),
             )
-            .child(div().pt(u(6.)).border_t_1().border_color(rgb(pal::LINE2)).child(match &self.prog {
-                Some(p) => Self::rel_prog(p).into_any_element(),
-                None => self.rel_put_note().h(u(24.)).flex().items_center().into_any_element(),
-            }))
+            .child(
+                div().pt(u(6.)).border_t_1().border_color(rgb(pal::LINE2)).child(match &self.prog {
+                    Some(p) => Self::rel_prog(p).into_any_element(),
+                    None => div()
+                        .flex()
+                        .items_center()
+                        .gap(u(12.))
+                        .h(u(28.))
+                        .child(self.rel_put_note().flex_1())
+                        .children(self.rel_mine(r, cx))
+                        .into_any_element(),
+                }),
+            )
             .into_any_element()
     }
 
@@ -587,18 +593,54 @@ impl SettingsWindow {
             None => note("置くだけでは配りません。展開した exe で試してから、② で配ります。").min_w_0(),
         }
     }
-    /// 置いている間の進み具合
+    /// この PC は、配る版になっているか（取り込んでいる・取り込んだので開き直せば替わる・取り込めない）。配る版で動いていれば出さない
+    fn rel_mine(&self, r: &Rel, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let upd = &desk(cx).read(cx).now.upd;
+        if r.wait || r.dist.is_empty() || r.dist == r.mine {
+            return None;
+        }
+        let row = div().flex().flex_none().items_center().gap(u(8.)).whitespace_nowrap();
+        if upd["state"] == "ready" && upd["ready"] == json!(r.dist) {
+            let dist = r.dist.clone();
+            let go = rl_btn("rel-apply", "↻ 開き直して更新", "amber")
+                .py(u(2.))
+                .on_click(cx.listener(move |_, _, w, cx| apply_update(format!("{dist} に入れ替えるため、開き直しています…"), w, cx)));
+            return Some(row.child(note(format!("この PC（{}）も取り込み済み", r.mine))).child(go).into_any_element());
+        }
+        let text = match () {
+            _ if upd["busy"] == true => format!("この PC（{}）は {} を取り込んでいます…", r.mine, r.dist),
+            _ if upd["state"] == "error" => format!("この PC は取り込めません: {}", s(&upd["problem"])),
+            _ => return None,
+        };
+        Some(
+            row.id("rel-mine")
+                .max_w(u(460.))
+                .overflow_hidden()
+                .text_ellipsis()
+                .tooltip(tip(text.clone()))
+                .child(note(text))
+                .into_any_element(),
+        )
+    }
+    /// 置き場を変えている間の進み具合
     fn rel_prog(p: &Prog) -> Div {
         let k = if p.total > 0. { (p.done / p.total).clamp(0., 1.) as f32 } else { 0. };
-        let size = if p.total > 0. { format!("{:.1} / {:.1} MB", p.done / 1e6, p.total / 1e6) } else { "確かめています…".into() };
+        let mb = || format!("{:.1} / {:.1} MB", p.done / 1e6, p.total / 1e6);
+        let size = match p.stage.as_str() {
+            "entry" => "配る入口を置き換えています…".into(),
+            "finish" => "写した物を確かめています…".into(),
+            "copy" => mb(),
+            _ if p.total > 0. => format!("ZIP を確かめています {}", mb()),
+            _ => "置き場を確かめています…".into(),
+        };
         div()
             .flex()
             .items_center()
-            .h(u(24.))
+            .h(u(28.))
             .gap(u(12.))
             .min_w_0()
             .whitespace_nowrap()
-            .child(div().font_weight(FontWeight::BOLD).child(format!("{} を置いています", p.name)))
+            .child(div().font_weight(FontWeight::BOLD).child(p.title.clone()))
             .child(
                 div()
                     .flex_1()
@@ -610,7 +652,7 @@ impl SettingsWindow {
                     .child(div().h_full().w(gpui::relative(k)).rounded(u(4.)).bg(rgb(pal::ACC))),
             )
             .child(note(size))
-            .child(note("途中で閉じても、置きかけの版は配られません"))
+            .when(!p.note.is_empty(), |d| d.child(note(p.note)))
     }
 
     /// 版の表（版・状態・置いた日時と人・元の ZIP・大きさ・使っている PC・操作）
@@ -641,7 +683,8 @@ impl SettingsWindow {
         for x in &r.versions {
             let rv = s(&x["version"]);
             let on = rv == r.dist;
-            let tags = Self::rel_tags(r, &rv);
+            let going = self.prog.as_ref().is_some_and(|p| p.to.as_deref() == Some(&*rv));
+            let tags = if going { div().flex().child(st_tag("切り替え中…", "rec")) } else { Self::rel_tags(r, &rv) };
             let acts = self.rel_acts(r, &rv, cx);
             let row = cells(
                 [
@@ -667,7 +710,8 @@ impl SettingsWindow {
             )
             // 推奨する理由を札の下に出す行だけ高く
             .h(u(if on && r.rec.as_ref().is_some_and(|w| !w.is_empty()) { 52. } else { 44. }))
-            .when(on, |d| d.bg(rgb(0xf0f9f3)));
+            .when(on, |d| d.bg(rgb(0xf0f9f3)))
+            .when(going, |d| d.bg(rgb(pal::AMBER_SOFT)));
             table = table.child(row);
             table = table.children(self.rel_rec_row(&rv, cx));
         }
@@ -702,16 +746,20 @@ impl SettingsWindow {
             return acts;
         }
         let id = |k: &str| SharedString::from(format!("{k}-{rv}"));
-        let act = |k: &'static str| {
+        // 置き場を変えている間は、終わるまで押せない
+        let act = |k: &'static str, label: &'static str, look: &str| {
+            if self.prog.is_some() {
+                return crate::widgets::btn_off(id(k), label).px(u(12.)).py(u(4.)).text_size(u(13.));
+            }
             let v = rv.to_string();
-            cx.listener(move |me: &mut Self, _: &gpui::ClickEvent, w: &mut Window, cx| me.rel_act(k, v.clone(), w, cx))
+            rl_btn(id(k), label, look)
+                .on_click(cx.listener(move |me: &mut Self, _: &gpui::ClickEvent, w, cx| me.rel_act(k, v.clone(), w, cx)))
         };
         if rv == r.dist {
-            return acts.child(rl_btn(id("rec"), if r.rec.is_some() { "推奨を外す" } else { "推奨にする…" }, "").on_click(act("rec")));
+            return acts.child(act("rec", if r.rec.is_some() { "推奨を外す" } else { "推奨にする…" }, ""));
         }
         let back = !r.dist.is_empty() && !newer(rv, &r.dist);
-        acts.child(rl_btn(id("dist"), if back { "この版に戻す" } else { "この版を配る" }, "").on_click(act("dist")))
-            .child(rl_btn(id("del"), "消す", "del").on_click(act("del")))
+        acts.child(act("dist", if back { "この版に戻す" } else { "この版を配る" }, "")).child(act("del", "消す", "del"))
     }
 
     /// 使っている PC（棒・台数・見方）。指を乗せると、どの PC か
@@ -820,7 +868,7 @@ fn label(t: impl Into<SharedString>) -> Div {
     div().flex_none().text_size(u(14.)).font_weight(FontWeight::BOLD).whitespace_nowrap().child(t.into())
 }
 
-/// 撮影の場面: 置いている所（place）・置いた後（placed）・まだたどっている所（wait）・届かない所（lost）。
+/// 撮影の場面: 置いている所（place）・置いた後（placed）・配る版を切り替えている所（switch）・切り替わった所（switched）・まだたどっている所（wait）・届かない所（lost）。
 pub(super) fn demo(kind: &'static str, cx: &mut App) {
     open_at(Page::Release, cx);
     views(cx).settings.update(cx, |_, cx| {
@@ -828,7 +876,26 @@ pub(super) fn demo(kind: &'static str, cx: &mut App) {
             cx.background_executor().timer(Duration::from_millis(700)).await;
             let _ = this.update(cx, |me: &mut SettingsWindow, cx| {
                 match kind {
-                    "place" => me.prog = Some(Prog { name: "DefectTrace-4.8.0-windows.zip".into(), done: 3.9e6, total: 6.2e6 }),
+                    "place" => {
+                        let mut p = Prog::new("DefectTrace-4.8.0-windows.zip を置いています".into());
+                        (p.stage, p.done, p.total) = ("copy".into(), 3.9e6, 6.2e6);
+                        p.note = "途中で閉じても、置きかけの版は配られません";
+                        me.prog = Some(p);
+                    }
+                    // 配る版を切り替えている所・切り替わった所（この PC は取り込み済み）
+                    "switch" => {
+                        let mut p = Prog::new("配る版を 4.7.0 に切り替えています".into());
+                        (p.stage, p.done, p.total, p.to) = ("check".into(), 3.9e6, 6.2e6, Some("4.7.0".into()));
+                        me.prog = Some(p);
+                    }
+                    "switched" => {
+                        me.put = Some((true, "✓ 版 4.7.0 を配りました".into()));
+                        if let Some(r) = me.rel.as_mut() {
+                            r["distributed"]["previous"] = r["distributed"]["version"].take();
+                            r["distributed"]["version"] = json!("4.7.0");
+                        }
+                        desk(cx).update(cx, |d, _| d.now.upd = json!({"state": "ready", "ready": "4.7.0", "current": "4.5.0", "direction": "up"}));
+                    }
                     "placed" => {
                         me.put = Some((true, "✓ 版 4.8.0 を置きました。試してから配ってください。".into()));
                         // 置いた版が一覧の頭に来る（本物は置いた後に読み直す）
@@ -854,11 +921,34 @@ pub(super) fn demo(kind: &'static str, cx: &mut App) {
     });
 }
 
-/// 進み具合（置いている ZIP の名前・済んだ大きさ・全部の大きさ）
+/// 置き場を変えている間の進み具合。
 pub(super) struct Prog {
-    name: String,
+    /// 何をしているか
+    title: String,
+    /// 添える断り
+    note: &'static str,
+    /// 切り替える先の版（配る版を選んだとき）
+    to: Option<String>,
+    /// 段（窓の答えの stage）・済んだ大きさ・全部の大きさ
+    stage: String,
     done: f64,
     total: f64,
+}
+
+impl Prog {
+    fn new(title: String) -> Self {
+        Prog { title, note: "", to: None, stage: String::new(), done: 0., total: 0. }
+    }
+}
+
+/// 操作の答えに付いた断り（入口を置き換えられなかった など）。
+fn notes(r: &Value) -> String {
+    let n: Vec<String> = r["notes"].as_array().map(|a| a.iter().map(s).collect()).unwrap_or_default();
+    if n.is_empty() {
+        String::new()
+    } else {
+        format!("（{}）", n.join(" / "))
+    }
 }
 
 /// 配布の頁に出す事（置き場の答えと使用状況から、1 か所で決める）

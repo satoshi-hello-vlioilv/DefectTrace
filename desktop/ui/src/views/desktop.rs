@@ -18,6 +18,8 @@ use std::time::Duration;
 
 /// 窓の答えを尋ね直す間隔（裏の取り込み〈30 分ごと〉が済んだら見出しに出す）。
 const DESK_EVERY: Duration = Duration::from_secs(60);
+/// 確かめ・取り込みの途中を追う間隔。
+const FOLLOW_EVERY: Duration = Duration::from_millis(500);
 /// 使用状況の心拍の間隔。
 const BEAT_EVERY: Duration = Duration::from_secs(20);
 /// 「あとで」でお願いの帯を畳む時間。
@@ -150,6 +152,8 @@ impl Answers {
 pub struct Desk {
     pub now: Answers,
     _poll: Task<()>,
+    /// 確かめ・取り込みが済むまで、短い間隔で尋ねている（follow）
+    _follow: Option<Task<()>>,
 }
 
 struct DeskHandle(Entity<Desk>);
@@ -169,9 +173,28 @@ impl Desk {
                     return;
                 }
             });
-            Desk { now: first, _poll: poll }
+            Desk { now: first, _poll: poll, _follow: None }
         });
         cx.set_global(DeskHandle(e));
+    }
+
+    /// 更新の様子だけを、確かめ・取り込みが済むまで短い間隔で尋ね直す（配る版を変えた後・読み直したとき）。
+    pub fn follow(&mut self, cx: &mut Context<Self>) {
+        self._follow = Some(cx.spawn(async move |this, cx| loop {
+            let t = cx.update(|cx| api(cx).get(cx, "/__desktop/update", String::new()));
+            let Ok(upd) = t.await else { return };
+            let busy = upd["busy"] == true;
+            let shown = this.update(cx, |me, cx| {
+                if me.now.upd != upd {
+                    me.now.upd = upd;
+                    cx.notify();
+                }
+            });
+            if shown.is_err() || !busy {
+                return;
+            }
+            cx.background_executor().timer(FOLLOW_EVERY).await;
+        }));
     }
 
     /// 尋ね直す（届くまでは前の答えのまま）。
