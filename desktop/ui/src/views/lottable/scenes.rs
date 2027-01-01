@@ -125,6 +125,33 @@ fn demo_trend(t: &mut LotTable, by: dt_core::trend::By, split: dt_core::trend::S
 }
 
 /// 撮影の場面（examples/shoot.rs が撮る）。
+/// 幅位置の推移を、作り物の履歴で出す（turn: 位置を、選んだ設備にかけたときの向きに直す）
+fn on_pos_work(cx: &mut App, turn: bool, then: fn(&mut super::posview::PosView, &mut gpui::Context<super::posview::PosView>)) {
+    to_table(cx);
+    cx.spawn(async move |cx| {
+        cx.background_executor().timer(std::time::Duration::from_millis(1500)).await;
+        cx.update(|cx| {
+            table(cx).update(cx, |t, cx| {
+                t.look_as = LookAs::Pos;
+                let Some(p) = t.pos.clone() else { return };
+                t.lots = p.update(cx, |p, cx| {
+                    p.set_turn(turn, cx);
+                    p.pretend_work("LS3", cx)
+                });
+                t.work_changed(cx);
+                cx.notify();
+            })
+        });
+        // 割り付けが決まってから
+        cx.background_executor().timer(std::time::Duration::from_millis(900)).await;
+        cx.update(|cx| {
+            let p = table(cx).read(cx).pos.clone();
+            p.map(|p| p.update(cx, then))
+        });
+    })
+    .detach();
+}
+
 pub fn scenes() -> Vec<Scene> {
     vec![
         Scene {
@@ -219,6 +246,12 @@ pub fn scenes() -> Vec<Scene> {
             },
             settle_ms: 4000,
         },
+        // 設備 L-2 で作業した順に並べ、位置を L-2 にかけたときの向きに直した所・検査したときのままの所
+        Scene { name: "pos-work", run: |_, cx| on_pos_work(cx, true, |_, _| {}), settle_ms: 3200 },
+        Scene { name: "pos-work-raw", run: |_, cx| on_pos_work(cx, false, |_, _| {}), settle_ms: 3200 },
+        // 設備のかけ方（巻出しの向きを直す小窓）・升目に指を乗せた所
+        Scene { name: "pos-ways", run: |_, cx| on_pos_work(cx, true, |p, cx| p.pretend_ways(cx)), settle_ms: 3400 },
+        Scene { name: "pos-point", run: |_, cx| on_pos_work(cx, true, |p, cx| p.pretend_point(cx)), settle_ms: 3400 },
         // 作業実績（設備ごとの実績）: 開いた所・設備を選ぶ所・別の設備に替えた所
         Scene { name: "work", run: |_, cx| on_work(cx, |_, _| {}), settle_ms: 2200 },
         Scene { name: "work-pick", run: |_, cx| on_work(cx, |t, cx| t.mach_demo_open(cx)), settle_ms: 2200 },

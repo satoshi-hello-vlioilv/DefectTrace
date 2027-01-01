@@ -191,29 +191,29 @@ fn filter_count(res: &LotRes, f: &Value) -> String {
     crate::place::defects(res, &det).filter(|d| crate::filters::passes(&det, &det.records[d.i], f)).count().to_string()
 }
 
-/// 幅位置の升目ごとの欠陥の数（posmap::value）。欠陥データを読めなければ空。
+/// 幅位置の升目ごとの欠陥の数（posmap::value。板の中央から）。欠陥データを読めなければ空。検査幅が無ければ、中央が分からないので升目は無い。
 fn positions(res: &LotRes) -> String {
+    use crate::posmap;
     let det = res.dat_cols("DETECT_INFO", &crate::place::COLS);
     if det.error.is_some() {
         return String::new();
     }
+    let width = crate::place::width(res);
     let mut ids: Vec<i64> = vec![];
     let mut cells: BTreeMap<(i64, usize, i64), i64> = BTreeMap::new();
-    for d in crate::place::defects(res, &det) {
+    for (d, w) in crate::place::defects(res, &det).filter_map(|d| Some((d, width?))) {
         let k = ids.iter().position(|x| *x == d.kind).unwrap_or_else(|| {
             ids.push(d.kind);
             ids.len() - 1
         });
-        *cells.entry((d.side, k, (d.x / crate::posmap::FINE).floor() as i64)).or_default() += 1;
+        *cells.entry((d.side, k, posmap::bin(d.x, w))).or_default() += 1;
     }
-    let kinds: Vec<crate::posmap::Kind> = ids
+    let kinds: Vec<posmap::Kind> = ids
         .iter()
         .map(|&id| res.kind_info(Some(&dat::V::I(id))))
-        .map(|k| crate::posmap::Kind { name: k.name, color: k.color, mark: k.mark })
+        .map(|k| posmap::Kind { name: k.name, color: k.color, mark: k.mark })
         .collect();
-    let insp = res.dat("INSP_INFO");
-    let width = insp.first().and_then(|r| lot::to_num(lot::rec_get(res, &insp, r, "@insp_width").as_ref(), None));
-    crate::posmap::value(width, &kinds, &cells)
+    posmap::value(width, &kinds, &cells)
 }
 
 /// 見本のロットの列を合わせる（先に見たロットの並びを保ち、後のロットにだけある列を後ろへ足す）。最後に、登録したフィルタの列。

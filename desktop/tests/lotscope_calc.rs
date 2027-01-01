@@ -365,6 +365,22 @@ fn mounted(c: Coil, top: bool, line: i32) -> i32 {
     hit[0]
 }
 
+/// 幅位置の換算（pose::between）が、計算の面・側と同じ答えか。計算の面は巻いた後に外側になる面なので、上巻きなら上の面・下巻きなら下の面
+fn same_as_between(ps: &[Value], m: &Masters, unwind: &str) {
+    let names: Vec<&str> = ps.iter().map(|p| p["equipment"].as_str().unwrap()).collect();
+    let set: Map<String, Value> = names.iter().map(|n| (n.to_string(), json!(unwind))).collect();
+    let lines = dt_core::pose::lines(names.iter().copied(), m, &Value::Object(set));
+    let ops: Vec<_> = names.iter().map(|n| (*n, lines.get(*n))).collect();
+    let on = |p: &Value, k: &str| p[k] == json!(1);
+    let top = |p: &Value| on(p, "face_state") != (p["rewind_master"] == "下");
+    for (a, pa) in ps.iter().enumerate().filter(|x| names[x.0] != "ANF") {
+        for (b, pb) in ps.iter().enumerate().filter(|x| names[x.0] != "ANF") {
+            let p = dt_core::pose::between(&ops, a, b).unwrap();
+            assert_eq!((p.turned, p.flipped), (on(pa, "side_state") != on(pb, "side_state"), top(pa) != top(pb)), "{names:?} {a} → {b}");
+        }
+    }
+}
+
 #[test]
 fn sides_follow_the_coil_in_space() {
     let ways: Vec<(&str, &str)> = ["上", "下"].iter().flat_map(|r| ["←", "→"].map(|l| (*r, l))).collect();
@@ -399,8 +415,10 @@ fn sides_follow_the_coil_in_space() {
                 let lot = json!({"lot_no": "T", "density": 2.73, "processes": ps});
                 let v = calculate(&Settings::from_value(&json!({})), &m, &lot, &json!({"found_equipment": "1:W0", "found_pitch_mm": 610}))
                     .unwrap();
-                let got: Vec<Value> = v["processes"].as_array().unwrap().iter().map(|p| p["side_state"].clone()).collect();
+                let out = v["processes"].as_array().unwrap();
+                let got: Vec<Value> = out.iter().map(|p| p["side_state"].clone()).collect();
                 assert_eq!(got, want, "{route:?} 巻出し {unwind} 焼鈍 {an:?}");
+                same_as_between(out, &m, unwind);
                 n += 1;
             }
         }

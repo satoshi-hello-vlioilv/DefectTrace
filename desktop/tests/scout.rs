@@ -32,7 +32,7 @@ fn a_lane_that_started_is_told_with_the_lot_to_compare() {
     assert_eq!(v["base"], 9, "{v}");
     let lane = v["found"].as_array().unwrap().iter().find(|f| f["what"] == "lane").unwrap_or_else(|| panic!("{v}"));
     assert_eq!((lane["lots"].as_i64(), lane["side"].as_i64()), (Some(4), Some(0)), "{v}");
-    assert!((lane["x0"].as_f64().unwrap()..=lane["x1"].as_f64().unwrap()).contains(&812.0), "{v}");
+    assert!((lane["x0"].as_f64().unwrap()..=lane["x1"].as_f64().unwrap()).contains(&(812.0 - 1650.0 / 2.0)), "板の中央から: {v}");
     assert_eq!(lane["prev"], lots[8].display().to_string(), "{v}");
     assert_eq!(scout(&app, &lots[9]), v, "2 度目は覚えから、同じ答え");
     // 2 ロット目では、まだ続きと言わない

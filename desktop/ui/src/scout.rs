@@ -375,8 +375,8 @@ pub fn scenes() -> Vec<Scene> {
             "why": "長さ 120.4m から等間隔に並んでいます（たまたま並んだとは考えにくい列だけを出しています）"});
         let first = day.get(4).map(|l| l.path.clone()).unwrap_or_default();
         let lane = |n: usize| {
-            json!({"what": "lane", "side": 1, "lots": n, "x0": 840, "x1": 860, "prev": prev, "first": first, "short": format!("{n} ロット続く"),
-            "text": format!("裏 840〜860mm 汚れが {n} ロット続く"),
+            json!({"what": "lane", "side": 1, "lots": n, "x0": 20, "x1": 40, "prev": prev, "first": first, "short": format!("{n} ロット続く"),
+            "text": format!("裏 DS側 20〜40mm 汚れが {n} ロット続く"),
             "why": format!("同じ面・同じ幅位置に、2026/10/25 18:02 のロットから {n} ロットに出ています（その前の 26 ロットには出ていません）")})
         };
         let many = json!({"what": "many", "short": "汚れ 5 倍", "text": "汚れがふだんの 5 倍（1km に 62 件）",

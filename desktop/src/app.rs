@@ -634,15 +634,19 @@ impl App {
     }
 
     /// 2 つのロットの比較（POST {a, b, g?, tol?}）: それぞれの欠陥（MAP の点と同じ形）と、同じ面・同じ幅位置に続いている所（compare.rs）。
-    /// 幅位置は OS からの距離（x_mm − base_x）、長さは m。面の番号は設備で逆のことがある（DL2）ので、名前（表・裏）で合わせる。
+    /// 幅位置は板の中央から（OS の側が負・DS の側が正。posmap と同じ）、長さは m。どちらかの検査幅が無いときだけ、OS からの距離で比べる
+    /// （答えの mid が false）。面の番号は設備で逆のことがある（DL2）ので、名前（表・裏）で合わせる。
     fn compare(&self, b: &Value) -> R {
         use crate::compare::Spot;
         let tol = b["tol"].as_f64().filter(|t| t.is_finite() && *t >= 0.0).unwrap_or(5.0);
         let g = safe_part(b["g"].as_str().unwrap_or("img"))?;
         // 分類の番号は設備によって別の名前のことがあるので、名前に付けた番号で突き合わせる
         let mut names: Vec<String> = vec![];
-        let mut one = |k: &str| -> Result<(Value, Vec<Spot>), Reply> {
-            let lot = b[k].as_str().ok_or_else(|| Reply::error(400, "比べるロットがありません"))?;
+        let lot_of = |k: &str| b[k].as_str().ok_or_else(|| Reply::error(400, "比べるロットがありません"));
+        let wide = |k: &str| -> Result<Option<f64>, Reply> { Ok(crate::place::width(&*self.lotres(lot_of(k)?)?)) };
+        let widths = wide("a")?.zip(wide("b")?);
+        let mut one = |k: &str, half: f64| -> Result<(Value, Vec<Spot>), Reply> {
+            let lot = lot_of(k)?;
             let res = self.lotres(lot)?;
             let det = res.dat("DETECT_INFO");
             if det.records.is_empty() {
@@ -664,17 +668,41 @@ impl App {
                     });
                     at as i64
                 });
-                spots.push(Spot { side: d.side, kind: same, x: d.x, y: d.y, i: d.i });
+                let x = d.x - half;
+                spots.push(Spot { side: d.side, kind: same, x, y: d.y, i: d.i });
                 let no = det.get(&det.records[d.i], "detectNo").map(V::to_json);
-                pts.push(json!([round_to(d.x, 2), round_to(d.y, 3), d.side, d.kind, rev.get(&d.i), no, d.i]));
+                pts.push(json!([round_to(x, 2), round_to(d.y, 3), d.side, d.kind, rev.get(&d.i), no, d.i]));
             }
             let insp = res.dat("INSP_INFO");
             let n = |k: &str, s: f64| insp.first().and_then(|r| lot::to_num(rec_get(&res, &insp, r, k).as_ref(), Some(s)));
             Ok((json!({"points": pts, "kinds": res.kinds_json(), "len_m": n("insp_end_y", 0.001), "width": n("@insp_width", 1.0)}), spots))
         };
-        let ((a, sa), (c, sb)) = (one("a")?, one("b")?);
+        let (ha, hb) = widths.map_or((0.0, 0.0), |(a, b)| (a / 2.0, b / 2.0));
+        let ((a, sa), (c, sb)) = (one("a", ha)?, one("b", hb)?);
         let lanes: Vec<Value> = crate::compare::lanes(&sa, &sb, tol).iter().map(|l| l.json(&names)).collect();
-        Ok(Reply::json(&json!({"a": a, "b": c, "tol": tol, "lanes": lanes})))
+        Ok(Reply::json(&json!({"a": a, "b": c, "tol": tol, "lanes": lanes, "mid": widths.is_some()})))
+    }
+
+    /// 設備にかけるときの向き（巻姿。pose.rs）: POST /api/pose {names} → {lines: {名前: かけ方}}（設備マスタに無い設備は入らない）・
+    /// POST /api/pose/unwind {eq, unwind: "上"|"下"} で巻出しの向きを直す（この PC だけ。仮の「上」と、人が確かめた「上」は別）→ {ok}
+    fn pose_api(&self, path: &str, b: &Value) -> R {
+        const WHAT: &str = "巻出しの向き";
+        let m = self.calc.get(&self.cfg, self.program.as_deref(), false);
+        let p = self.cfg.home.join("unwind.json");
+        if path == "/api/pose" {
+            let set = my_file(&p, WHAT).value.unwrap_or_default();
+            return Ok(Reply::json(&json!({"lines": crate::pose::lines(strs(&b["names"]).iter().map(String::as_str), &m, &set)})));
+        }
+        let known = m.resolver().resolve(b["eq"].as_str().unwrap_or("")).map(|r| crate::masters::text(r.get("設備名")));
+        let eq = known.ok_or_else(|| Reply::error(400, "設備マスタに無い設備です"))?;
+        let mut all = writable(&p, WHAT)?.unwrap_or_else(|| json!({}));
+        let set = all.as_object_mut().ok_or_else(|| Reply::error(500, "巻出しの向きの控えの形が違います"))?;
+        match b["unwind"].as_str() {
+            Some(u @ ("上" | "下")) => set.insert(eq, json!(u)),
+            _ => return Err(Reply::error(400, "巻出しは「上」か「下」です")),
+        };
+        crate::keep::save(&p, &all).map_err(|e| Reply::error(500, &e))?;
+        Ok(Reply::json(&json!({"ok": true})))
     }
 
     /// 欠陥のフィルタ: 一覧（GET）・保存（POST {scope, filter}）・消す（DELETE ?scope&id）・使える項目（GET fields?lot）・
@@ -810,6 +838,7 @@ impl App {
             (m, "/api/roles") => self.roles_api(m, &b),
             (m, p) if p == "/api/marks" || p.starts_with("/api/marks/") => self.marks_api(m, p, &b),
             ("POST", "/api/compare") => self.compare(&b),
+            ("POST", p @ ("/api/pose" | "/api/pose/unwind")) => self.pose_api(p, &b),
             // 新しいロットの下見（気づき。src/scout）
             ("POST", "/api/scout") => Ok(Reply::json(&crate::scout::api(self, &strs(&b["paths"])))),
             ("POST", "/api/clip") => crate::report::clip(self, &b),

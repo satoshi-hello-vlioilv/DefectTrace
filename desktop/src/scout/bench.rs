@@ -171,7 +171,7 @@ fn plant(p: &Plant, n: usize, seed: u64) -> Vec<Made> {
             });
             let mut cells: BTreeMap<(i64, usize, i64), i64> = BTreeMap::new();
             for (s, x, _, k) in &raw {
-                *cells.entry((*s, *k, (x / posmap::FINE).floor() as i64)).or_default() += 1;
+                *cells.entry((*s, *k, posmap::bin(*x, WIDTH))).or_default() += 1;
             }
             let pos = posmap::Lot {
                 width: Some(WIDTH),
@@ -194,8 +194,9 @@ pub fn evaluate(p: &Plant, lots: usize, seed: u64, bars: &Bars) -> Score {
         let near = |a: f64, b: f64, d: f64| (a - b).abs() <= d;
         // 続き: 3 ロット目から言えるはず
         if let Some((side, x, _)) = m.lane.filter(|l| l.2 >= 3) {
-            let hit =
-                found.iter().any(|f| matches!(f, Found::Lane { side: a, x0, x1, .. } if *a == side && (x0 - 10.0..x1 + 10.0).contains(&x)));
+            let hit = found.iter().any(
+                |f| matches!(f, Found::Lane { side: a, x0, x1, .. } if *a == side && (x0 - 10.0..x1 + 10.0).contains(&(x - WIDTH / 2.0))),
+            );
             s.lane = (s.lane.0 + hit as usize, s.lane.1 + 1);
         }
         if let Some((side, x, step)) = m.pitch {

@@ -1,7 +1,7 @@
 //! 新しいロットの下見: 人が開く前に、気をつけて見た方がよいロットと、その理由を拾う（画面では「気づき」）。
 //!
 //! 拾う物は 3 つ。どれも、押せば元の画面（ロット比較・ピッチ候補・MAP）で確かめられる:
-//! - 続き（Lane）: 同じ面・同じ幅位置に、このロットまで 3 ロット以上続く欠陥。拾い方は「幅位置の推移」の筋（posmap::streaks）と同じで、
+//! - 続き（Lane）: 同じ面・同じ幅位置（板の中央から）に、このロットまで 3 ロット以上続く欠陥。拾い方は「幅位置の推移」の筋（posmap::streaks）と同じで、
 //!   そこから、たまたまでも起きる弱い筋を落とす（`Bars::lane`）
 //! - ピッチ（Pitch）: 等間隔に並ぶ欠陥の列。「ピッチ候補」（analysis::find_pitches）の既定の条件で見つかる列のうち、
 //!   たまたま並ぶ見込みがごく小さい物（`Bars::pitch`）
@@ -88,7 +88,7 @@ impl Look {
         let p = self.pos.as_ref()?;
         let mut by: BTreeMap<(i64, i64), i64> = BTreeMap::new();
         for c in p.cells.iter().filter(|c| kind.is_none_or(|k| p.kinds.get(c.1).is_some_and(|x| x.name == k))) {
-            *by.entry((c.0, (c.2 as f64 * posmap::FINE / 100.0) as i64)).or_default() += c.3;
+            *by.entry((c.0, (c.2 as f64 * posmap::FINE / 100.0).floor() as i64)).or_default() += c.3;
         }
         self.per_km((by.values().sum::<i64>() - by.values().max().unwrap_or(&0)) as f64)
     }
@@ -97,9 +97,9 @@ impl Look {
 /// 気づき 1 つ。
 #[derive(Clone, Debug, PartialEq)]
 pub enum Found {
-    /// 続き: 面（0 表・1 裏）・幅位置（mm）・続いたロットの数・主な分類・前のロット（比べる相手）・始まったロット・始まる前の（ロットの数, 件数）
+    /// 続き: 面（0 表・1 裏）・幅位置（板の中央から mm。負は OS の側）・続いたロットの数・主な分類・前のロット（比べる相手）・始まったロット・始まる前の（ロットの数, 件数）
     Lane { side: i64, x0: f64, x1: f64, lots: usize, kind: Option<String>, prev: String, first: String, before: (usize, i64) },
-    /// ピッチ: 面・幅位置（mm）・間隔（m）・個数・始まりの長さ位置（m）
+    /// ピッチ: 面・幅位置（OS から mm。MAP・ピッチ候補と同じ）・間隔（m）・個数・始まりの長さ位置（m）
     Pitch { side: i64, x: f64, pitch: f64, n: usize, y0: f64 },
     /// 多い: 分類（None は全体）・件数・1 km あたり・ふだん・比べたロットの数
     Many { kind: Option<String>, n: i64, rate: f64, usual: f64, base: usize },
@@ -140,7 +140,7 @@ impl Found {
     pub fn text(&self) -> String {
         match self {
             Found::Lane { side, x0, x1, lots, kind, .. } => {
-                format!("{} {x0:.0}〜{x1:.0}mm {}が {lots} ロット続く", face(*side), kind.as_deref().unwrap_or("欠陥"))
+                format!("{} {} {}が {lots} ロット続く", face(*side), posmap::across(*x0, *x1), kind.as_deref().unwrap_or("欠陥"))
             }
             Found::Pitch { side, x, pitch, n, .. } => format!("{} {x:.0}mm に {pitch:.3}m 間隔で {n} 個", face(*side)),
             Found::Many { kind, rate, usual, .. } => {
@@ -220,13 +220,13 @@ fn lanes(prior: &[Look], me: &Look, bars: &Bars) -> Vec<Found> {
     for side in [0, 1] {
         // 全部の分類をまとめてと、分類ごと（ほかの分類に埋もれた筋も拾う）
         for kind in std::iter::once(None).chain(mine.kinds.iter().map(|k| Some(k.name.clone()))) {
-            let g = posmap::grid(&all, &Pick { side: Some(side), kind: kind.clone() }, STEP);
+            let g = posmap::grid(&all, &Pick { side: Some(side), kind: kind.clone(), wide: None }, STEP);
             for s in posmap::streaks(&g).into_iter().filter(|s| s.open) {
                 // 見ている範囲の始めから続く物は、いつ始まったか分からない（ふだんからある物）
                 if s.from <= 1 {
                     continue;
                 }
-                let (c0, c1) = ((s.x0 / g.step).round() as usize, ((s.x1 / g.step).round() as usize).min(g.cols));
+                let (c0, c1) = (g.col(s.x0).round() as usize, (g.col(s.x1).round() as usize).min(g.cols));
                 let wide = (c1 - c0) as f64;
                 let inside = |r: usize| g.rows[r][c0..c1].iter().sum::<i64>();
                 let total = |r: usize| g.rows[r].iter().sum::<i64>() as f64;
@@ -350,7 +350,7 @@ fn many(prior: &[Look], me: &Look, bars: &Bars) -> Option<Found> {
 
 /// 読む列: 幅位置の升目ごとの数・検査長（m）
 fn cols() -> [Value; 2] {
-    [json!({"file": "@pos", "key": "*"}), json!({"file": "dat:INSP_INFO", "key": "insp_end_y", "scale": 0.001})]
+    [json!({"file": "@pos", "key": posmap::KEY}), json!({"file": "dat:INSP_INFO", "key": "insp_end_y", "scale": 0.001})]
 }
 
 /// 答えの覚えの鍵（作り方を変えたら番号を上げる。アプリの版が変わっても作り直す）。
@@ -428,7 +428,7 @@ mod tests {
     }
     /// ばらけた 12 件（升目 1 つに 1 件ずつ、ロットごとに場所が違う）
     fn plain(i: usize) -> Vec<(i64, usize, i64, i64)> {
-        (0..12).map(|j| (0, 0, ((i * 37 + j * 53) % 160) as i64, 1)).collect()
+        (0..12).map(|j| (0, 0, ((i * 37 + j * 53) % 160) as i64 - 80, 1)).collect()
     }
 
     #[test]
@@ -438,7 +438,7 @@ mod tests {
                 .map(|i| {
                     let mut c = plain(i);
                     if i >= from {
-                        c.push((1, 1, 82, 6));
+                        c.push((1, 1, 2, 6));
                     }
                     lot(i, &c)
                 })
@@ -448,7 +448,7 @@ mod tests {
         let (me, prior) = v.split_last().unwrap();
         let f = look(prior, me, &[], &BARS);
         assert_eq!(f.len(), 1, "{f:?}");
-        assert_eq!(f[0].text(), "裏 820〜840mm キズが 4 ロット続く");
+        assert_eq!(f[0].text(), "裏 DS側 20〜40mm キズが 4 ロット続く");
         assert!(
             f[0].why().ends_with("2026/10/09 08:00 のロットから 4 ロットに出ています（その前の 8 ロットには出ていません）"),
             "{}",
@@ -456,7 +456,7 @@ mod tests {
         );
         // 前に 1 件だけあったロットがあれば、「出ていません」とは言わない
         let mut v = with(8, 12);
-        v[3].pos.as_mut().unwrap().cells.push((1, 1, 82, 1));
+        v[3].pos.as_mut().unwrap().cells.push((1, 1, 2, 1));
         let (me, prior) = v.split_last().unwrap();
         let f = look(prior, me, &[], &BARS);
         assert!(f[0].why().ends_with("（その前の 8 ロットには合わせて 1 件だけです）"), "{f:?}");
@@ -473,11 +473,11 @@ mod tests {
     fn many_is_told_by_the_kind_that_grew() {
         let prior: Vec<Look> = (0..12).map(|i| lot(i, &plain(i))).collect();
         let mut c = plain(20);
-        c.extend((0..40).map(|j| (0, 1, j * 4, 1)));
+        c.extend((0..40).map(|j| (0, 1, j * 4 - 80, 1)));
         let f = look(&prior, &lot(20, &c), &[], &BARS);
         assert_eq!(f.iter().map(Found::short).collect::<Vec<_>>(), ["キズ 急増"]);
         assert_eq!(f[0].text(), "ふだんほぼ無いキズが 1km に 20 件");
-        let more: Vec<_> = (0..60).map(|j| (0, 0, j * 2, 1)).collect();
+        let more: Vec<_> = (0..60).map(|j| (0, 0, j * 2 - 80, 1)).collect();
         assert_eq!(look(&prior, &lot(20, &more), &[], &BARS)[0].short(), "汚れ 5 倍");
         assert!(look(&prior[..5], &lot(20, &more), &[], &BARS).is_empty(), "比べるロットが少ないうちは言わない");
     }
@@ -486,7 +486,7 @@ mod tests {
     fn equal_spacing_is_told_but_a_crowd_is_not() {
         let at = |i: usize, x: f64, y: f64| At { i, x, y, side: 1, kind: 0 };
         let chain: Vec<At> = (0..6).map(|j| at(j, 812.0, 1200.0 + j as f64 * 1.571)).collect();
-        let me = lot(0, &[(1, 0, 81, 6)]);
+        let me = lot(0, &[(1, 0, 1, 6)]);
         let f = look(&[], &me, &chain, &BARS);
         assert_eq!(f.iter().map(Found::text).collect::<Vec<_>>(), ["裏 812mm に 1.571m 間隔で 6 個"]);
         // 同じ所に固まった欠陥（18 m の中にばらばらに 60 個）は、どんな間隔にも並んで見える。200 通りのうち、言うのは 1 割まで

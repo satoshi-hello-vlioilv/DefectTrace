@@ -9,11 +9,12 @@
 //!   答えをほどくのは裏の糸で、画面に当てるのは AGAIN に 1 度まで
 
 use crate::api::api;
-use dt_core::quality::history::{Apart, Key, MATCH};
+use dt_core::pose::{self, Line, Pose, Why};
+use dt_core::quality::history::{when, Apart, Key, MATCH};
 use dt_core::trend::Via;
 use gpui::{App, Context, Task};
 use serde_json::{json, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 /// 続けて届くロット（40 ずつ読む）をまとめる間
@@ -107,6 +108,9 @@ pub struct Work {
     pub value: Option<String>,
     /// 選んだ設備の実績の項目の名前
     pub columns: Vec<String>,
+    /// 設備のかけ方（履歴に出た名前・検査した設備の名前 → dt_core::pose::Line。設備マスタに無い設備は入らない）と、聞いた名前
+    lines: BTreeMap<String, Line>,
+    lines_of: BTreeSet<String>,
     /// 変わるたびに増える（使う側が作り直すかを決める）
     pub ver: u64,
     asking: bool,
@@ -350,6 +354,90 @@ impl Work {
     pub fn key_op(&self, path: &str) -> Option<&Op> {
         let g = self.group_at(self.on.last()?);
         self.ops(path).iter().rev().find(|o| self.on.contains(&o.eq) && self.group_at(&o.eq) == g)
+    }
+
+    /// 並べる設備（工程に 2 台以上選んでいれば「CM1・CM2」）
+    pub fn key_name(&self) -> Option<String> {
+        let g = self.group_at(self.on.last()?);
+        Some(self.on.iter().filter(|e| self.group_at(e) == g).cloned().collect::<Vec<_>>().join("・"))
+    }
+
+    /// ロットを、並べる設備にかけたときの向き（検査したときとの違い）。inspected … 検査した設備・name … ロットの名前（検査の時刻）
+    pub fn pose(&self, path: &str, inspected: &str, name: &str) -> Result<Pose, Why> {
+        let none = || Why::NoWork(self.key_name().unwrap_or_default());
+        let ops = self.ops(path);
+        let key = self.key_op(path).and_then(|k| ops.iter().position(|o| o == k)).ok_or_else(none)?;
+        let p: Vec<&str> = name.split('_').collect();
+        let at = when(&p.iter().take(6).copied().collect::<String>()).map_or(0, |t| t.0);
+        let walk: Vec<(&str, i64)> = ops.iter().map(|o| (o.eq.as_str(), o.start)).collect();
+        pose::since(&walk, &self.lines, inspected, at, key)
+    }
+
+    /// 並べる設備から検査までに通った設備（時刻の順。同じ設備は 1 度）と、そのかけ方
+    pub fn route(&self, path: &str) -> Vec<&str> {
+        let ops = self.ops(path);
+        let from = self.key_op(path).and_then(|k| ops.iter().position(|o| o == k)).unwrap_or(ops.len());
+        ops[from..].iter().map(|o| o.eq.as_str()).collect()
+    }
+
+    /// 設備のかけ方
+    pub fn line(&self, eq: &str) -> Option<&Line> {
+        self.lines.get(eq)
+    }
+
+    /// 設備のかけ方を聞く（聞いた名前が増えたときだけ）。inspected … 検査した設備
+    pub fn ask_lines(&mut self, inspected: &str, cx: &mut Context<Self>) {
+        let names: BTreeSet<String> =
+            self.groups.iter().flat_map(|g| g.1.iter().cloned()).chain((!inspected.is_empty()).then(|| inspected.to_string())).collect();
+        if !self.picked() || names.is_subset(&self.lines_of) {
+            return;
+        }
+        self.lines_of.extend(names);
+        self.read_lines(cx);
+    }
+
+    fn read_lines(&self, cx: &mut Context<Self>) {
+        let t = api(cx).send(cx, "POST", "/api/pose", json!({"names": self.lines_of}));
+        cx.spawn(async move |this, cx| {
+            let v = t.await.unwrap_or_default();
+            let _ = this.update(cx, |me, cx| {
+                let new: BTreeMap<String, Line> = serde_json::from_value(v["lines"].clone()).unwrap_or_default();
+                if new != me.lines {
+                    me.lines = new;
+                    me.ver += 1;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// 撮影: 作り物の履歴（設備は設備マスタにある名前で）にし、設備 on で並べる
+    pub(super) fn pretend(&mut self, groups: &[(&str, &[&str])], ops: HashMap<String, Vec<Op>>, lines: BTreeMap<String, Line>, on: &str) {
+        self.task = None;
+        (self.any, self.asking, self.building, self.by_work) = (Some(true), false, None, true);
+        self.groups = groups.iter().map(|g| (g.0.into(), g.1.iter().map(|e| e.to_string()).collect())).collect();
+        self.place.clear();
+        for (i, g) in self.groups.iter().enumerate() {
+            self.place.extend(g.1.iter().enumerate().map(|(k, e)| (e.clone(), (i, k))));
+        }
+        self.lines_of = self.place.keys().cloned().chain(lines.keys().cloned()).collect();
+        (self.ops, self.lines, self.on) = (ops, lines, vec![on.into()]);
+        self.lots.clear();
+        self.ver += 1;
+    }
+
+    /// 巻出しの向きを直す（この PC の全部の図に効く）
+    pub fn set_unwind(&mut self, eq: &str, unwind: &str, cx: &mut Context<Self>) {
+        let t = api(cx).send(cx, "POST", "/api/pose/unwind", json!({"eq": eq, "unwind": unwind}));
+        cx.spawn(async move |this, cx| {
+            let r = t.await;
+            let _ = this.update(cx, |me, cx| match r {
+                Ok(_) => me.read_lines(cx),
+                Err(e) => crate::model::model(cx).update(cx, |m, cx| m.set_status(&e, true, cx)),
+            });
+        })
+        .detach();
     }
 
     /// 並べる時刻（作業の順なら 2026_10_22_08_05_00 の形の作業開始・検査の順ならフォルダの名前のまま）

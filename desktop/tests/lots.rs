@@ -26,7 +26,14 @@ fn app_at(root: &std::path::Path, home: &str) -> Arc<App> {
     let eq = |n: &str| json!({"name": n, "path": fx.join(n)});
     // 共有の置き場（update_source の下のアプリのフォルダ）
     std::fs::create_dir_all(root.join("share")).unwrap();
-    App::new(Config::from_value(json!({"equipments": [eq("LS3"), eq("DL2")], "update_source": root.join("share")}), &root.join(home)), None)
+    App::new(
+        Config::from_value(
+            json!({"equipments": [eq("LS3"), eq("DL2")], "update_source": root.join("share"),
+                   "masters_dir": std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../program/config/masters")}),
+            &root.join(home),
+        ),
+        None,
+    )
 }
 
 fn lab(tag: &str) -> Lab {
@@ -131,6 +138,26 @@ fn two_lots_are_compared_by_the_name_of_the_side() {
         }
     }
     assert!(ask(&l.app, "POST", "/api/compare", json!({"a": l.lots[0]})).unwrap_err().contains("比べるロット"));
+    // 幅位置は板の中央から（OS の側が負）: どちらの側にも出て、検査幅の半分を超えない
+    let half = same["a"]["width"].as_f64().unwrap() / 2.0;
+    let xs: Vec<f64> = same["a"]["points"].as_array().unwrap().iter().filter_map(|p| p[0].as_f64()).collect();
+    assert!(same["mid"] == true && xs.iter().any(|x| *x < 0.0) && xs.iter().any(|x| *x > 0.0), "{xs:?}");
+    assert!(xs.iter().all(|x| x.abs() <= half + 50.0), "{half} {xs:?}");
+}
+
+/// 設備にかけるときの向き: 設備マスタから答え、巻出しは設備ごとに直せる
+#[test]
+fn the_way_a_machine_is_fed_can_be_set() {
+    let l = lab("pose");
+    let get = || ask(&l.app, "POST", "/api/pose", json!({"names": ["LS3", "無い設備"]})).unwrap()["lines"].clone();
+    let v = get();
+    assert!(v["LS3"]["unwind"] == "上" && v["LS3"]["rewind"] == "上" && v["無い設備"].is_null(), "{v}");
+    let set = |eq: &str, u: &str| ask(&l.app, "POST", "/api/pose/unwind", json!({"eq": eq, "unwind": u}));
+    set("LS3", "下").unwrap();
+    assert_eq!(get()["LS3"]["unwind"], "下");
+    set("LS3", "上").unwrap();
+    assert!(v["LS3"]["sure"] == false && get()["LS3"]["unwind"] == "上" && get()["LS3"]["sure"] == true, "仮の上と、確かめた上は別");
+    assert!(set("無い設備", "下").is_err() && set("LS3", "横").is_err());
 }
 
 #[test]
@@ -204,7 +231,7 @@ fn a_filter_is_counted_across_lots() {
 #[test]
 fn positions_add_up_to_the_defects() {
     let l = lab("pos");
-    let cols = json!([{"file": "@pos", "key": "*"}, {"file": "@check", "key": "defects"}]);
+    let cols = json!([{"file": "@pos", "key": dt_core::posmap::KEY}, {"file": "@check", "key": "defects"}]);
     let v = ask(&l.app, "POST", "/api/lotrows", json!({"paths": l.lots, "cols": cols})).unwrap();
     let mut some = 0;
     for p in &l.lots {
