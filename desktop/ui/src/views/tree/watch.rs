@@ -9,6 +9,7 @@
 use super::{Kind, LotSum, Node, TreeView};
 use crate::api::{api, q};
 use crate::model::{model, Lot, ModelEvent};
+use crate::scout::scout;
 use dt_core::text::text_of;
 use gpui::{Context, Task};
 use serde_json::{json, Value};
@@ -129,14 +130,21 @@ impl TreeView {
         }
         // 新しいロットは、検査の途中なら値が変わる。次のロットが始まったときに前のロットの終わりの値も取れるよう、2 つを見る
         let lots = levels.iter().flat_map(|l| &l.1).filter(|c| c["kind"] == "lot").map(|c| text_of(&c["path"]));
+        // 下見を頼む（新しい 2 ロットは、検査の途中かもしれないので、見ていてももう 1 度）
+        let lots: Vec<String> = lots.collect();
+        let scouts: Vec<Lot> = lots.iter().map(|p| Lot::from_path(p, &eq)).collect();
+        let lots = lots.into_iter();
         let mut lots: Vec<(String, String)> = lots.map(|p| (Lot::from_path(&p, "").name, p)).collect();
         lots.sort_by(|a, b| b.cmp(a));
+        let mut again: Vec<String> = vec![];
         for (name, p) in lots.into_iter().take(2) {
             let at = chrono::NaiveDateTime::parse_from_str(&name, "%Y_%m_%d_%H_%M_%S").ok();
             if at.is_some_and(|t| (chrono::Local::now().naive_local() - t).num_hours() < SETTLE_H) {
-                read.push(p);
+                read.push(p.clone());
+                again.push(p);
             }
         }
+        scout(cx).update(cx, |s, cx| s.ask(scouts, &again, cx));
         read.sort();
         read.dedup();
         read.retain(|p| self.nodes.iter().any(|n| n.path == *p));
@@ -278,7 +286,7 @@ impl TreeView {
         })
     }
 
-    fn find_lot(&self, path: &str) -> Option<usize> {
+    pub(super) fn find_lot(&self, path: &str) -> Option<usize> {
         self.nodes.iter().position(|n| n.kind == Kind::Lot && n.path == path)
     }
 
@@ -343,6 +351,51 @@ impl TreeView {
         } else {
             kids.iter().rev().find_map(&mut go)
         }
+    }
+
+    /// 撮影・試験: 開いているロットの日を、14 ロットある日にする（行の字は、読んであるロットの写し）。→ その日のロット（新しい順）
+    pub fn pretend_day(&mut self, open: &Lot, cx: &mut Context<Self>) -> Vec<Lot> {
+        let Some(i) = self.find_lot(&open.path) else { return vec![] };
+        let Some(day) = self.nodes[i].parent else { return vec![] };
+        let dir = self.nodes[day].path.clone();
+        let have = self.nodes[day].kids.clone().unwrap_or_default();
+        let sums: Vec<LotSum> = have.iter().filter_map(|&k| self.nodes[k].sum.clone()).collect();
+        let Some(date) = open.name.get(..10).map(str::to_string) else { return vec![] };
+        for k in 0..12usize {
+            let (h, m) = (23 - (k * 93 / 60 + (k > 1) as usize), (k * 37 + 11) % 60);
+            let name = format!("{date}_{h:02}_{m:02}_{:02}", (k * 17) % 60);
+            let path = format!("{dir}/{name}");
+            let mut sum = sums.get(k % sums.len().max(1)).cloned().unwrap_or_default();
+            sum.time = format!("{h:02}:{m:02}");
+            for (at, it) in sum.items.iter_mut().enumerate() {
+                match (at, it.1.as_str()) {
+                    (0, _) => it.2 = format!("L2610-{:04}", 131 - k),
+                    (_, "@lot") => it.2 = sum.time.clone(),
+                    _ => {}
+                }
+            }
+            sum.flags = match k {
+                4 => json!({"overload": 3, "overload_defined": true}),
+                5 | 9 => json!({"no_image": true, "overload_defined": true, "overload": 0}),
+                _ => json!({"overload": 0, "overload_defined": true}),
+            };
+            let (eq, depth) = (self.nodes[day].eq.clone(), self.nodes[i].depth);
+            let n =
+                Node { path, name, eq, kind: Kind::Lot, depth, parent: Some(day), kids: None, open: false, loading: false, sum: Some(sum) };
+            let at = self.push(n);
+            self.nodes[day].kids.get_or_insert_default().push(at);
+        }
+        let mut kids = self.nodes[day].kids.take().unwrap_or_default();
+        kids.sort_by(|a, b| self.nodes[*b].name.cmp(&self.nodes[*a].name));
+        let lots = kids
+            .iter()
+            .filter(|&&k| self.nodes[k].kind == Kind::Lot)
+            .map(|&k| Lot::from_path(&self.nodes[k].path, &self.nodes[k].eq))
+            .collect();
+        self.nodes[day].kids = Some(kids);
+        self.reveal_open();
+        cx.notify();
+        lots
     }
 
     /// 撮影・試験: 新しいロットが来たことにする。

@@ -153,6 +153,14 @@ impl Iterator for Walk<'_> {
     }
 }
 
+/// 設備の置き場 root の下の、ロット lot より前のロット（新しい順に n 個まで・days 日前まで）。
+pub fn before(root: &Path, lot_re: &Regex, lot: &Path, n: usize, days: u64) -> Vec<PathBuf> {
+    let Some(day) = lot_date(lot) else { return vec![] };
+    let name = name_of(lot);
+    let lo = day.checked_sub_days(Days::new(days)).unwrap_or(day);
+    Walk::new(root, lot_re, lo, Some(day)).filter(|p| natcmp(&name_of(p), &name).is_lt()).take(n).collect()
+}
+
 /// ロットのフォルダの名前の日。
 fn lot_date(p: &Path) -> Option<NaiveDate> {
     name_range(&name_of(p)).map(|r| r.0)

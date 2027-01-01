@@ -287,6 +287,7 @@ impl LotCard {
         cx.subscribe(&model(cx), |_, _, _, cx| cx.notify()).detach();
         let marks = crate::marks::marks(cx);
         cx.observe(&marks, |_, _, cx| cx.notify()).detach();
+        cx.observe(&crate::scout::scout(cx), |_, _, cx| cx.notify()).detach();
         LotCard {
             fits: true,
             ws: vec![],
@@ -302,7 +303,8 @@ impl LotCard {
     /// 置き場が変わるときは、木と中央も描き直す。
     pub fn set_room(&mut self, spare: f32, width: f32, cx: &mut Context<Self>) {
         self.room = width;
-        let fits = spare >= 54. + 22. * rows(&self.ws, width - 16.) as f32;
+        let hints = crate::scout::card_lines(cx).len();
+        let fits = spare >= 54. + 22. * rows(&self.ws, width - 16.) as f32 + 20. * hints as f32;
         if std::mem::replace(&mut self.fits, fits) != fits {
             cx.defer(|cx| cx.refresh_windows());
         }
@@ -419,12 +421,17 @@ impl Render for LotCard {
                 .children(state_seg("lotState", if w >= 338. { Names::Full } else { Names::Short }, w < 300., cx))
                 .child(div().flex_1())
                 .children(lotnav::done_button(w < 338., cx));
-            card.child(div().flex().flex_col().child(who).child(lines(sum).max_w(px(even)))).child(verdict)
+            card.child(div().flex().flex_col().child(who).child(lines(sum).max_w(px(even)))).child(verdict).children(
+                // 気づき（自動の下見の理由）は、印のボタンの下に足す。開いた後に届くことがあり、上に足すと、押すところのボタンが動く
+                Some(crate::scout::card_lines(cx)).filter(|h| !h.is_empty()).map(|h| div().flex().flex_col().children(h)),
+            )
         } else {
             // 中央: 送り・印・次へ の右に、サマリが全部入れば 1 段。入らなければ、サマリは次の段にまとめる（途中で分けない）
             let short = w < 640.;
             let beside = w - 16. - name_w - if short { 252. } else { 324. };
+            // 気づきは、ここでは判だけ（段を増やすと、下の画像が動く）
             let who = who
+                .children(crate::scout::open_stamp(cx))
                 .children(state_seg("lotState", if short { Names::Short } else { Names::Full }, false, cx))
                 .children(lotnav::done_button(short, cx));
             if self.ws.iter().sum::<f32>() <= beside {

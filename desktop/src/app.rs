@@ -789,7 +789,8 @@ impl App {
             return self.quality.handle(method, path, &b, &self.cfg, &|| self.shared_dir(), &|| self.who().developer);
         }
         // 画面が待っている読みに答え終わるまで、裏の実績の写しと索引作りは譲る（決まった間に裏で聞く物・先読みは、待っている読みではない）
-        const BEHIND: [&str; 6] = ["/api/me", "/api/heartbeat", "/api/presence", "/api/problems", "/api/housekeep", "/api/calc"];
+        const BEHIND: [&str; 7] =
+            ["/api/me", "/api/heartbeat", "/api/presence", "/api/problems", "/api/housekeep", "/api/calc", "/api/scout"];
         let _front = (!BEHIND.iter().any(|p| path.starts_with(p))).then(|| self.quality.front());
         let a = Args(parse_query(query));
         let b: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
@@ -809,6 +810,8 @@ impl App {
             (m, "/api/roles") => self.roles_api(m, &b),
             (m, p) if p == "/api/marks" || p.starts_with("/api/marks/") => self.marks_api(m, p, &b),
             ("POST", "/api/compare") => self.compare(&b),
+            // 新しいロットの下見（気づき。src/scout）
+            ("POST", "/api/scout") => Ok(Reply::json(&crate::scout::api(self, &strs(&b["paths"])))),
             ("POST", "/api/clip") => crate::report::clip(self, &b),
             ("POST", "/api/findlot") => Ok(Reply::json(&self.find_lot(&b))),
             ("POST", "/api/lotcols") => Ok(Reply::json(&crate::lotlist::columns(self, &strs(&b["paths"])))),
@@ -1069,6 +1072,13 @@ impl App {
             .collect();
         let ask = crate::findlot::Ask::from_json(b, chrono::Local::now().date_naive());
         crate::findlot::find(self, &roots, &self.lot_re, &ask)
+    }
+
+    /// ロット lot と同じ設備の、前のロット（新しい順に n 個まで・days 日前まで。下見〈scout.rs〉が比べる相手）。
+    pub fn before(&self, lot: &Path, n: usize, days: u64) -> Vec<PathBuf> {
+        let eqs = self.cfg.v["equipments"].as_array().into_iter().flatten();
+        let root = eqs.filter_map(|e| e["path"].as_str()).find(|p| !p.is_empty() && lot.starts_with(p));
+        root.map(|r| crate::findlot::before(Path::new(r), &self.lot_re, lot, n, days)).unwrap_or_default()
     }
 
     /// リスト表示: 木の節の下のロット（新しい順）。

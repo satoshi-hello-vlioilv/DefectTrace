@@ -17,6 +17,7 @@ use crate::keys::{KeySpot, Spot};
 use crate::marks::marks;
 use crate::model::{last_lot, model, Lot, Mode, ModelEvent};
 use crate::prefs::{pref, set_pref};
+use crate::scout::{self, scout};
 use crate::theme::{fs, mono_font, pal, u};
 use crate::views::layout::block;
 use crate::views::pins::{self, dragging, pin_text};
@@ -169,10 +170,24 @@ impl Node {
     }
 }
 
+/// 気づきのあるロットだけに絞る言葉（絞っている間は、理由の行も出す）。
+const HINTS: &str = "気づき";
+/// ロットの様子の言葉（日の行の札と、探す欄で絞る言葉が同じ。札を押すと、その言葉で絞る）。大事な順。
+/// (言葉, 札が 4 つ以上並ぶときの短い字〈行の判と同じ〉, 札の色, 説明)
+const WORDS: [(&str, &str, Tone, &str); 5] = [
+    (HINTS, "気", Tone::Hint, "気づき（自動の下見が見つけた、気をつけて見た方がよい所）のあるロット"),
+    ("新着", "新", Tone::Info, "まだ開いていない新着のロット"),
+    ("多量", "多", Tone::Alert, "多量ありのロット"),
+    ("要注意", "注", Tone::Warn, "要注意の印を付けたロット"),
+    ("画像なし", "画像なし", Tone::Plain, "画像なしのロット（確かめる画像なし）"),
+];
+
 /// 見えている行（節・空のフォルダの「（空）」）。
 #[derive(Clone, Copy, Debug)]
 enum Row {
     Node(usize),
+    /// 気づき（ロットの節・何番目か）
+    Hint(usize, usize),
     Empty(usize),
 }
 
@@ -204,13 +219,18 @@ pub struct TreeView {
     revealing: bool,
     /// 前のロットを開き直している間（開き直しで木を開く）
     restoring: Option<Task<()>>,
-    /// 見えている行（描くたびに作り直す）
+    /// 見えている行と、線でつなぐ続きの筋（描くたびに作り直す）
     rows: Vec<Row>,
+    spans: Vec<scout::Span>,
     /// 木の上（絞込・一覧の置き場）・下（札の見本）・木に使える高さ（描いて測る。ブロックの最小の高さと、木を行の数で切る高さに使う）
     head_h: Rc<Cell<f32>>,
     legend_h: Rc<Cell<f32>>,
     /// 開いているロットの行まで送る残りの回数（置き場を開くと欄の高さが数回の描き直しで決まるので、決まるまで送り直す）
     reveal: u8,
+    /// 送る先の節（欄の上の端に。無ければ開いているロット）
+    reveal_to: Option<usize>,
+    /// 札の言葉で絞る前に、探す欄にあった字（戻すときに返す）
+    typed: String,
     /// 新着の見張り・前後の送り（watch.rs）
     watch: watch::Watch,
 }
@@ -261,13 +281,17 @@ impl TreeView {
             revealing: false,
             restoring: None,
             rows: vec![],
+            spans: vec![],
             head_h: Rc::default(),
             legend_h: Rc::default(),
             reveal: 0,
+            reveal_to: None,
+            typed: String::new(),
             watch: Default::default(),
         };
         // 印・所見が変わったら、行の札を描き直す
         cx.observe(&marks(cx), |_, _, cx| cx.notify()).detach();
+        cx.observe(&scout(cx), |_, _, cx| cx.notify()).detach();
         me.start_watch(cx);
         me.load_equipments(cx);
         me
@@ -524,7 +548,7 @@ impl TreeView {
 
     /// 開いているロットの行が見えるように送る（一覧の置き場を開いて木が低くなったとき。欄の高さが決まるまで描くたびに送り直す）。
     fn reveal_open(&mut self) {
-        self.reveal = 3;
+        (self.reveal, self.reveal_to) = (3, None);
     }
 
     fn do_reveal(&mut self, cx: &mut Context<Self>) {
@@ -533,6 +557,12 @@ impl TreeView {
         }
         self.reveal -= 1;
         cx.notify();
+        if let Some(d) = self.reveal_to {
+            if let Some(ix) = self.rows.iter().position(|r| matches!(r, Row::Node(n) if *n == d)) {
+                self.scroll.scroll_to_item_strict(ix, ScrollStrategy::Top);
+            }
+            return;
+        }
         let Some(p) = model(cx).read(cx).lot.as_ref().map(|l| l.path.clone()) else { return };
         let Some(l) = self.nodes.iter().position(|n| n.kind == Kind::Lot && n.path == p) else { return };
         // 2 行下（次のロット・次のフォルダ）を欄の下の端にそろえる（選んだ行とその上の日・フォルダも見え、下の行を半分で切らない）
@@ -552,13 +582,20 @@ impl TreeView {
     /// 見えている行（開いた節の下・絞り込みに当てはまるロット）。
     fn visible_rows_for(&self, f: Option<&str>, cx: &App) -> Vec<Row> {
         let mut out = vec![];
+        let only = f == Some(HINTS);
+        let spans = self.spans_for(f, cx);
+        let in_span = |n: &Node| spans.iter().any(|s| s.covers(&n.eq, &n.name));
         let mut stack: Vec<usize> = self.roots.iter().rev().copied().collect();
         while let Some(i) = stack.pop() {
             let n = &self.nodes[i];
-            if n.kind == Kind::Lot && f.is_some_and(|f| !self.lot_hit(n, f, cx)) {
+            if n.kind == Kind::Lot && f.is_some_and(|f| !self.lot_hit(n, f, cx)) && !in_span(n) {
                 continue;
             }
             out.push(Row::Node(i));
+            if n.kind == Kind::Lot && only {
+                let hs = scout(cx).read(cx).of(&n.path, cx);
+                out.extend((0..hs.len()).filter(|&k| !spans.iter().any(|s| s.older(&n.eq, &n.name, &hs[k]))).map(|k| Row::Hint(i, k)));
+            }
             if n.kind != Kind::Lot && n.open {
                 match &n.kids {
                     Some(k) if k.is_empty() => out.push(Row::Empty(n.depth + 1)),
@@ -577,14 +614,36 @@ impl TreeView {
         (m.state(&id), m.note_count(&id))
     }
 
-    /// 絞り込みに当てはまるロットか（要約の字・ロットの名前・印の言葉「未確認」「確認済」「要注意」「所見」）。
+    /// 言葉 w が様子の言葉なら、ロット n がそれに当てはまるか（日の行の数と、探す欄の絞り込みで同じ見分け方）。
+    fn word_hit(&self, n: &Node, w: &str, cx: &App) -> Option<bool> {
+        let flags = |f: fn(&Value) -> bool| n.sum.as_ref().is_some_and(|s| f(&s.flags));
+        Some(match w {
+            HINTS => !scout(cx).read(cx).of(&n.path, cx).is_empty(),
+            "新着" => self.is_fresh(&n.path),
+            "多量" => flags(overload),
+            "画像なし" => flags(no_image),
+            "所見" => self.mark_of(n, cx).1 > 0,
+            "未確認" | "確認済" | "要注意" => dt_core::marks::label(self.mark_of(n, cx).0) == w,
+            _ => return None,
+        })
+    }
+
+    /// 続きの筋（気づきで絞っている間だけ。続いているロットを線でつなぎ、理由の文はいちばん新しいロットに 1 度だけ出す）
+    fn spans_for(&self, f: Option<&str>, cx: &App) -> Vec<scout::Span> {
+        if f == Some(HINTS) {
+            scout(cx).read(cx).spans(cx)
+        } else {
+            vec![]
+        }
+    }
+
+    /// 絞り込みに当てはまるロットか（要約の字・ロットの名前・印の言葉「未確認」「確認済」「要注意」「所見」「気づき」）。
     fn lot_hit(&self, n: &Node, f: &str, cx: &App) -> bool {
         if f.is_empty() {
             return true;
         }
-        let (st, notes) = self.mark_of(n, cx);
-        if dt_core::marks::label(st) == f || (f == "所見" && notes > 0) {
-            return true;
+        if let Some(hit) = self.word_hit(n, f, cx) {
+            return hit;
         }
         let s = match &n.sum {
             Some(s) => s.search.clone(),
@@ -634,6 +693,7 @@ impl TreeView {
     fn render_row(&self, row: Row, ix: usize, scope: Option<usize>, cx: &mut Context<Self>) -> AnyElement {
         let indent = |d: usize| px(8.0 * d as f32);
         match row {
+            Row::Hint(i, k) => self.render_hint(i, k, cx),
             Row::Empty(d) => div().h(u(ROW_H)).pl(indent(d) + px(22.)).flex().items_center().child(hint("（空）")).into_any_element(),
             Row::Node(i) => {
                 let n = &self.nodes[i];
@@ -650,45 +710,73 @@ impl TreeView {
                 };
                 // 日などの行: ロットの数と、多量・画像なしのロットの数
                 let all: Vec<usize> = n.kids.iter().flatten().copied().filter(|&k| self.nodes[k].kind == Kind::Lot).collect();
-                // 絞っている間は、残ったロットだけを数える（「開いている日には無し」と数が食い違わない）
+                // 字で絞っている間は、残ったロットだけを数える（「開いている日には無し」と数が食い違わない）。
+                // 札の言葉で絞っている間は、その日の全部を数える（札の数・確認の進みが、絞っただけで変わらない）
                 let f = self.filter.read(cx).value().trim().to_lowercase();
-                let lots: Vec<&Node> = all.iter().map(|&k| &self.nodes[k]).filter(|k| self.lot_hit(k, &f, cx)).collect();
-                let ovl = lots.iter().filter(|l| l.sum.as_ref().is_some_and(|s| overload(&s.flags))).count();
-                let nimg = lots.iter().filter(|l| l.sum.as_ref().is_some_and(|s| no_image(&s.flags))).count();
-                let count = |s: &str| lots.iter().filter(|l| self.mark_of(l, cx).0 == s).count();
-                let (done, warn) = (count("ok"), count("warn"));
-                let news = lots.iter().filter(|l| self.is_fresh(&l.path)).count();
-                let cnt = (!all.is_empty()).then(|| {
+                let word = WORDS.iter().any(|w| w.0 == f);
+                let lots: Vec<&Node> = all.iter().map(|&k| &self.nodes[k]).filter(|k| word || self.lot_hit(k, &f, cx)).collect();
+                let count = |w: &str| lots.iter().filter(|l| self.word_hit(l, w, cx) == Some(true)).count();
+                let (done, warn) = (count("確認済"), count("要注意"));
+                // 気づきのあるロット: たたんだ節では、まだ読んでいない下の分も数える（どこを開けばよいか分かる）
+                let under = if n.open { 0 } else { scout(cx).read(cx).under(&n.path, cx).len() };
+                let hints = if all.is_empty() { under } else { count(HINTS) };
+                let tags = WORDS.map(|(w, name, tone, why)| (if w == HINTS { hints } else { count(w) }, w, name, tone, why));
+                let mut tags: Vec<_> = tags.into_iter().filter(|t| t.0 > 0).collect();
+                // 「表の範囲」の札が付く行は狭い
+                let rest = tags.split_off(tags.len().min(if is_scope { 2 } else { 4 }));
+                // 4 つ並ぶときは、行の判と同じ 1 字にする（要注意の札を押し出さない）
+                let short = tags.len() > 3;
+                let hidden = rest.len();
+                let more: String = rest.iter().map(|t| format!("\n{} {}", t.1, t.0)).collect();
+                let cnt = (!all.is_empty() || hints > 0).then(|| {
+                    let seen = match (all.is_empty(), done + warn > 0) {
+                        (true, _) => String::new(),
+                        // 札が 3 つあるときは、行の判と同じ 1 字に（日の名前を省かない）
+                        (_, true) => format!("{} {done}/{}", if tags.len() > 2 { "済" } else { "確認済" }, lots.len()),
+                        _ => format!("{}ロット", lots.len()),
+                    };
                     div()
                         .flex()
                         .flex_none()
                         .items_center()
-                        .gap(u(4.))
+                        .gap(u(if short { 3. } else { 4. }))
                         .ml_auto()
                         .text_size(u(fs::XS))
                         .text_color(rgb(pal::SUB))
-                        .when(news > 0, |d| d.child(flag(format!("新着 {news}"), Tone::Info)))
-                        .child(if done + warn > 0 {
+                        .child(
                             div()
                                 .id("dseen")
-                                .tooltip(tip(format!("{} ロットのうち、確認済 {done}・要注意 {warn}", lots.len())))
-                                .child(format!("確認済 {done}/{}", lots.len()))
-                        } else {
-                            div().id("dseen").child(format!("{}ロット", lots.len()))
-                        })
-                        // 「表の範囲」の札が付く行は狭いので、数は指したときの字に
-                        .when(warn > 0 && !is_scope, |d| d.child(flag(format!("注 {warn}"), Tone::Warn)))
-                        .when(ovl > 0, |d| {
-                            d.child(div().id("dovl").tooltip(tip("多量ありのロット数")).child(flag(format!("多量 {ovl}"), Tone::Alert)))
-                        })
-                        .when(nimg > 0, |d| {
-                            d.child(
-                                div()
-                                    .id("dnimg")
-                                    .key_spot("dnimg", Spot::default())
-                                    .tooltip(tip("画像なしのロット数（確かめる画像なし）"))
-                                    .child(flag(format!("画像なし {nimg}"), Tone::Plain)),
-                            )
+                                .when(!seen.is_empty(), |d| {
+                                    d.tooltip(tip(format!("{} ロットのうち、確認済 {done}・要注意 {warn}{more}", lots.len())))
+                                })
+                                .child(seen),
+                        )
+                        .children(tags.into_iter().map(|(n, w, name, tone, why)| {
+                            let id = SharedString::from(format!("d-{w}-{i}"));
+                            let d = div().id(id.clone());
+                            let name = if short || w == "要注意" { name } else { w };
+                            // 押すと、その言葉のロットだけに絞る。絞っている札は塗って × を付け、ほかの札は灰色の線だけにする
+                            let on = f == w;
+                            d.cursor_pointer()
+                                .hover(|s| s.opacity(0.8))
+                                .key_spot(id, Spot::default().on(on))
+                                .tooltip(tip(if on {
+                                    "全部のロットに戻す".to_string()
+                                } else {
+                                    format!("{why}。押すと、このロットだけに絞る")
+                                }))
+                                .on_click(cx.listener(move |me, _, win, cx| {
+                                    cx.stop_propagation();
+                                    me.press_word(w, Some(i), win, cx)
+                                }))
+                                .child(match on {
+                                    true => flag(format!("{name} {n} ×"), tone),
+                                    false => flag(format!("{name} {n}"), if word { Tone::Plain } else { tone }),
+                                })
+                        }))
+                        // 入りきらない札があることは示す（中身は指したときの字に）。絞っている間は × の分だけ狭いので出さない（日の名前を省かない）
+                        .when(hidden > 0 && !word, |d| {
+                            d.child(div().id(("dmore", i)).flex_none().tooltip(tip(more.trim().to_string())).child(format!("+{hidden}")))
                         })
                 });
                 let path = n.path.clone();
@@ -721,9 +809,13 @@ impl TreeView {
                     )
                     .when(is_scope, |d| d.child(flag("表の範囲", Tone::Info).rounded(u(8.)).px(u(6.))))
                     .children(cnt);
+                // 続きが日をまたぐときは、間の日の行にも線を通す
+                let line = self.spans.iter().any(|s| s.crosses(&n.eq, &n.name)).then(|| Self::lane_line(false, (false, false)));
                 div()
                     .w_full()
+                    .relative()
                     .px(u(4.))
+                    .children(line)
                     .child(row)
                     .key_spot(SharedString::from(format!("tr-{i}")), self.tree_spot(i, is_scope, cx))
                     .into_any_element()
@@ -731,16 +823,89 @@ impl TreeView {
         }
     }
 
+    /// 様子の札（気づき・新着 など）を押した: その言葉のロットだけに絞る。もう 1 度で、絞る前の字に戻す。day: 札のある節（開き、欄の上の端へ）。
+    fn press_word(&mut self, w: &'static str, day: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        let now = self.filter.read(cx).value().to_string();
+        let on = now.trim() != w;
+        let to = if !on {
+            std::mem::take(&mut self.typed)
+        } else {
+            if !WORDS.iter().any(|x| x.0 == now.trim()) {
+                self.typed = now;
+            }
+            w.to_string()
+        };
+        self.filter.update(cx, |s, cx| s.set_value(to, window, cx));
+        self.reveal_open();
+        if on {
+            if let Some(d) = day.filter(|&d| !self.nodes[d].open) {
+                self.toggle(d, Some(true), cx);
+            }
+            self.reveal_to = day.or(Some(0));
+        }
+        cx.notify();
+    }
+
+    /// 撮影: 日の行の札を押した所。
+    pub fn pretend_word(&mut self, w: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        let day = self.rows.iter().find_map(|r| match r {
+            Row::Node(i) if self.nodes[*i].open && self.nodes[*i].kids.iter().flatten().any(|&k| self.nodes[k].kind == Kind::Lot) => {
+                Some(*i)
+            }
+            _ => None,
+        });
+        self.press_word(w, day, window, cx);
+    }
+
+    /// 続きの線。判「気」の真ん中を通り、判の無いロット（続きの途中で、気づきは出ていないロット）には節の丸を置く。
+    /// mid: 節の丸を置く。ends: 行の上の端・下の端で止めるか（筋のいちばん新しいロット・始まったロット）
+    fn lane_line(mid: bool, ends: (bool, bool)) -> gpui::Div {
+        let (x, half) = (HINT_X + scout::STAMP_W / 2., ROW_H / 2.);
+        let line = div().absolute().left(u(x - 1.)).w(u(2.)).bg(rgb(pal::HINT_LINE));
+        let line = line.top(if ends.0 { u(half) } else { px(0.) }).bottom(if ends.1 { u(half) } else { px(0.) });
+        let dot = div().absolute().left(u(x - 3.5)).top(u(half - 3.5)).size(u(7.)).rounded(u(4.)).bg(rgb(pal::HINT));
+        div().absolute().left_0().top_0().h_full().child(line).children(mid.then_some(dot))
+    }
+
+    /// 気づきの行（そのロットの行のすぐ下）
+    fn render_hint(&self, i: usize, k: usize, cx: &mut Context<Self>) -> AnyElement {
+        let n = &self.nodes[i];
+        let lot = Lot::from_path(&n.path, &n.eq);
+        let Some(h) = scout(cx).read(cx).of(&n.path, cx).get(k).cloned() else { return div().h(u(ROW_H)).into_any_element() };
+        let sel = model(cx).read(cx).lot.as_ref().is_some_and(|l| l.path == n.path);
+        div()
+            .w_full()
+            .relative()
+            .pl(lot_gutter(n.depth))
+            .pr(px(2.))
+            .children(self.spans.iter().find(|s| s.covers(&n.eq, &n.name)).map(|s| Self::lane_line(false, (false, n.name == s.first))))
+            .child(
+                div()
+                    .border_l(px(3.))
+                    .border_color(if sel { rgb(pal::ACC).into() } else { gpui::transparent_black() })
+                    .when(sel, |d| d.bg(rgb(pal::ACCBG)))
+                    .pl(u(8.))
+                    .child(scout::line(SharedString::from(format!("th-{i}-{k}")), &lot, &h, false, cx)),
+            )
+            .into_any_element()
+    }
+
     fn render_lot(&self, i: usize, _ix: usize, cx: &mut Context<Self>) -> AnyElement {
         let n = &self.nodes[i];
         let sel = model(cx).read(cx).lot.as_ref().is_some_and(|l| l.path == n.path);
+        let hints = scout(cx).read(cx).of(&n.path, cx).to_vec();
+        let hint_on = !hints.is_empty();
+        // 気づきで絞った中の、続きの途中にあるだけのロット（気づきは出ていない）は、弱い字で並べる
+        let span = self.spans.iter().find(|s| s.covers(&n.eq, &n.name));
+        let passing = !hint_on && !sel && span.is_some();
         let mono = |t: String, bold: bool, sub: bool| {
             div()
                 .flex_none()
                 .font_family(mono_font())
                 .text_size(u(if bold { fs::MD } else { fs::SM }))
-                .when(bold, |d| d.font_weight(FontWeight::BOLD).min_w(u(62.)))
-                .text_color(rgb(if sub { pal::SUB } else { pal::TXT }))
+                .when(bold, |d| d.min_w(u(62.)))
+                .when(bold && !passing, |d| d.font_weight(FontWeight::BOLD))
+                .text_color(rgb(if sub || passing { pal::SUB } else { pal::TXT }))
                 .whitespace_nowrap()
                 .child(t)
         };
@@ -821,14 +986,29 @@ impl TreeView {
             // 旗は右へ寄せる（版 4.14 の .fl{margin-left:auto}。詰め物を挟むと、その最小の幅と間の 1 つ分〈約 10px〉だけ字が先に削られた）
             .when(!flags.is_empty(), |d| d.child(div().ml_auto().flex().flex_none().items_center().gap(u(6.)).children(flags)));
         // 判は、行の前の字下げの余白に置く
-        let gutter = px(8.0 * n.depth as f32 + 2.0).max(u(crate::marks::STAMP_W) + px(2.));
+        // 所見のある判（✎注）は幅が広い。気づきの判・続きの線と並んで入らない行だけ、足りない分の余白を足す（どちらも隠さない）
+        let left = if hint_on { scout::STAMP_W } else { scout::STAMP_W / 2. + 4. };
+        let wide = match crate::marks::stamp_w(state, self.is_fresh(&n.path), notes) {
+            w if w > 0. && (hint_on || span.is_some()) => u(HINT_X + left + w + 1.5),
+            _ => px(0.),
+        };
+        let gutter = lot_gutter(n.depth).max(wide);
         let stamp = crate::marks::stamp(ElementId::Name(format!("ls-{i}").into()), state, self.is_fresh(&n.path), notes);
+        // 気づきの判は、印の判の左
+        let hint_stamp = hint_on.then(|| {
+            let lot = Lot::from_path(&n.path, &n.eq);
+            let b = scout::lot_stamp(ElementId::Name(format!("lh-{i}").into()), &lot, &hints);
+            div().absolute().left(u(HINT_X)).top_0().h_full().flex().items_center().child(b)
+        });
+        let bar = span.map(|s| Self::lane_line(!hint_on, (n.name == s.last, n.name == s.first)));
         div()
             .w_full()
             .relative()
             .pl(gutter)
             .pr(px(2.))
             .child(div().absolute().left_0().top_0().h_full().w(gutter - px(1.)).flex().items_center().justify_end().child(stamp))
+            .children(bar)
+            .children(hint_stamp)
             .child(row)
             .key_spot(SharedString::from(format!("tl-{i}")), self.tree_spot(i, sel && model(cx).read(cx).mode == Mode::Images, cx))
             .into_any_element()
@@ -861,6 +1041,14 @@ impl TreeView {
             true
         })
     }
+}
+
+/// 気づきの判の左の端。
+const HINT_X: f32 = 4.0;
+
+/// ロットの行の前の余白（字下げ。気づきの判と印の判が並んで入る幅は取る）。
+fn lot_gutter(depth: usize) -> gpui::Pixels {
+    px(8.0 * depth as f32 + 2.0).max(u(crate::marks::STAMP_W.max(HINT_X + scout::STAMP_W * 2. + 3.)) + px(1.))
 }
 
 /// ロットの旗（多量 n・✓・上限／HDD・⏱・画像なし）。どれも字と説明を持つ（色だけで区別しない）。
@@ -950,9 +1138,10 @@ impl TreeView {
 }
 
 impl Render for TreeView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let f = self.filter.read(cx).value().trim().to_lowercase();
         self.rows = self.visible_rows_for(Some(&f), cx);
+        self.spans = self.spans_for(Some(&f), cx);
         self.do_reveal(cx);
         let table = model(cx).read(cx).mode == Mode::Table;
         let scope = if table {
@@ -962,9 +1151,24 @@ impl Render for TreeView {
             None
         };
         let names: Vec<String> = self.roots.iter().map(|&r| self.nodes[r].eq.clone()).collect();
-        let mut bn = vec![div().child(names.join("・")).into_any_element()];
+        // 新着の知らせと下見の進みが並ぶ間は、設備の名前を省く（木にも出ている。3 つ並べると知らせの × が切れる）
+        let busy = scout::busy_text(cx);
+        let wide = busy.is_none() || self.fresh().is_empty();
+        let mut bn: Vec<AnyElement> = wide.then(|| div().child(names.join("・")).into_any_element()).into_iter().collect();
+        // 下見の進み（設備の名前の次。済めば消える）
+        bn.extend(busy.map(|t| {
+            div()
+                .id("scoutBusy")
+                .flex_none()
+                .text_color(rgb(pal::HINT))
+                .tooltip(tip("新しいロットを、開く前に自動で調べています（同じ幅位置に続く欠陥・ピッチ・急に増えた欠陥）"))
+                .child(t)
+                .into_any_element()
+        }));
         // 新着の知らせは、その行が出る木の見出しに（描いている間は自分を読めないので、並びを渡す）
-        bn.extend(crate::views::lotnav::fresh_pill(self.fresh()).map(|p| div().flex().flex_1().justify_end().child(p).into_any_element()));
+        bn.extend(
+            crate::views::lotnav::fresh_pill(self.fresh(), cx).map(|p| div().flex().flex_1().justify_end().child(p).into_any_element()),
+        );
         // 一覧の置き場: 「項目▾」で開いたとき・ロットの項目をドラッグしている間
         let drag_list = dragging(cx).is_some_and(|d| pins::ok(&d.scope, "list"));
         let show_zone = self.list_cfg || drag_list;
@@ -996,7 +1200,11 @@ impl Render for TreeView {
                     .child(div().flex_1().min_w_0().child(crate::widgets::field(&self.filter, Input::new(&self.filter).cleanable(true))))
                     .child(list_btn),
             )
-            .children((!f.is_empty() && self.find == Find::None).then(|| self.enter_row(&f, cx)).flatten())
+            .children(
+                (!f.is_empty() && !self.nodes.is_empty() && self.word_hit(&self.nodes[0], &f, cx).is_none() && self.find == Find::None)
+                    .then(|| self.enter_row(&f, cx))
+                    .flatten(),
+            )
             .children(self.find_result(cx))
             .when(show_zone, |d| {
                 d.child(
@@ -1046,6 +1254,7 @@ impl Render for TreeView {
                     (&[("済", Tone::Ok)][..], "確認済"),
                     (&[("注", Tone::Warn)][..], "要注意"),
                     (&[("✎", Tone::Warn)][..], "所見"),
+                    (&[("気", Tone::Hint)][..], "気づき"),
                 ]
                 .map(|(flags, what)| {
                     let flags = flags.iter().map(|(t, tone)| flag(*t, *tone));

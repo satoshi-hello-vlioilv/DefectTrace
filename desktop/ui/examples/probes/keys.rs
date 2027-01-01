@@ -30,6 +30,7 @@ const CASES: &[Case] = &[
     ("画像の一覧", "lot", None, &[("right", "left"), ("down", "up"), ("pagedown", ""), ("end", "home")]),
     ("画像の一覧（続けて選ぶ）", "lot", None, &[("shift-down", ""), ("shift-right", "")]),
     ("ロットの木", "lot", Some((60., 262.)), UD),
+    ("気づきで絞った木", "scout-open", Some((120., 381.)), UD),
     ("MAP（中央）", "view-map", None, UDLR),
     ("転写候補", "pairs-list", None, LIST),
     ("ピッチ", "view-pitch", None, &[("down", ""), ("right", "left")]),

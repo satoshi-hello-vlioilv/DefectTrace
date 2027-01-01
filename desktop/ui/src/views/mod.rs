@@ -126,6 +126,7 @@ pub fn all_scenes() -> Vec<Scene> {
         pitch::scenes(),
         compare::scenes(),
         lotnav::scenes(),
+        crate::scout::scenes(),
         info::scenes(),
         pins::scenes(),
         lottable::scenes(),
