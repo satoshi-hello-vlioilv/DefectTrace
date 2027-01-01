@@ -7,6 +7,7 @@
 //!   - views: 各部（1 ファイル 1 機能）
 //!   - theme・widgets: 色と文字・共通の部品（同じ物は同じ形・同じ色）
 //!   - keys: 方向キーの共通の仕組み（押せる物・欄・窓が場所を届け、矢印が近い物へ動く）
+//!   - scout: 気づき（新しいロットの下見）を順に頼む係と、札・行の形
 //!   - convs: 変換表の窓口（表は中身の dt_core::conversions。替わったら全部の画面を描き直す）
 //!   - prefs: この PC の覚え
 //!
@@ -26,6 +27,7 @@ pub mod model;
 pub use dt_core::numfmt;
 pub mod prefs;
 pub mod save;
+pub mod scout;
 pub mod shell;
 pub mod theme;
 pub mod views;
@@ -52,6 +54,7 @@ pub fn connect(cx: &mut App, backend: Arc<dyn Backend>, prefs: Option<PathBuf>, 
     cx.set_global(prefs::Prefs::load(prefs));
     model::install(cx);
     marks::install(cx);
+    scout::install(cx);
     views::desktop::Desk::install(first, cx);
     convs::install(cx);
 }

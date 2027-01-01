@@ -58,6 +58,8 @@ struct Data {
     /// A・B をつないだ点（描くたびに作らない）
     all: Vec<Pt>,
     lanes: Vec<Lane>,
+    /// 図の横の半分の幅（mm）。幅位置は板の中央から（OS の側が負）。検査幅の無いロットがあれば None で、幅位置は OS の端から
+    half: Option<f64>,
 }
 
 impl Data {
@@ -93,7 +95,9 @@ impl Data {
         });
         let (a, b) = (side(&v["a"]), side(&v["b"]));
         let all = a.pts.iter().chain(&b.pts).cloned().collect();
-        Data { a, b, all, lanes: lanes.collect() }
+        let wide = |k: &str| v[k]["width"].as_f64().unwrap_or(0.0);
+        let half = (v["mid"] == true).then(|| wide("a").max(wide("b")) / 2.0);
+        Data { a, b, all, lanes: lanes.collect(), half }
     }
 }
 
@@ -115,6 +119,12 @@ pub struct CompareView {
     pick_open: bool,
     /// 選んだ所（lanes の番号）
     lane: Option<usize>,
+    /// 右の一覧の送り（気づきから開いたとき、選んだ所まで送る）
+    scroll: gpui::ScrollHandle,
+    /// 読めたら選ぶ所（面・幅位置・気づきのわけ。気づきから開いたとき）
+    want: Option<(String, f64, String)>,
+    /// 気づきのわけを添える所（lanes の番号, わけ）
+    why: Option<(usize, String)>,
     hover: Option<(usize, gpui::Point<gpui::Pixels>)>,
     hit: Rc<RefCell<HitIndex>>,
     /// 中央の幅（狭いときは右の一覧を細くする）
@@ -138,6 +148,9 @@ impl CompareView {
             task: None,
             pick_open: false,
             lane: None,
+            scroll: gpui::ScrollHandle::new(),
+            want: None,
+            why: None,
             hover: None,
             hit: Rc::default(),
             w: Rc::default(),
@@ -194,11 +207,20 @@ impl CompareView {
         self.load(cx);
     }
 
+    /// 開いているロットをロット b と比べ、面 side・幅位置 x の所を選び、わけ why を添える（気づきから）。相手は「選んだ」ことにしない（次のロットでは、また 1 つ前と比べる）。
+    pub fn show_lane(&mut self, b: Lot, side: String, x: f64, why: String, cx: &mut Context<Self>) {
+        self.a = model(cx).read(cx).lot.clone();
+        (self.b, self.chosen, self.pick_open) = (Some(b), false, false);
+        self.load(cx);
+        self.want = Some((side, x, why));
+    }
+
     fn load(&mut self, cx: &mut Context<Self>) {
         let (Some(a), Some(b)) = (self.a.clone(), self.b.clone()) else { return };
         self.data = None;
         self.err = None;
         self.lane = None;
+        (self.want, self.why) = (None, None);
         self.hover = None;
         let t = api(cx).send(cx, "POST", "/api/compare", json!({"a": a.path, "b": b.path}));
         self.task = Some(cx.spawn(async move |this, cx| {
@@ -207,7 +229,12 @@ impl CompareView {
                 match r {
                     Ok(v) => {
                         let d = Data::parse(&v);
-                        me.lane = (!d.lanes.is_empty()).then_some(0);
+                        let near = |l: &Lane, s: &str, x: f64| l.side == s && (l.x0 - 20.0..=l.x1 + 20.0).contains(&x);
+                        me.why = me.want.take().and_then(|(s, x, why)| Some((d.lanes.iter().position(|l| near(l, &s, x))?, why)));
+                        me.lane = me.why.as_ref().map(|w| w.0).or((!d.lanes.is_empty()).then_some(0));
+                        if let Some(at) = me.lane.and_then(|l| listed(d.lanes.len(), me.lane).position(|i| i == l)) {
+                            me.scroll.scroll_to_item(at);
+                        }
                         me.data = Some(Arc::new(d));
                     }
                     Err(e) => me.err = Some(e),
@@ -378,7 +405,7 @@ impl CompareView {
                 div().flex().gap(u(6.)).items_center().font_weight(FontWeight::BOLD).child(key(w)).child(format!("欠陥No:{} {kind}", p.no)),
             )
             .child(thumb_box_in(Some((&lot.path, "img")), p.img.as_deref(), 120., 90., false, who, cx))
-            .child(format!("幅 {:.1} mm ・ 長さ {:.1} m", p.x, p.y));
+            .child(format!("{} ・ 長さ {:.1} m", spot(p.x, d.half.is_some()), p.y));
         Some(
             gpui::deferred(gpui::anchored().snap_to_window_with_margin(px(8.)).position(point(at.x + px(14.), at.y + px(14.))).child(body))
                 .with_priority(2)
@@ -389,7 +416,7 @@ impl CompareView {
     /// 右の一覧: 続いている所（確からしい順）と、選んだ所の画像。
     fn list(&self, d: &Data, cx: &mut Context<Self>) -> impl IntoElement {
         let n = d.lanes.len();
-        let rows = d.lanes.iter().take(LIST).enumerate().map(|(i, l)| {
+        let rows = listed(n, self.lane).map(|i| (i, &d.lanes[i])).map(|(i, l)| {
             let on = self.lane == Some(i);
             let what = l.kind.clone().unwrap_or_else(|| "分類は混在".into());
             div()
@@ -418,7 +445,7 @@ impl CompareView {
                         .whitespace_nowrap()
                         .child(badge(i + 1))
                         .child(div().font_weight(FontWeight::BOLD).child(side_name(&l.side)))
-                        .child(div().font_family(mono_font()).font_weight(FontWeight::BOLD).child(span(l.x0, l.x1)))
+                        .child(div().font_family(mono_font()).font_weight(FontWeight::BOLD).child(span(l.x0, l.x1, d.half.is_some())))
                         .child(
                             div()
                                 .flex_1()
@@ -441,6 +468,17 @@ impl CompareView {
                         .child(key(B))
                         .child(format!("{} 件", l.b.len())),
                 )
+                // 2 ロットの図だけでは分からない、どのロットから何ロット続くか
+                .children(self.why.as_ref().filter(|w| on && w.0 == i).map(|w| {
+                    div()
+                        .flex()
+                        .items_start()
+                        .gap(u(5.))
+                        .text_size(u(fs::SM))
+                        .text_color(rgb(pal::HINT))
+                        .child(div().flex_none().child(crate::scout::stamp()))
+                        .child(div().flex_1().min_w_0().child(w.1.clone()))
+                }))
                 .children(on.then(|| self.pics(d, l, cx)))
         });
         let rows: Vec<AnyElement> = rows.map(|r| r.into_any_element()).collect();
@@ -476,6 +514,7 @@ impl CompareView {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
                     .children(rows)
                     .when(n > LIST, |x| x.child(hint(format!("ほか {} か所（多い順に {LIST} か所まで）", n - LIST)).px(u(10.)))),
             )
@@ -501,6 +540,11 @@ impl CompareView {
     }
 }
 
+/// 一覧と図に出す所の番号: 多い順に LIST か所。選んだ所がその後ろなら、最後に足す（n: 全部の数）。
+fn listed(n: usize, lane: Option<usize>) -> impl Iterator<Item = usize> {
+    (0..n.min(LIST)).chain(lane.filter(move |&l| l >= LIST && l < n))
+}
+
 fn side_name(s: &str) -> &'static str {
     if s == "1" {
         "裏面"
@@ -509,11 +553,21 @@ fn side_name(s: &str) -> &'static str {
     }
 }
 
-fn span(x0: f64, x1: f64) -> String {
-    if (x1 - x0) < 0.95 {
-        format!("{:.0} mm", (x0 + x1) / 2.0)
-    } else {
-        format!("{x0:.0}〜{x1:.0} mm")
+/// 幅位置 1 つの言葉（mid: 板の中央から。そうでなければ OS の端から）
+fn spot(x: f64, mid: bool) -> String {
+    match mid {
+        true => format!("{} {:.1} mm", if x < 0.0 { "OS側" } else { "DS側" }, x.abs()),
+        false => format!("幅 {x:.1} mm"),
+    }
+}
+
+fn span(x0: f64, x1: f64, mid: bool) -> String {
+    let m = (x0 + x1) / 2.0;
+    match (x1 - x0 < 0.95, mid) {
+        (true, true) => format!("{} {:.0} mm", if m < 0.0 { "OS側" } else { "DS側" }, m.abs()),
+        (true, false) => format!("{m:.0} mm"),
+        (false, true) => dt_core::posmap::across(x0, x1),
+        (false, false) => format!("{x0:.0}〜{x1:.0} mm"),
     }
 }
 
@@ -565,7 +619,12 @@ fn paint(b: Bounds<gpui::Pixels>, d: &Data, lane: Option<usize>, hover: Option<u
     let (w, h) = (w - 16.0, h - 12.0 - nums);
     let all = &d.all;
     let sides = vec!["0".to_string(), "1".to_string()];
-    let g = Geom::new(w, h, sides.clone(), all, d.a.len_m.max(d.b.len_m), &Mark::default(), all.len());
+    let mut g = Geom::new(w, h, sides.clone(), all, d.a.len_m.max(d.b.len_m), &Mark::default(), all.len());
+    if let Some(half) = d.half {
+        // 板の中央を図の真ん中に
+        let h = half.max(-g.x0).max(g.x1);
+        (g.x0, g.x1) = (-h, h);
+    }
     let at = |x: f32, y: f32| point(o.x + px(x), o.y + px(y));
     let sub: Hsla = rgb(pal::SUB).into();
     let txt: Hsla = rgb(pal::TXT).into();
@@ -578,7 +637,13 @@ fn paint(b: Bounds<gpui::Pixels>, d: &Data, lane: Option<usize>, hover: Option<u
         let ticks = [(0.0, TextAlign::Left), (0.5, TextAlign::Center), (1.0, TextAlign::Right)];
         for (f, al) in ticks.into_iter().filter(|t| t.0 != 0.5 || g.lw > 170.0) {
             let v = g.x0 + (g.x1 - g.x0) * f;
-            let t = if f == 0.5 { format!("{v:.0} mm") } else { format!("{v:.0}") };
+            let t = match (d.half.is_some(), f) {
+                (true, 0.0) => format!("OS {:.0}", -v),
+                (true, 1.0) => format!("DS {v:.0}"),
+                (true, _) => "中央から mm".into(),
+                (false, 0.5) => format!("{v:.0} mm"),
+                (false, _) => format!("{v:.0}"),
+            };
             draw::text(window, cx, &t, at(g.sx(v, s).unwrap_or(x), g.top + g.ph + 13.0), sub, false, al);
         }
     }
@@ -589,7 +654,7 @@ fn paint(b: Bounds<gpui::Pixels>, d: &Data, lane: Option<usize>, hover: Option<u
     }
     // 続いている所の帯（選んだ所は濃く・枠つき）と番号。番号は右の一覧と同じ物で、選んだ所・多い順に、重ならない所へ出す
     let mut tags: Vec<(usize, f32, usize)> = vec![];
-    let order = lane.into_iter().chain((0..d.lanes.len().min(LIST)).filter(|i| lane != Some(*i)));
+    let order = lane.into_iter().chain(listed(d.lanes.len(), None).filter(|i| lane != Some(*i)));
     for i in order {
         let l = &d.lanes[i];
         if let (Some(a), Some(c)) = (g.sx(l.x0, &l.side), g.sx(l.x1, &l.side)) {
@@ -600,7 +665,7 @@ fn paint(b: Bounds<gpui::Pixels>, d: &Data, lane: Option<usize>, hover: Option<u
             }
         }
     }
-    for (i, l) in d.lanes.iter().take(LIST).enumerate().rev() {
+    for (i, l) in listed(d.lanes.len(), lane).map(|i| (i, &d.lanes[i])).collect::<Vec<_>>().into_iter().rev() {
         let (Some(a), Some(c)) = (g.sx(l.x0, &l.side), g.sx(l.x1, &l.side)) else { continue };
         let on = lane == Some(i);
         let (x, wd) = (a.min(c) - 5.0, (c - a).abs() + 10.0);
@@ -689,6 +754,8 @@ mod tests {
         let d = Data::parse(&v);
         assert_eq!((d.a.pts[0].side.as_str(), d.a.pts[0].no.as_str(), d.a.pts[0].i, d.b.pts[0].img.is_none()), ("0", "7", 3, true));
         assert_eq!((d.lanes[0].a.clone(), d.lanes[0].b.clone(), d.a.kind_name("4")), (vec![3], vec![1], "周期".to_string()));
-        assert_eq!((span(812.5, 813.0), span(800.0, 812.4)), ("813 mm".to_string(), "800〜812 mm".to_string()));
+        assert_eq!((span(812.5, 813.0, false), span(800.0, 812.4, false)), ("813 mm".to_string(), "800〜812 mm".to_string()));
+        assert_eq!((span(-12.5, -12.0, true), span(20.0, 32.4, true)), ("OS側 12 mm".to_string(), "DS側 20〜32mm".to_string()));
+        assert_eq!((spot(-3.04, true), d.half), ("OS側 3.0 mm".to_string(), None));
     }
 }

@@ -433,7 +433,7 @@ impl LotTable {
         LotTable {
             look_as: LookAs::Table,
             trend: work.clone().map(|w| cx.new(|cx| trend::TrendView::new(w, cx))),
-            pos: qs.is_none().then(|| cx.new(posview::PosView::new)),
+            pos: work.clone().map(|w| cx.new(|cx| posview::PosView::new(w, cx))),
             work,
             mach: Default::default(),
             lot_nos: HashMap::new(),

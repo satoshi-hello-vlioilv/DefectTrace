@@ -47,6 +47,11 @@ pub struct Chain {
     pub members: Vec<Defect>,
 }
 
+/// 面の番号 side が裏面か（中身の place::defects と同じ見分け方）。
+fn is_back(side: &str, cx: &App) -> bool {
+    parts::side_name(side, cx).contains('裏')
+}
+
 /// /api/pitch の答え。
 #[derive(Clone, Debug, Default)]
 pub struct PitchData {
@@ -179,6 +184,8 @@ pub struct PitchView {
     rows: Vec<usize>,
     /// 選んだ候補（chains の位置）と、その中の欠陥の位置
     sel: Option<(usize, usize)>,
+    /// 読めたら選ぶ候補（ロットの場所・裏面か・幅位置・間隔。気づきから開いたとき）
+    want: Option<(String, bool, f64, f64)>,
     focus: FocusHandle,
     scroll: ScrollHandle,
     reload: Option<Task<()>>,
@@ -265,6 +272,7 @@ impl PitchView {
             menu: None,
             rows: vec![],
             sel: None,
+            want: None,
             focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
             reload: None,
@@ -316,6 +324,7 @@ impl PitchView {
                         me.load_rolls(cx);
                         me.sel = None;
                         me.rebuild(cx);
+                        me.pick_wanted(cx);
                         mm.update(cx, |m, cx| m.set_phase("pitch", Ph::Done, gen, cx));
                     }
                     Err(e) => {
@@ -407,6 +416,39 @@ impl PitchView {
         let all = d.chains.iter().map(ids).collect();
         let sel = self.sel.and_then(|(ci, k)| d.chains.get(ci).map(|c| (ids(c), c.members.get(k).map(|m| m.i))));
         (all, sel)
+    }
+
+    /// ロット lot の、面（back: 裏）・幅位置 x・間隔 pitch の候補を選ぶ（気づきから。まだ読めていなければ、読めたときに）。
+    pub fn show_chain(&mut self, lot: String, back: bool, x: f64, pitch: f64, cx: &mut Context<Self>) {
+        self.want = Some((lot, back, x, pitch));
+        // 開いたばかりのロットでは、手元の候補はまだ前のロットの物
+        if model(cx).read(cx).phase.pitch == Ph::Done {
+            self.pick_wanted(cx);
+        }
+    }
+
+    fn pick_wanted(&mut self, cx: &mut Context<Self>) {
+        let Some((lot, back, x, pitch)) = self.want.take() else { return };
+        let Some(d) = self.data.clone().filter(|_| model(cx).read(cx).lot.as_ref().is_some_and(|l| l.path == lot)) else { return };
+        // 候補の面は検査計の番号のまま（設備ごとに違う）なので、表か裏かは名前で見る
+        let near = |c: &Chain| is_back(&c.side, cx) == back && (c.x - x).abs() <= 10.0 && (c.pitch - pitch).abs() <= 0.02;
+        match d.chains.iter().position(near).filter(|ci| self.rows.contains(ci)) {
+            Some(ci) => self.select(ci, 0, cx),
+            None => model(cx).update(cx, |m, cx| {
+                m.set_status(
+                    format!("いまのピッチの条件では、幅位置 {x:.0}mm・間隔 {pitch:.3}m の列は出ません（条件は上の欄で変えられます）"),
+                    true,
+                    cx,
+                )
+            }),
+        }
+    }
+
+    /// 撮影: 初めの候補の（裏面か・幅位置・間隔・個数）。
+    pub fn first_chain(&self, cx: &App) -> Option<(bool, f64, f64, usize)> {
+        let d = self.data.as_ref()?;
+        let c = d.chains.get(*self.rows.first()?)?;
+        Some((is_back(&c.side, cx), c.x, c.pitch, c.n))
     }
 
     /// 候補 ci の k 番目の欠陥を選ぶ（その画像の画像情報・MAP の枠）。

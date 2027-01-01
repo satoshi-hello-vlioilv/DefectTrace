@@ -265,7 +265,7 @@ impl MainView {
         // 新着の知らせは木の見出しに出す。木が出ていない窓・配置では、ここに
         let tree_on = matches!(m.read(cx).mode, Mode::Images | Mode::Table)
             && self.columns(f32::from(window.viewport_size().width), cx).iter().any(|c| self.live_ids(c.0, cx).iter().any(|i| i == "tree"));
-        let news = (!tree_on).then(|| lotnav::fresh_pill(self.views.tree.read(cx).fresh())).flatten();
+        let news = (!tree_on).then(|| lotnav::fresh_pill(self.views.tree.read(cx).fresh(), cx)).flatten();
         let v = self.views.clone();
         let (v2, v3) = (v.clone(), v.clone());
         div()

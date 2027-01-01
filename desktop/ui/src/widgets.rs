@@ -141,6 +141,8 @@ pub enum Tone {
     Warn,
     /// 良い（緑）
     Ok,
+    /// 気づき（すみれ色。機械が見つけた物。scout.rs）
+    Hint,
 }
 
 /// 小さな札（多量 5・画像なし・表の範囲 など）。色だけで区別しないよう、必ず字を入れる。
@@ -151,6 +153,7 @@ pub fn flag(text: impl Into<SharedString>, tone: Tone) -> Div {
         Tone::Info => (pal::ACC, pal::PANE, pal::ACC),
         Tone::Warn => (pal::AMBER_SOFT, pal::AMBER_INK, pal::AMBER),
         Tone::Ok => (pal::OK_SOFT, pal::OK_INK, pal::OK),
+        Tone::Hint => (pal::HINT, pal::PANE, pal::HINT),
     };
     div()
         .flex_none()

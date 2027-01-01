@@ -52,6 +52,10 @@ pub mod pal {
     pub const XFER: u32 = 0x2f7d78;
     pub const PITCH: u32 = 0x3f7d55;
     pub const META: u32 = 0x3c4b5c;
+    /// 気づき（機械が見つけた物。人が付けた印の緑・琥珀と混ざらない、すみれ色）
+    pub const HINT: u32 = 0x5b3fa0;
+    pub const HINT_BG: u32 = 0xf3effc;
+    pub const HINT_LINE: u32 = 0xb9a8e0;
     pub const PLAIN_SOFT: u32 = 0xeef2f6;
     pub const PLAIN_INK: u32 = 0x5a6b7c;
     // 転写・ピッチ計算（LotScope の app.css と同じ値）: 入力できる欄（暖色の面）・自動計算の欄（淡い灰青）・

@@ -24,9 +24,11 @@ pub fn done_next(cx: &mut App) {
 }
 
 /// 新着の知らせ（無ければ None）。押すと、来た順に開く。
-pub fn fresh_pill(f: &[Lot]) -> Option<AnyElement> {
+pub fn fresh_pill(f: &[Lot], cx: &App) -> Option<AnyElement> {
     let last = f.last()?;
-    let names: Vec<String> = f.iter().take(6).map(|l| format!("{} {} {}", l.eq, l.date(), l.time())).collect();
+    let seen = crate::scout::scout(cx).read(cx);
+    let why = |l: &Lot| seen.of(&l.path, cx).iter().map(|h| format!("\n　気づき: {}", h.text)).collect::<String>();
+    let names: Vec<String> = f.iter().take(6).map(|l| format!("{} {} {}{}", l.eq, l.date(), l.time(), why(l))).collect();
     let more = if f.len() > 6 { format!("\nほか {} ロット", f.len() - 6) } else { String::new() };
     Some(
         div()
