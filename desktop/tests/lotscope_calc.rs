@@ -1,6 +1,6 @@
 //! 転写距離・ピッチ計算（src/calc.rs）が LotScope と同じ答えか（評価関数）。
 //!
-//! 出どころ: LotScope（github の satoshi-hello-vlioilv/lotscope。版 3.161.0・コミット 916fbeb）の
+//! 出どころ: LotScope（github の satoshi-hello-vlioilv/lotscope。版 3.224.0・コミット a85ead7）の
 //! - 焼いた答え `desktop/tests/baked/calc.json`（LotScope の窓が POST /api/calculate に答えた物。版 3.115.0 の bless。4.7 MB）から、
 //!   答えが 200 の本文と答えの指紋・誤りの本文を抜いた物 → `tests/fixtures/lotscope_calc.json`
 //!   （抜き出しは下の `extract`。LotScope を手元に置き `DT_LOTSCOPE=<lotscope> cargo test --test lotscope_calc -- --ignored extract`。
@@ -325,6 +325,136 @@ fn the_route_answers_with_the_masters_and_settings() {
     let (st, v) = call("POST", "/api/calc", "", &json!({"lot": lot, "inputs": {"found_equipment": "x"}}));
     assert!(st == 400 && v["error"].as_str().is_some_and(|e| e.contains("整数")), "{v}");
     let _ = std::fs::remove_dir_all(&home);
+}
+
+// ---------------------------------------------------------------- 巻姿と焼鈍（LotScope の tests/calc_cases.rs と同じ確かめ）
+
+fn masters_with(extra: &[Value]) -> Masters {
+    let mut m = Masters::load_from(manifest().join("../program/config/masters").to_str().unwrap(), &[], None);
+    m.equipment.extend(extra.iter().map(|r| r.as_object().unwrap().clone()));
+    m
+}
+
+/// コイルを立体で追う独立の答え（pose.rs の表を使わない）。x: 操作側から見て右・y: 奥（DS）・z: 上。
+/// コイルの外端が、上か下のどちらの側から・左右のどちらへ伸びているかと、元の OS の縁がどちらにあるかを持つ
+#[derive(Clone, Copy)]
+struct Coil {
+    top: bool,
+    dir: i32,
+    os: i32,
+}
+
+/// 巻く: 板はラインの向きに入ってくるので、外端は来た側（ラインの逆）へ伸びる
+fn wound(top: bool, line: i32, os: i32) -> Coil {
+    Coil { top, dir: -line, os }
+}
+
+/// かける: 外端が（top の高さから）ラインの向きへ出る姿勢を、コイルの軸まわりの半回転（上下と左右が一緒に替わる）と、
+/// 水平の 180° 回し（左右と OS/DS が一緒に替わる）の 4 通りから探す → 元の OS の縁の場所
+fn mounted(c: Coil, top: bool, line: i32) -> i32 {
+    let mut hit = vec![];
+    for turn in [false, true] {
+        for roll in [false, true] {
+            let sign = |on: bool| if on { -1 } else { 1 };
+            if (c.top != roll) == top && c.dir * sign(roll) * sign(turn) == line {
+                hit.push(c.os * sign(turn));
+            }
+        }
+    }
+    assert_eq!(hit.len(), 1, "かけ方は 1 通りに決まる");
+    hit[0]
+}
+
+#[test]
+fn sides_follow_the_coil_in_space() {
+    let ways: Vec<(&str, &str)> = ["上", "下"].iter().flat_map(|r| ["←", "→"].map(|l| (*r, l))).collect();
+    let master: Vec<Value> = ways
+        .iter()
+        .enumerate()
+        .map(|(i, (r, l))| json!({"id": 900 + i, "設備名": format!("W{i}"), "巻取方向": r, "ライン方向": l}))
+        .collect();
+    let m = masters_with(&master);
+    let (mut n, mut turned) = (0, 0);
+    // 4 通りの設備を 4 つ通る全部の順 × 巻出し上・下 × 途中の焼鈍の有無
+    for code in 0..256usize {
+        for unwind in ["上", "下"] {
+            for an in [None, Some(1), Some(3)] {
+                let route: Vec<usize> = (0..4).map(|k| code >> (2 * k) & 3).collect();
+                let mut ps: Vec<Value> = vec![];
+                let mut want = vec![];
+                let mut coil: Option<Coil> = None;
+                for (k, &w) in route.iter().enumerate() {
+                    let p = |no: usize, eq: String| json!({"no": no, "equipment": eq, "unwind": unwind, "thickness": 0.5, "width": 1200, "weight": 6000});
+                    if an == Some(k) {
+                        ps.push(p(ps.len() + 1, "ANF".into()));
+                        want.push(want.last().cloned().unwrap());
+                    }
+                    let (r, l) = (ways[w].0 == "上", if ways[w].1 == "→" { 1 } else { -1 });
+                    let os = coil.map_or(-1, |c| mounted(c, unwind == "上", l));
+                    ps.push(p(ps.len() + 1, format!("W{w}")));
+                    want.push(json!((os > 0) as i64));
+                    turned += coil.is_some_and(|c| c.os != os) as usize;
+                    coil = Some(wound(r, l, os));
+                }
+                let lot = json!({"lot_no": "T", "density": 2.73, "processes": ps});
+                let v = calculate(&Settings::from_value(&json!({})), &m, &lot, &json!({"found_equipment": "1:W0", "found_pitch_mm": 610}))
+                    .unwrap();
+                let got: Vec<Value> = v["processes"].as_array().unwrap().iter().map(|p| p["side_state"].clone()).collect();
+                assert_eq!(got, want, "{route:?} 巻出し {unwind} 焼鈍 {an:?}");
+                n += 1;
+            }
+        }
+    }
+    assert_eq!(n, 1536);
+    assert!(turned > 1000, "入れ替わる形も通る: {turned}");
+}
+
+#[test]
+fn annealing_counts_as_no_machine() {
+    // 見本のどこに焼鈍の行（前の工程と同じ寸法・同じ重さ）を 1 つか 2 つ入れても、ほかの工程の答えは同じビットの数のまま
+    let m = masters_with(&[]);
+    let inputs = json!({"found_equipment": "8:TLV", "found_pitch_mm": 610, "soil_a_m": 1610.7, "soil_b_m": 1613.7, "tolerance_percent": 2});
+    for mode in ["adjacent", "found"] {
+        let cfg = Settings::from_value(&json!({"end_back_equipment": ["L-"], "trace_ratio": mode}));
+        let mut lot = lot_l6183d0("上");
+        for p in lot["processes"].as_array_mut().unwrap() {
+            // 冷延のオフ（自動のエンドバックも）が、焼鈍をまたいでも足されるか
+            if p["equipment"].as_str().unwrap().starts_with("L-") {
+                p["off_front_m"] = json!(12.5);
+                p["off_back_m"] = Value::Null;
+            }
+        }
+        let base = calculate(&cfg, &m, &lot, &inputs).unwrap();
+        for at in 1..8usize {
+            for many in [1, 2] {
+                let mut l = lot.clone();
+                let ps = l["processes"].as_array_mut().unwrap();
+                let mut an = ps[at - 1].clone();
+                // 番号は元の工程のまま（焼鈍は間に入るので、前の工程と同じ番号に見せず、小数は使えないので 0）
+                an["no"] = json!(0);
+                an["equipment"] = json!("ANF");
+                an["off_front_m"] = json!(0);
+                an["off_back_m"] = json!(0);
+                for _ in 0..many {
+                    ps.insert(at, an.clone());
+                }
+                let v = calculate(&cfg, &m, &l, &inputs).unwrap();
+                let rest: Vec<&Value> = v["processes"].as_array().unwrap().iter().filter(|p| p["equipment"] != "ANF").collect();
+                for (a, b) in base["processes"].as_array().unwrap().iter().zip(rest) {
+                    for (k, x) in a.as_object().unwrap() {
+                        // ピッチは下流の隣の行の径を使う別の列・trace は焼鈍をまたいだ印（an_skip）が違う
+                        if k == "trace" {
+                            for t in ["prev_pos_m", "ratio", "off_m", "off_side"] {
+                                assert_eq!(x[t], b[k][t], "{mode} 焼鈍 {many} 行を {at} 番目の後: {} の trace.{t}", a["equipment"]);
+                            }
+                        } else {
+                            assert_eq!(x, &b[k], "{mode} 焼鈍 {many} 行を {at} 番目の後: {} の {k}", a["equipment"]);
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 // ---------------------------------------------------------------- 抜き出し（LotScope が手元にあるときだけ）

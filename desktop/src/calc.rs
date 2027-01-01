@@ -16,6 +16,7 @@ use crate::app::Reply;
 use crate::config::Config;
 use crate::guard::Hold;
 use crate::masters::{strip, text, Masters, Resolver, Row};
+use crate::pose;
 use crate::pyfmt::{py_str, truthy};
 use crate::rolls::{attach, compare, rolls_of};
 use serde_json::{json, Map, Value};
@@ -474,18 +475,26 @@ pub fn calculate(s: &Settings, m: &Masters, lot: &Value, inputs: &Value) -> R<Va
         eqs.push(eq);
     }
 
-    // ② 面・側の反転（巻出しと巻取方向が違えば面が、ライン方向が前と違えば側が裏返る。焼鈍は見ない）
+    // ② 面・側。面: 巻いた後にコイルの外側になる面。巻出しと巻取方向が違えば裏返る。側: OS・DS。前工程の巻姿のままではかけられず、
+    // コイルを水平に回してかける設備で入れ替わる（pose）。焼鈍は無い物として飛ばし、その前の工程の巻姿を次の設備が受け取る。
+    // 巻取方向もライン方向も無い設備（KEN）は巻き替えないので、巻姿はそのまま
     let (mut face, mut side) = (0, 0);
+    let mut coil: Option<bool> = None;
     for i in 0..ps.len() {
-        if i > 0 && !eqs[i].starts_with("AN") {
-            let unwind = direction(ps[i].get("unwind"))?;
-            let rewind = direction(ps[i].get("rewind_master"))?;
-            if !unwind.is_empty() && !rewind.is_empty() && unwind != rewind {
-                face = 1 - face;
+        if !eqs[i].starts_with("AN") {
+            let (unwind, rewind) = (direction(ps[i].get("unwind"))?, direction(ps[i].get("rewind_master"))?);
+            let line = text(ps[i].get("line_direction"));
+            if i > 0 {
+                if !unwind.is_empty() && !rewind.is_empty() && unwind != rewind {
+                    face = 1 - face;
+                }
+                if pose::turned(coil, &unwind, &line) == Some(true) {
+                    side = 1 - side;
+                }
             }
-            let (pl, cl) = (text(ps[i - 1].get("line_direction")), text(ps[i].get("line_direction")));
-            if !pl.is_empty() && !cl.is_empty() && pl != cl {
-                side = 1 - side;
+            // 設備マスタに無い設備（空）は、巻き替えたかどうかも分からないので、次の設備では入れ替えない
+            if !(line == "-" && text(ps[i].get("rewind_master")) == "-") {
+                coil = pose::coil(&rewind, &line);
             }
         }
         ps[i].insert("face_state".into(), json!(face));
@@ -507,10 +516,13 @@ pub fn calculate(s: &Settings, m: &Masters, lot: &Value, inputs: &Value) -> R<Va
     let is_found = |i: usize| nos[i] == Some(found_no);
     let mut pos: Option<f64> = None;
     let mut head_tail: i64 = 1;
+    // 焼鈍をまたぐときに受け取る、下流の（焼鈍でない）工程の位置と厚さ。焼鈍は無い物として数えるので、焼鈍の前の工程の位置は、
+    // 焼鈍の行が無いときと同じになる（前工程のオフも足す）
+    let mut down: Option<(f64, f64)> = None;
     for idx in (0..included.len()).rev() {
         let i = included[idx];
         let mut prev_pos = pos.map(N::F).unwrap_or(N::Null);
-        let (mut ratio, mut off, mut an_skip) = (1.0_f64, N::F(0.0), false);
+        let (mut ratio, mut off, mut an_skip, mut moved) = (1.0_f64, N::F(0.0), false, true);
         if is_found(i) {
             let av = a.unwrap_or(0.0);
             prev_pos = N::F(av);
@@ -519,18 +531,31 @@ pub fn calculate(s: &Settings, m: &Masters, lot: &Value, inputs: &Value) -> R<Va
             head_tail = 1;
         } else {
             let next = *included.get(idx + 1).ok_or("発見設備の番号の工程がありません（番号の順も確かめてください）。")?;
-            if eqs[next].starts_with("AN") {
-                an_skip = true;
-            } else {
-                head_tail = 1 - head_tail;
+            an_skip = eqs[next].starts_with("AN");
+            // 焼鈍の次へは巻き替えていないので、頭と尾は変わらない
+            let from = match (an_skip, down) {
+                (false, _) => {
+                    head_tail = 1 - head_tail;
+                    Some((pos.unwrap_or(0.0), n0(ps[next].get("thickness"))))
+                }
+                // 焼鈍の前の工程。焼鈍が続く行と、下流が焼鈍だけ（焼鈍で見つけた）のときは、焼鈍の行の位置のまま
+                (true, Some(d)) if !eqs[i].starts_with("AN") => Some(d),
+                _ => None,
+            };
+            moved = from.is_some();
+            if let Some((p, t_next)) = from {
                 let t_row = n0(ps[i].get("thickness"));
-                let t_ref = if found_mode { found_t } else { n0(ps[next].get("thickness")) };
+                let t_ref = if found_mode { found_t } else { t_next };
+                prev_pos = N::F(p);
                 ratio = if t_row != 0.0 { t_ref / t_row } else { 1.0 };
                 off = if head_tail == 1 { d[i].front } else { d[i].back };
-                pos = Some(pos.unwrap_or(0.0) * ratio + off.f());
+                pos = Some(p * ratio + off.f());
             }
         }
         let pos_f = pos.unwrap_or(0.0);
+        if !eqs[i].starts_with("AN") {
+            down = Some((pos_f, n0(ps[i].get("thickness"))));
+        }
         let other = d[i].after.f() - pos_f;
         let inner_len = if head_tail == 1 { pos_f } else { other };
         let inner_d = d[i].inner_d;
@@ -562,7 +587,7 @@ pub fn calculate(s: &Settings, m: &Masters, lot: &Value, inputs: &Value) -> R<Va
         p.insert(
             "trace".into(),
             json!({"prev_pos_m": prev_pos.v(), "ratio": N::F(ratio).v(), "off_m": off.v(),
-                   "off_side": if an_skip { "" } else if head_tail == 1 { "頭" } else { "尾" },
+                   "off_side": if !moved { "" } else if head_tail == 1 { "頭" } else { "尾" },
                    "an_skip": an_skip, "circumference_m": N::F(circumference).v()}),
         );
         p.insert("head_tail".into(), json!(head_tail));

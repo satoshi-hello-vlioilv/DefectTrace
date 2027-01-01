@@ -33,6 +33,7 @@ pub mod numfmt;
 pub mod pins;
 pub mod place;
 pub mod pool;
+pub mod pose;
 pub mod posmap;
 pub mod presence;
 pub mod pyfmt;
