@@ -1,6 +1,6 @@
 //! 転写距離・ピッチ計算（src/calc.rs）が LotScope と同じ答えか（評価関数）。
 //!
-//! 出どころ: LotScope（github の satoshi-hello-vlioilv/lotscope。版 3.224.0・コミット a85ead7）の
+//! 出どころ: LotScope（github の satoshi-hello-vlioilv/lotscope。コミット a85ead7）の
 //! - 焼いた答え `desktop/tests/baked/calc.json`（LotScope の窓が POST /api/calculate に答えた物。版 3.115.0 の bless。4.7 MB）から、
 //!   答えが 200 の本文と答えの指紋・誤りの本文を抜いた物 → `tests/fixtures/lotscope_calc.json`
 //!   （抜き出しは下の `extract`。LotScope を手元に置き `DT_LOTSCOPE=<lotscope> cargo test --test lotscope_calc -- --ignored extract`。

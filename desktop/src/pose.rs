@@ -6,7 +6,7 @@
 //! 3. 回してかけると OS と DS が入れ替わる（前工程までの入れ替わりに重ねる）
 //!
 //! 焼鈍は無い設備として飛ばし、その前の工程の巻姿を次の設備が受け取る（飛ばすのは、工程をたどる側）。
-//! 立体で追った答えとの突き合わせは tests/lotscope_calc.rs。LotScope の calc.rs も同じ決まり（版 3.224.0）。
+//! 立体で追った答えとの突き合わせは tests/lotscope_calc.rs。LotScope の calc.rs も同じ決まり。
 
 use crate::masters::{norm, strip, text, Masters};
 use serde::{Deserialize, Serialize};
