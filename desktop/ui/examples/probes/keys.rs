@@ -228,6 +228,17 @@ const FLOWS: &[Flow] = &[
         },
     },
     Flow {
+        name: "並べ替えても、続きは代表のすぐ後ろに並ぶ",
+        scene: "match-once-sort",
+        steps: &[K("right"), K("right"), K("right")],
+        want: "3 つ進んでも同じ欠陥の 4 枚目",
+        ok: |cx, s| {
+            let m = model(cx).read(cx);
+            let (a, b) = (s.cur.map(|i| m.items[i].mkey()), m.current().map(|i| i.mkey()));
+            a.zip(b).is_some_and(|(a, b)| m.once.nth(&a) == 1 && m.once.nth(&b) == 4 && m.once.group(&a) == m.once.group(&b))
+        },
+    },
+    Flow {
         name: "Space をもう一度押すと、たたむ",
         scene: "match-once-open",
         steps: &[K("space")],

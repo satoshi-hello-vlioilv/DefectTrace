@@ -1,7 +1,7 @@
-//! 重複検出（1 つの欠陥が、撮る中心をずらして何枚にも写った物）を 1 件と数える: 切り替え・札「⧉ 4枚」・候補の行の下の続きの画像。
+//! 重複検出（1 つの欠陥が、撮る中心をずらして何枚にも写った物）を、一覧ではまとめて表示し、転写・ピッチの候補では 1 件と数える: 切り替え・札「⧉ 4枚」・候補の行の下の続きの画像。
 //! どの画像が同じ欠陥かは中身（dt_core::likeness::bursts）が決め、状態（model.rs の Once）が一覧・候補・画像情報へ配る。
 
-use crate::model::{model, Item};
+use crate::model::{model, Item, View};
 use crate::theme::{fs, pal, u};
 use crate::views::map::parts::thumb_box;
 use crate::views::pairs::Defect;
@@ -9,19 +9,34 @@ use crate::widgets::{check_label, flag, tip, Tone};
 use gpui::prelude::*;
 use gpui::{div, px, rgb, AnyElement, App, Div, EntityId, FontWeight, SharedString, Stateful};
 
-/// 説明（どこでも同じ字）
-const ABOUT: &str =
-    "1 つの欠陥が、撮る中心をずらして何枚にも写った物（重複検出）を 1 件と数える。一覧では重ねた 1 枚になり、転写・ピッチの候補にも 1 件として並ぶ";
-
-/// 切り替え（上の段に 1 つ。一覧・転写候補・ピッチ候補・1 枚まとめがこれに従う。重複検出の無いロットでは出さない）。
+/// 切り替え（上の段の同じ所）。一覧では見せ方だけを、転写・ピッチの候補では数え方を替える。効かない見方と、重複検出の無いロットでは出さない。
 pub fn switch(cx: &App) -> Option<Stateful<Div>> {
+    type Set = fn(&mut crate::model::LotModel, bool, &mut gpui::Context<crate::model::LotModel>);
     let m = model(cx).read(cx);
     let (groups, extra) = m.once.size();
+    let (on, label, about, set): (bool, &str, &str, Set) = match m.view {
+        View::Grid => (
+            m.once.on,
+            "重複をまとめる",
+            "一覧で、重ねた 1 枚にまとめて表示する（表示の補助）。外すと、全部の画像を並びの順に出す（転写・ピッチの候補の数え方は変わらない）",
+            crate::model::LotModel::set_once,
+        ),
+        View::Pairs | View::Pitch => (
+            m.once.one,
+            "候補から重複を除く",
+            "転写・ピッチの候補と 1 枚まとめで、1 件と数えて比べる。外すと、写った画像を全部別々の欠陥として比べる（一覧の見せ方は変わらない）",
+            crate::model::LotModel::set_one,
+        ),
+        _ => return None,
+    };
     (extra > 0).then(|| {
-        check_label("once", m.once.on, "重複を 1 件に")
+        check_label("once", on, label)
             .text_size(u(fs::SM))
-            .tooltip(tip(format!("{ABOUT}。このロットでは {groups} 件の欠陥が {} 枚に写っている", groups + extra)))
-            .on_click(|_, _, cx| model(cx).update(cx, |m, cx| m.set_once(!m.once.on, cx)))
+            .tooltip(tip(format!(
+                "同じ欠陥が、位置をずらして何枚にも写った物（重複検出）を、{about}。このロットでは {groups} 件の欠陥が {} 枚に写っている",
+                groups + extra
+            )))
+            .on_click(move |_, _, cx| model(cx).update(cx, |m, cx| set(m, !on, cx)))
     })
 }
 
@@ -44,7 +59,7 @@ fn badge(id: String, text: String, why: &str, key: String) -> Stateful<Div> {
 /// 候補の行の札「⧉ 4枚 ▾」（押すと、行の下に続きの画像を並べる）。
 pub fn row_tag(id: &str, d: &Defect, cx: &App) -> Option<Stateful<Div>> {
     let key = d.img.clone().filter(|_| d.shots > 1)?;
-    let arrow = if model(cx).read(cx).once.folded(&key) { "▾" } else { "▴" };
+    let arrow = if model(cx).read(cx).once.opened(&key) { "▴" } else { "▾" };
     let why =
         format!("1 つの欠陥が {} 枚に写っている。比べるのは、写った画像の中でいちばん近い 2 枚。押すと続きの画像を出す・たたむ（選んでいる組は Space）", d.shots);
     Some(badge(format!("once-{id}"), format!("⧉ {}枚 {arrow}", d.shots), &why, key))
@@ -52,7 +67,7 @@ pub fn row_tag(id: &str, d: &Defect, cx: &App) -> Option<Stateful<Div>> {
 
 /// 候補の行の下に並べる、続きの画像（札を押して出している間だけ）。used: 一致率で比べた 1 枚（欠陥の番号）。
 pub fn row_shots(id: &str, d: &Defect, used: Option<i64>, who: EntityId, cx: &mut App) -> Option<Div> {
-    let key = d.img.as_deref().filter(|k| d.shots > 1 && !model(cx).read(cx).once.folded(k))?;
+    let key = d.img.as_deref().filter(|k| d.shots > 1 && model(cx).read(cx).once.opened(k))?;
     let m = model(cx).read(cx);
     let of = |k: &String| m.imap.get(k).and_then(|v| v["d"].as_i64());
     let used = used.and_then(|i| m.once.group(key)?.iter().find(|k| of(k) == Some(i)).cloned());
@@ -75,7 +90,7 @@ pub fn card_tag(it: &Item, cx: &App) -> Option<AnyElement> {
     let key = it.mkey();
     let (n, k) = (m.once.group(&key)?.len(), m.once.nth(&key));
     Some(match (m.once.on, m.once.folded(&key)) {
-        (false, _) => flag(format!("重複 {k}/{n}"), Tone::Plain).into_any_element(),
+        (false, _) => flag(if k == 1 { "重複 代表".into() } else { format!("重複 {k}/{n}") }, Tone::Plain).into_any_element(),
         (_, true) => {
             badge(format!("once-{key}"), format!("⧉ {n}枚 ▸"), "同じ欠陥の続きの画像を、隣に出す（Space）", key).into_any_element()
         }
@@ -86,10 +101,10 @@ pub fn card_tag(it: &Item, cx: &App) -> Option<AnyElement> {
     })
 }
 
-/// 写った画像の並び（一覧と同じ順。押すとその画像を選ぶ。いまの画像は青い枠・一致率で比べた 1 枚〈used〉には「比較」）。
+/// 写った画像の並び（一覧と同じ順。押すとその画像を選ぶ。いまの画像は青い枠・一致率で比べた 1 枚〈used〉には「比べた」）。
 fn strip(id: &str, key: &str, used: Option<&str>, size: f32, who: EntityId, cx: &mut App) -> Option<Div> {
     let m = model(cx).read(cx);
-    let (g, lead) = (m.once.row(key), m.once.group(key)?[0].clone());
+    let g = m.once.group(key)?.to_vec();
     let cur = m.current().map(Item::mkey);
     let cells: Vec<AnyElement> = g
         .iter()
@@ -97,7 +112,7 @@ fn strip(id: &str, key: &str, used: Option<&str>, size: f32, who: EntityId, cx: 
         .map(|(k, x)| {
             let on = cur.as_ref() == Some(x);
             let to = x.clone();
-            let name = if *x == lead { "代表".to_string() } else { (k + 1).to_string() };
+            let name = if k == 0 { "代表".to_string() } else { (k + 1).to_string() };
             div()
                 .id(SharedString::from(format!("{id}-{k}")))
                 .flex()
@@ -116,7 +131,7 @@ fn strip(id: &str, key: &str, used: Option<&str>, size: f32, who: EntityId, cx: 
                         .line_height(u(15.))
                         .text_color(rgb(if used == Some(x) { pal::ACC } else { pal::SUB }))
                         .when(used == Some(x), |d| d.font_weight(FontWeight::BOLD))
-                        .child(format!("{name}{}", if used == Some(x) { "・比較" } else { "" })),
+                        .child(format!("{name}{}", if used == Some(x) { "・比べた" } else { "" })),
                 )
                 .on_click(move |_, _, cx| {
                     cx.stop_propagation();
@@ -155,6 +170,20 @@ pub fn scenes() -> Vec<crate::views::Scene> {
             },
             settle_ms: 1800,
         },
+        // 長さ位置の順に並べても、続きは代表のすぐ後ろに集まる（並べ終わってから開く）
+        Scene {
+            name: "match-once-sort",
+            run: |_, cx| {
+                crate::views::views(cx).grid.update(cx, |g, cx| g.set_sort(crate::views::grid::Sort::By(1, true), cx));
+                let key = big(cx);
+                cx.spawn(async move |cx| {
+                    cx.background_executor().timer(std::time::Duration::from_millis(1200)).await;
+                    cx.update(|cx| model(cx).update(cx, |m, cx| key.iter().for_each(|k| m.unfold(k, cx))))
+                })
+                .detach();
+            },
+            settle_ms: 2600,
+        },
         // 転写候補で、いちばん上の組の続きの画像を出した所
         Scene {
             name: "match-once-row",
@@ -173,6 +202,18 @@ pub fn scenes() -> Vec<crate::views::Scene> {
             run: |_, cx| {
                 big(cx);
                 model(cx).update(cx, |m, cx| m.set_once(false, cx))
+            },
+            settle_ms: 2200,
+        },
+        // 転写候補で、写った画像を全部別々に比べる所
+        Scene {
+            name: "match-once-apart",
+            run: |_, cx| {
+                big(cx);
+                model(cx).update(cx, |m, cx| {
+                    m.set_one(false, cx);
+                    m.set_view(View::Pairs, cx);
+                })
             },
             settle_ms: 2200,
         },

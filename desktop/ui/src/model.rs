@@ -163,7 +163,7 @@ pub enum ModelEvent {
     PinsChanged,
     /// フィルタ・仕分けの絞りが変わった
     ShownChanged,
-    /// 重複検出を 1 件と数えるかが変わった
+    /// 転写・ピッチの候補で、重複検出を 1 件と数えるかが変わった
     OnceChanged,
     /// 見方・窓が変わった
     ViewChanged,
@@ -176,17 +176,20 @@ pub enum ModelEvent {
 /// 重複検出（1 つの欠陥が続けて何枚にも写った物）のまとめ方。画像は鍵（cab/name）で持つ。
 #[derive(Default)]
 pub struct Once {
-    /// 1 件と数えるか（この PC の覚え once）
+    /// 一覧でまとめて表示するか（見せ方だけ。この PC の覚え once）
     pub on: bool,
-    /// 組（代表が先頭）・欠陥の番号でも
+    /// 転写・ピッチの候補で 1 件と数えるか（この PC の覚え onceCand）
+    pub one: bool,
+    /// 組（代表が先頭・続きは画像の順）・欠陥の番号でも
     groups: Vec<Vec<String>>,
     dets: HashMap<i64, i64>,
     of: HashMap<String, usize>,
-    /// 組の中で何枚目か（一覧の元の並びの順。1 から）
-    nth: HashMap<String, usize>,
-    /// 一覧で続きの画像も出している組・一覧から省いた画像
+    /// 続きの画像も出している組
     open: HashSet<usize>,
+    /// 一覧から省いた画像・出している 1 枚の番号 → すぐ後ろに並べる続きの画像・続きの画像 → その 1 枚
     hidden: HashSet<String>,
+    after: HashMap<usize, Vec<usize>>,
+    head: HashMap<usize, usize>,
 }
 
 impl Once {
@@ -202,15 +205,17 @@ impl Once {
     pub fn is_lead(&self, key: &str) -> bool {
         self.group(key).is_some_and(|g| g[0] == key)
     }
-    /// 組の中で何枚目か
+    /// 組の中で何枚目か（代表が 1）
     pub fn nth(&self, key: &str) -> usize {
-        self.nth.get(key).copied().unwrap_or(1)
+        self.group(key).and_then(|g| g.iter().position(|k| k == key)).map_or(1, |i| i + 1)
     }
-    /// 1 つの欠陥が写った画像（元の並びの順）
-    pub fn row(&self, key: &str) -> Vec<String> {
-        let mut g = self.group(key).unwrap_or_default().to_vec();
-        g.sort_by_key(|k| self.nth.get(k).copied());
-        g
+    /// 続きの画像を出しているか
+    pub fn opened(&self, key: &str) -> bool {
+        self.of.get(key).is_some_and(|g| self.open.contains(g))
+    }
+    /// 前のロットの組を捨てた物（切り替えは残す）
+    fn fresh(&self) -> Once {
+        Once { on: self.on, one: self.one, ..Default::default() }
     }
     /// 画像の並びを欠陥の件数にする（1 つの欠陥が写った物は、何枚出していても 1 件）
     pub fn count<'a>(&self, items: impl Iterator<Item = &'a Item>) -> usize {
@@ -219,15 +224,15 @@ impl Once {
     }
     /// 一覧でたたんでいる組の画像か
     pub fn folded(&self, key: &str) -> bool {
-        self.on && self.of.get(key).is_some_and(|g| !self.open.contains(g))
+        self.on && self.of.contains_key(key) && !self.opened(key)
     }
-    /// 一覧で隣に出している、同じ欠陥の画像か（地の色でつなぐ）
+    /// 一覧で続けて並べている、同じ欠陥の画像か（地の色でつなぐ）
     pub fn mate(&self, key: &str) -> bool {
-        self.on && self.of.contains_key(key) && !self.folded(key)
+        self.on && self.opened(key)
     }
     /// 欠陥 i を数える代表の欠陥
     pub fn lead(&self, i: i64) -> i64 {
-        if self.on {
+        if self.one {
             self.dets.get(&i).copied().unwrap_or(i)
         } else {
             i
@@ -305,7 +310,7 @@ const POLL: Duration = Duration::from_millis(400);
 impl LotModel {
     pub fn new() -> LotModel {
         LotModel {
-            once: Once { on: true, ..Default::default() },
+            once: Once { on: true, one: true, ..Default::default() },
             lot: None,
             gen: 0,
             group: None,
@@ -369,15 +374,43 @@ impl LotModel {
     }
 
     // ------------------------------------------------------------ 重複検出を 1 件に
-    /// 一覧から省く画像を決め直す: たたんだ組は、絞りに当てはまる中の先頭（代表に近い 1 枚）だけを残す。
+    /// 一覧での出し方を決め直す: たたんだ組は、絞りに当てはまる中の先頭（代表に近い 1 枚）だけを残し、出している組は、その 1 枚の
+    /// すぐ後ろへ続きを集める（どの並びでも、CAB をまたいでも）。
     fn fold(&mut self) {
-        let mut hidden = HashSet::new();
-        if self.once.on {
-            for (_, g) in self.once.groups.iter().enumerate().filter(|(i, _)| !self.once.open.contains(i)) {
-                hidden.extend(g.iter().filter(|k| self.passes(k)).skip(1).cloned());
+        (self.once.hidden, self.once.after, self.once.head) = Default::default();
+        if self.once.groups.is_empty() {
+            return;
+        }
+        let at: HashMap<String, usize> =
+            self.items.iter().enumerate().map(|(i, it)| (it.mkey(), i)).filter(|(k, _)| self.once.of.contains_key(k)).collect();
+        for g in &mut self.once.groups {
+            g[1..].sort_by_key(|k| at.get(k).copied().unwrap_or(usize::MAX));
+        }
+        if !self.once.on {
+            return;
+        }
+        let groups = std::mem::take(&mut self.once.groups);
+        for (n, g) in groups.iter().enumerate() {
+            let mut g_shown = g.iter().filter(|k| self.passes(k)).filter_map(|k| Some((k, *at.get(k)?)));
+            let Some((_, first)) = g_shown.next() else { continue };
+            if self.once.open.contains(&n) {
+                let rest: Vec<usize> = g_shown.map(|x| x.1).collect();
+                self.once.head.extend(rest.iter().map(|&i| (i, first)));
+                self.once.after.insert(first, rest);
+            } else {
+                let rest: Vec<String> = g_shown.map(|x| x.0.clone()).collect();
+                self.once.hidden.extend(rest);
             }
         }
-        self.once.hidden = hidden;
+        self.once.groups = groups;
+    }
+    /// 画像 i のすぐ後ろに並べている続きの、最後の 1 枚（続きが無ければ i）。
+    pub fn tail(&self, i: usize) -> usize {
+        self.once.after.get(&i).and_then(|v| v.last()).copied().unwrap_or(i)
+    }
+    /// 画像 i を一覧のどこに置くか（続けて並べている続きの画像なら、先頭の 1 枚の所）。
+    pub fn place(&self, i: usize) -> usize {
+        self.once.head.get(&i).copied().unwrap_or(i)
     }
     /// 一覧に出していない画像なら、代わりに出している画像の番号。
     fn stand_in(&self, i: usize) -> usize {
@@ -388,24 +421,39 @@ impl LotModel {
         let first = self.once.group(&key).and_then(|g| g.iter().find(|k| self.passes(k)));
         first.and_then(|k| self.items.iter().position(|it| it.is(k))).unwrap_or(i)
     }
-    /// 1 件と数えるかを切り替える（この PC に覚える）。
+    /// 一覧でまとめて表示するかを切り替える（見せ方だけ。この PC に覚える）。
     pub fn set_once(&mut self, on: bool, cx: &mut Context<Self>) {
         self.once.on = on;
         crate::prefs::set_pref(cx, "once", if on { "1" } else { "0" });
         self.once.open.clear();
-        cx.emit(ModelEvent::OnceChanged);
         self.apply_shown(cx);
+    }
+    /// 転写・ピッチの候補で 1 件と数えるかを切り替える（この PC に覚える）。
+    pub fn set_one(&mut self, one: bool, cx: &mut Context<Self>) {
+        self.once.one = one;
+        crate::prefs::set_pref(cx, "onceCand", if one { "1" } else { "0" });
+        cx.emit(ModelEvent::OnceChanged);
+        cx.notify();
     }
     /// Space で続きを出す・たたむ画像（一覧・転写候補で、選んでいる画像が何枚にも写った欠陥のとき）。
     pub fn once_key(&self) -> Option<String> {
-        let here = self.mode == Mode::Images && matches!(self.view, View::Grid | View::Pairs) && self.once.on;
+        let on = match self.view {
+            View::Grid => self.once.on,
+            View::Pairs => self.once.one,
+            _ => false,
+        };
+        let here = on && self.mode == Mode::Images;
         self.current().filter(|_| here).map(Item::mkey).filter(|k| self.once.of.contains_key(k))
     }
-    /// 一覧で、画像 key の組の続きを出す・たたむ。
+    /// 画像 key の組の続きを出す・たたむ（一覧でも転写候補でも）。
     pub fn unfold(&mut self, key: &str, cx: &mut Context<Self>) {
         if let Some(&g) = self.once.of.get(key) {
             if !self.once.open.remove(&g) {
                 self.once.open.insert(g);
+            }
+            // 一覧では、ほかの欠陥を選んでいたらこの欠陥を選ぶ（選んでいる所へ送るので、押した所から離れないように）
+            if self.view == View::Grid && !self.current().is_some_and(|it| self.once.of.get(&it.mkey()) == Some(&g)) {
+                self.select_key(key, cx);
             }
             self.apply_shown(cx);
         }
@@ -429,8 +477,7 @@ impl LotModel {
                     return;
                 }
                 let key_of: HashMap<i64, &String> = me.imap.iter().filter_map(|(k, v)| Some((v["d"].as_i64()?, k))).collect();
-                let mut once = Once { on: me.once.on, ..Default::default() };
-                let at: HashMap<String, usize> = me.items.iter().enumerate().map(|(i, it)| (it.mkey(), i)).collect();
+                let mut once = me.once.fresh();
                 for v in d["groups"].as_array().into_iter().flatten() {
                     let ids: Vec<i64> = v.as_array().into_iter().flatten().filter_map(Value::as_i64).collect();
                     let keys: Vec<String> = ids.iter().filter_map(|i| key_of.get(i).map(|k| k.to_string())).collect();
@@ -439,9 +486,6 @@ impl LotModel {
                     }
                     once.dets.extend(ids.iter().map(|i| (*i, ids[0])));
                     once.of.extend(keys.iter().map(|k| (k.clone(), once.groups.len())));
-                    let mut row: Vec<&String> = keys.iter().collect();
-                    row.sort_by_key(|k| at.get(*k).copied());
-                    once.nth.extend(row.into_iter().enumerate().map(|(i, k)| (k.clone(), i + 1)));
                     once.groups.push(keys);
                 }
                 let changed = once.groups != me.once.groups;
@@ -478,7 +522,10 @@ impl LotModel {
     pub fn listed(&self) -> impl DoubleEndedIterator<Item = usize> + '_ {
         // 並びを決めた後に画像が増えた（読み込み中）なら、並び直すまでは元の順
         let seq = self.seq.as_deref().filter(|s| s.len() == self.items.len());
-        (0..self.items.len()).map(move |k| seq.map_or(k, |s| s[k])).filter(|&i| self.shown(&self.items[i]))
+        (0..self.items.len())
+            .map(move |k| seq.map_or(k, |s| s[k]))
+            .filter(|&i| self.shown(&self.items[i]) && !self.once.head.contains_key(&i))
+            .flat_map(|i| std::iter::once(i).chain(self.once.after.get(&i).into_iter().flatten().copied()))
     }
     /// フィルタの答えを当てる（keys: 画像 cab/name・detects: 欠陥の番号・n: 重ねた数）。None で外す。
     pub fn set_filter(&mut self, r: Option<(Vec<String>, Vec<i64>, usize)>, gen: u64, cx: &mut Context<Self>) {
@@ -628,7 +675,7 @@ impl LotModel {
         set_pref(cx, "lastLot", &lot.path);
         self.lot = Some(lot.clone());
         self.group = None;
-        self.once = Once { on: self.once.on, ..Default::default() };
+        self.once = self.once.fresh();
         self.groups.clear();
         self.st = Value::Null;
         self.named = false;
@@ -744,6 +791,9 @@ impl LotModel {
             self.items.splice(at..at, its);
             changed = true;
         }
+        if changed {
+            self.fold(); // 画像の番号がずれたので、続けて並べる組を取り直す
+        }
         if st["named"] == true {
             self.named = true;
         }
@@ -784,7 +834,7 @@ impl LotModel {
             return;
         }
         self.group = Some(g.to_string());
-        self.once = Once { on: self.once.on, ..Default::default() };
+        self.once = self.once.fresh();
         self.items.clear();
         self.seen.clear();
         self.cur = None;
@@ -1096,7 +1146,7 @@ impl LotModel {
         } else {
             let (n, all) = (self.items.len(), self.found().1);
             if all < n {
-                format!("{all} 件（{n} 枚のうち重複 {} 枚をまとめ）", n - all)
+                format!("一覧 {all} 件（{n} 枚のうち重複 {} 枚をまとめ）", n - all)
             } else {
                 format!("{n} 枚")
             }
@@ -1156,7 +1206,8 @@ pub fn last_lot(cx: &App) -> Option<String> {
 pub fn install(cx: &mut App) -> Entity<LotModel> {
     let m = cx.new(|cx| {
         let mut m = LotModel::new();
-        m.once.on = crate::prefs::pref::<String>(cx, "once").is_none_or(|v| v != "0");
+        let on = |k: &str| crate::prefs::pref::<String>(cx, k).is_none_or(|v| v != "0");
+        (m.once.on, m.once.one) = (on("once"), on("onceCand"));
         m
     });
     cx.set_global(ModelHandle(m.clone()));

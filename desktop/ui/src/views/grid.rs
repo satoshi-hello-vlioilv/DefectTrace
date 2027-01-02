@@ -353,10 +353,12 @@ impl GridView {
         if m.view != View::Grid {
             return;
         }
-        if let Some(r) = m.cur.and_then(|c| self.row_of.get(&c)) {
-            let (Some(&top), Some(sz)) = (self.tops.get(*r), self.sizes.get(*r)) else { return };
+        if let Some((r, c)) = m.cur.and_then(|c| Some((self.row_of.get(&c)?, c))) {
+            // 同じ欠陥の続きを出していれば、続きの最後の段まで見せる
+            let last = self.row_of.get(&m.tail(c)).unwrap_or(r);
+            let (Some(&top), Some(&end), Some(sz)) = (self.tops.get(*r), self.tops.get(*last), self.sizes.get(*last)) else { return };
             let view = f32::from(self.scroll.bounds().size.height) - SELECT_BAR_ROOM;
-            let (y, bottom) = (self.y(), top + f32::from(sz.height));
+            let (y, bottom) = (self.y(), end + f32::from(sz.height));
             // 先頭の段なら、その上の見出しまで見せる
             let head = !matches!(self.rows.first(), Some(Row::Cards(_)));
             let top = if *r <= head as usize { 0.0 } else { top };
@@ -516,7 +518,8 @@ impl GridView {
         if let Some(ord) = groups {
             // グループ順（仕分け）: CAB の見出しの代わりに群の見出し（記号・名前・枚数・CAB ごとの内訳）を置き、グループの順に並べる
             // （グループに入らない画像は「未分類」として後ろ）。中身の無い群は見出しも出さない
-            let its: Vec<(usize, usize)> = m.listed().map(|i| (ord.get(&m.items[i].mkey()).copied().unwrap_or(usize::MAX), i)).collect();
+            let its: Vec<(usize, usize)> =
+                m.listed().map(|i| (ord.get(&m.items[m.place(i)].mkey()).copied().unwrap_or(usize::MAX), i)).collect();
             for (band, chunk) in its.chunk_by(|a, b| a.0 / classify::GROUP_STRIDE == b.0 / classify::GROUP_STRIDE).enumerate() {
                 let members: Vec<usize> = chunk.iter().map(|x| x.1).collect();
                 if let Some((mark, color, name)) = classify::group_head(chunk[0].0 / classify::GROUP_STRIDE, cx) {
@@ -540,8 +543,8 @@ impl GridView {
         } else {
             let g = m.group.clone().unwrap_or_default();
             let mut by_rank: HashMap<usize, Vec<usize>> = HashMap::new();
-            for (i, it) in m.items.iter().enumerate() {
-                by_rank.entry(it.rank).or_default().push(i);
+            for i in m.listed() {
+                by_rank.entry(m.items[m.place(i)].rank).or_default().push(i);
             }
             let narrowed = m.narrowed();
             let empty = vec![];
@@ -557,9 +560,8 @@ impl GridView {
                 if !here(&c) {
                     continue;
                 }
-                let its = by_rank.get(&rank).map(Vec::as_slice).unwrap_or(&[]);
+                let shown = by_rank.remove(&rank).unwrap_or_default();
                 let n = count(c);
-                let shown: Vec<usize> = its.iter().copied().filter(|&i| m.shown(&m.items[i])).collect();
                 let hits = m.once.count(shown.iter().map(|&i| &m.items[i]));
                 let state = match c["state"].as_str() {
                     Some("done") => CabState::Done,
@@ -1037,8 +1039,11 @@ impl GridView {
                 head_line(&r, brief.as_deref())
             }
             None => {
-                let (n, _, unit) = model(cx).read(cx).found();
-                div().text_size(u(fs::SM)).text_color(rgb(pal::SUB)).child(format!("{n} {unit}"))
+                let m = model(cx).read(cx);
+                let (n, _, unit) = m.found();
+                // 重複をまとめていれば元の枚数も（絞っている間は、絞った後の枚数と紛れるので出さない）
+                let all = if unit == "件" && !m.narrowed() { format!("（{} 枚）", m.items.len()) } else { String::new() };
+                div().text_size(u(fs::SM)).text_color(rgb(pal::SUB)).child(format!("{n} {unit}{all}"))
             }
         };
         div()

@@ -165,7 +165,7 @@ pub fn sims_of(d: &PairsData, lot: &str, g: &str, known: &Sims, cx: &App) -> Opt
         cx,
         "POST",
         "/api/likeness",
-        serde_json::json!({"lot": lot, "g": g, "pairs": ask, "one": model(cx).read(cx).once.on}),
+        serde_json::json!({"lot": lot, "g": g, "pairs": ask, "one": model(cx).read(cx).once.one}),
     );
     Some(cx.background_spawn(async move {
         let v = t.await?;
@@ -1205,10 +1205,6 @@ impl PairsView {
         let n = k.dys.iter().filter(|d| (*d - c.dy).abs() <= SAME_DY).count();
         (!c.far() && n > 1).then(|| {
             crate::widgets::flag(format!("同じ距離 {n}組"), crate::widgets::Tone::Plain)
-                // 押せない札なので、押せる札（白地に青い枠）と見分けられるように淡い地だけにする
-                .bg(rgb(pal::ACCBG))
-                .border_color(rgb(pal::ACCBG))
-                .text_color(rgb(pal::ACC))
                 .id(SharedString::from(format!("same-{id}")))
                 .tooltip(tip(format!(
                     "転写距離がこの組と ±{SAME_DY} m でそろう組の数（似ていない候補は除く）。多いほど、同じ所で続けて転写した疑いが強い"
@@ -1908,7 +1904,7 @@ fn fill_calc(a: f64, b: f64, search: bool, w: &mut Window, cx: &mut App) {
 
 /// 重複検出を 1 件と数えるか（転写候補・ピッチ候補の問い合わせの字）。
 pub fn once_arg(cx: &App) -> (&'static str, &'static str) {
-    ("one", if model(cx).read(cx).once.on { "1" } else { "0" })
+    ("one", if model(cx).read(cx).once.one { "1" } else { "0" })
 }
 
 /// 欠陥（DETECT_INFO の番号 d）の転写候補の数（画像のカードの「転写候補 n」の札。無ければ 0）。
