@@ -167,8 +167,8 @@ fn the_samples_have_the_sizes_seen_on_the_line() {
 fn count(mut snaps: Vec<Snap>, px: (f64, f64)) -> usize {
     snaps.sort_by(|a, b| a.at.1.total_cmp(&b.at.1));
     let seen: Vec<_> = snaps.iter().map(|s| scene(&s.image)).collect();
-    let f: Vec<_> = snaps.iter().zip(&seen).map(|(s, v)| burst::Frame { at: s.at, seen: v.as_ref(), per: px }).collect();
-    f.len() - burst::groups(&f).iter().map(|v| v.len() - 1).sum::<usize>()
+    let f: Vec<_> = snaps.iter().zip(&seen).map(|(s, v)| burst::Frame { spot: s.spot(), seen: v.as_ref(), per: px }).collect();
+    f.len() - burst::groups(&f, &Default::default()).iter().map(|v| v.len() - 1).sum::<usize>()
 }
 
 #[test]
@@ -183,6 +183,32 @@ fn shots_of_one_big_stain_are_one_defect_and_neighbors_are_not() {
 }
 
 #[test]
+fn small_defects_side_by_side_stay_apart() {
+    let (px, mut rnd) = ((0.1, 0.12), Lcg(43));
+    for twin in [false, true] {
+        let two = (0..100).filter(|_| count(beside(neighbors(twin, (1.0, 4.0), &mut rnd), px, &mut rnd), px) == 2).count();
+        assert!(two >= 96, "すぐ隣（1〜4 mm）の別の欠陥は 2 つのまま（そっくり {twin}）: {two}/100");
+    }
+}
+
+#[test]
+fn how_far_shots_may_be_apart_grows_with_the_defect() {
+    use burst::{near, Rule, Spot};
+    let rule = Rule::default();
+    let joins = |size: f64, w: f64, l: f64, rule: &Rule| {
+        let two = [(0.0, 0.0), (w, l)].map(|at| Spot { at, size: (size, size) });
+        near(&two, 0, rule, |s| *s).count() == 1
+    };
+    // 小さい欠陥は検出の揺れの分（幅 2・丈 20 mm）まで、大きい欠陥は大きさの 100% まで
+    assert!(joins(0.5, 2.0, 20.0, &rule) && !joins(0.5, 2.2, 0.0, &rule) && !joins(0.5, 0.0, 20.2, &rule));
+    assert!(joins(40.0, 40.0, 40.0, &rule) && !joins(40.0, 41.0, 0.0, &rule) && !joins(40.0, 0.0, 45.0, &rule));
+    // 設定で替えられる。無い鍵と、使えない値は既定のまま
+    let mine = Rule::new(&serde_json::json!({"reach_length_mm": 5, "slip_length_mm": -1}));
+    assert_eq!(mine, Rule { reach: (2.0, 5.0), ..rule });
+    assert!(!joins(0.5, 0.0, 6.0, &mine));
+}
+
+#[test]
 fn the_shot_with_the_defect_in_the_middle_leads() {
     let px = (0.1, 0.1);
     // 同じ四角が、中央・下・上に写る（検出の位置は、写った所のぶんずれる）
@@ -192,10 +218,10 @@ fn the_shot_with_the_defect_in_the_middle_leads() {
         size: (1.2, 1.2),
     });
     let seen: Vec<_> = snaps.iter().map(|s| scene(&s.image)).collect();
-    let mut f: Vec<_> = snaps.iter().zip(&seen).map(|(s, v)| burst::Frame { at: s.at, seen: v.as_ref(), per: px }).collect();
-    f.sort_by(|a, b| a.at.1.total_cmp(&b.at.1));
-    assert_eq!(burst::groups(&f), vec![vec![1, 0, 2]]);
+    let mut f: Vec<_> = snaps.iter().zip(&seen).map(|(s, v)| burst::Frame { spot: s.spot(), seen: v.as_ref(), per: px }).collect();
+    f.sort_by(|a, b| a.spot.at.1.total_cmp(&b.spot.at.1));
+    assert_eq!(burst::groups(&f, &Default::default()), vec![vec![1, 0, 2]]);
     // 物差しが無い・位置が離れている物は、まとめない
     f.iter_mut().for_each(|f| f.per = (0.0, 0.0));
-    assert!(burst::groups(&f).is_empty());
+    assert!(burst::groups(&f, &Default::default()).is_empty());
 }

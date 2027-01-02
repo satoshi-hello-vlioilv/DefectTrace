@@ -8,7 +8,7 @@
 //!         見本の欠陥を種類ごとに 1 行ずつ並べた絵（左から 2 枚ずつ、元の欠陥と、それが写った物）と、面積の分かれ方
 //!
 //!     cargo run --release --example matchbench -- --burst
-//!         連写（1 つの大きな欠陥が、中心をずらして何枚にも写る）を 1 つにまとめる判定だけを測る
+//!         連写（1 つの大きな欠陥が、中心をずらして何枚にも写る）を 1 つにまとめる判定だけを測る（欠陥の大きさごとに、別の欠陥をまとめてしまう割合も）
 //!
 //!     cargo run --release --example matchbench -- --lot
 //!         連写の混じったロット（正解つき）で、転写候補・ピッチ候補を、連写を 1 件にまとめる前と後で比べる
@@ -167,8 +167,8 @@ fn bursts(n: usize) {
             snaps.sort_by(|a, b| a.at.1.total_cmp(&b.at.1));
             let t = Instant::now();
             let seen: Vec<_> = snaps.iter().map(|s| scene(&s.image)).collect();
-            let f: Vec<_> = snaps.iter().zip(&seen).map(|(s, v)| joint::Frame { at: s.at, seen: v.as_ref(), per: px }).collect();
-            let g = joint::groups(&f);
+            let f: Vec<_> = snaps.iter().zip(&seen).map(|(s, v)| joint::Frame { spot: s.spot(), seen: v.as_ref(), per: px }).collect();
+            let g = joint::groups(&f, &Default::default());
             ms += t.elapsed().as_secs_f64() * 1e3;
             let rest = f.len() - g.iter().map(|v| v.len() - 1).sum::<usize>();
             whole += (rest == 1) as usize;
@@ -185,6 +185,53 @@ fn bursts(n: usize) {
     };
     for fine in FINE {
         println!("== 連写をまとめる（1 画素 {fine} mm）");
+        let lines: Vec<String> = std::thread::scope(|sc| {
+            let t: Vec<_> = CASES.iter().map(|&c| sc.spawn(move || one(c, fine))).collect();
+            t.into_iter().map(|t| t.join().unwrap()).collect()
+        });
+        println!("{}", lines.join("\n"));
+    }
+}
+
+/// 1 件にまとめる判定を、欠陥の大きさ（幅と長さの相乗平均 mm）ごとに: 写し直しをまとめた割合と、近くの別の欠陥をまとめてしまった割合
+fn sizes(n: usize) {
+    use dt_core::likeness::{burst as joint, scene};
+    const EDGES: [f64; 5] = [1.0, 1.5, 2.5, 5.0, f64::MAX];
+    type Case = (&'static str, fn(&mut Lcg, (f64, f64)) -> Vec<Snap>);
+    fn again(r: &mut Lcg, px: (f64, f64)) -> Vec<Snap> {
+        burst(&Spec::of((r.unit() * 6.0) as usize, r), 2, px, 0, r)
+    }
+    // 検出した位置が大きくゆれるとき（2 枚の差が、幅 2・丈 20 mm まで）
+    fn shaky(r: &mut Lcg, px: (f64, f64)) -> Vec<Snap> {
+        let mut v = again(r, px);
+        v.iter_mut().for_each(|s| s.at = (s.at.0 + r.range(-0.5, 0.5), s.at.1 + r.range(-9.0, 9.0)));
+        v
+    }
+    const CASES: [Case; 6] = [
+        ("写し直し（2 枚）", again),
+        ("写し直し（位置が大きくゆれる）", shaky),
+        ("別物 1〜4 mm 先", |r, px| beside(neighbors(false, (1.0, 4.0), r), px, r)),
+        ("同じ傷 1〜4 mm 先", |r, px| beside(neighbors(true, (1.0, 4.0), r), px, r)),
+        ("別物 4〜30 mm 先", |r, px| beside(neighbors(false, (4.0, 30.0), r), px, r)),
+        ("同じ傷 4〜30 mm 先", |r, px| beside(neighbors(true, (4.0, 30.0), r), px, r)),
+    ];
+    let one = |(name, make): Case, fine: f64| {
+        let (px, mut rnd, mut hit) = ((fine, fine * 1.2), Lcg(77), [(0, 0); EDGES.len()]);
+        for _ in 0..n {
+            let mut snaps = make(&mut rnd, px);
+            snaps.sort_by(|a, b| a.at.1.total_cmp(&b.at.1));
+            let seen: Vec<_> = snaps.iter().map(|s| scene(&s.image)).collect();
+            let f: Vec<_> = snaps.iter().zip(&seen).map(|(s, v)| joint::Frame { spot: s.spot(), seen: v.as_ref(), per: px }).collect();
+            let big = snaps.iter().map(|s| (s.size.0 * s.size.1).sqrt()).fold(f64::MAX, f64::min);
+            let h = &mut hit[EDGES.iter().position(|e| big < *e).unwrap_or(0)];
+            *h = (h.0 + !joint::groups(&f, &Default::default()).is_empty() as usize, h.1 + 1);
+        }
+        let cell = |(k, n): (usize, usize)| if n < 20 { "—".into() } else { format!("{:.1}%（{n}）", k as f64 / n as f64 * 100.0) };
+        format!("| {name} | {} |", hit.map(cell).join(" | "))
+    };
+    for fine in FINE {
+        println!("== 欠陥の大きさごとに、1 件にまとめた割合（1 画素 {fine} mm。かっこは試した数）");
+        println!("| | 1 mm まで | 1.5 mm まで | 2.5 mm まで | 5 mm まで | それより大きい |\n|---|---|---|---|---|---|");
         let lines: Vec<String> = std::thread::scope(|sc| {
             let t: Vec<_> = CASES.iter().map(|&c| sc.spawn(move || one(c, fine))).collect();
             t.into_iter().map(|t| t.join().unwrap()).collect()
@@ -418,7 +465,8 @@ fn main() {
         }
     }
     if a.first().is_some_and(|x| x == "--burst") {
-        return bursts(200);
+        bursts(200);
+        return sizes(600);
     }
     if a.first().is_some_and(|x| x == "--lot") {
         lot_table();
@@ -436,6 +484,7 @@ fn main() {
     }
     big(200);
     bursts(200);
+    sizes(600);
     lot_table();
     speed();
 }

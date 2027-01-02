@@ -321,6 +321,12 @@ pub struct Snap {
     pub size: (f64, f64),
 }
 
+impl Snap {
+    pub fn spot(&self) -> super::burst::Spot {
+        super::burst::Spot { at: self.at, size: self.size }
+    }
+}
+
 /// 1 つの大きな欠陥が、中心をずらして何枚にも写った物。検出の位置は、画像の中央が指す所から少しゆれる
 pub fn burst(s: &Spec, n: usize, px: (f64, f64), flip: Flip, rnd: &mut Lcg) -> Vec<Snap> {
     let size = (rnd.range(90.0, 150.0) as usize, rnd.range(90.0, 130.0) as usize);
@@ -341,19 +347,25 @@ pub fn burst(s: &Spec, n: usize, px: (f64, f64), flip: Flip, rnd: &mut Lcg) -> V
         .collect()
 }
 
+/// 別の欠陥とみなす、間の空き（mm）。
+const APART: f64 = 0.8;
+
 /// 近くにあるがくっついていない、2 つの別の欠陥（twin: 同じロールの傷のように見た目がそっくり）。→ 2 つと中心の差 mm（長さ方向に near の間）
 pub fn neighbors(twin: bool, near: (f64, f64), rnd: &mut Lcg) -> (Spec, Spec, (f64, f64)) {
     loop {
         let a = Spec::new(rnd);
         let b = if twin { a.copy(0.75, rnd) } else { Spec::new(rnd) };
-        let gap = (rnd.range(-1.0, 1.0) * if twin { 1.0 } else { 8.0 }, rnd.range(near.0, near.1));
-        // 中心を結ぶ線の上で、どちらの濃さも無い所が続けば離れている
-        let clear = |k: usize| {
-            let t = k as f64 / 200.0;
-            a.at(gap.0 * t, gap.1 * t).abs().max(b.at(gap.0 * (t - 1.0), gap.1 * (t - 1.0)).abs()) < 0.02
-        };
-        if (0..200).filter(|&k| clear(k)).count() as f64 / 200.0 * gap.0.hypot(gap.1) > 0.8 {
-            return (a, b, gap);
+        // 大きな欠陥ほど離れた所が要るので、置き場所を何度か試してから選び直す
+        for _ in 0..8 {
+            let gap = (rnd.range(-1.0, 1.0) * if twin { 1.0 } else { 8.0 }, rnd.range(near.0, near.1));
+            // 中心を結ぶ線の上で、どちらの濃さも無い所が続けば離れている
+            let clear = |k: usize| {
+                let t = k as f64 / 200.0;
+                a.at(gap.0 * t, gap.1 * t).abs().max(b.at(gap.0 * (t - 1.0), gap.1 * (t - 1.0)).abs()) < 0.02
+            };
+            if (0..200).filter(|&k| clear(k)).count() as f64 / 200.0 * gap.0.hypot(gap.1) > APART {
+                return (a, b, gap);
+            }
         }
     }
 }

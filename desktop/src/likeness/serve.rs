@@ -136,17 +136,21 @@ pub fn bursts(app: &App, lot: &str, g: &str) -> Result<Arc<Vec<Group>>, Reply> {
     let map = app.image_map(lot, g)?;
     let (rev, det) = (map.rev(), app.lotres(lot)?.dat("DETECT_INFO"));
     // 面ごとに、長さ方向の順へ。画像のある物だけ
-    let mut faces = BTreeMap::<i64, Vec<(usize, (f64, f64))>>::new();
+    let rule = burst::Rule::new(&app.cfg.v["duplicate_shots"]);
+    let mut faces = BTreeMap::<i64, Vec<(usize, burst::Spot)>>::new();
     for &i in rev.keys() {
-        faces.entry(face(&det, i)).or_default().push((i, (num(&det, i, "x_mm"), num(&det, i, "y_mm"))));
+        faces
+            .entry(face(&det, i))
+            .or_default()
+            .push((i, burst::Spot { at: (num(&det, i, "x_mm"), num(&det, i, "y_mm")), size: mm(&det, i) }));
     }
     let mut out: Vec<Group> = vec![];
     for items in faces.values_mut() {
-        items.sort_by(|a, b| a.1 .1.total_cmp(&b.1 .1).then(a.0.cmp(&b.0)));
+        items.sort_by(|a, b| a.1.at.1.total_cmp(&b.1.at.1).then(a.0.cmp(&b.0)));
         let mut close = BTreeSet::new();
         for i in 0..items.len() {
             let before = close.len();
-            close.extend(burst::near(items, i, |x| x.1));
+            close.extend(burst::near(items, i, &rule, |x| x.1));
             if close.len() > before || close.contains(&i) {
                 close.insert(i);
             }
@@ -166,8 +170,8 @@ pub fn bursts(app: &App, lot: &str, g: &str) -> Result<Arc<Vec<Group>>, Reply> {
         let others = more.iter().filter_map(|(i, k)| Some((looks.get(*k)?.as_deref()?, mm(&det, *i))));
         let ruler = Ruler::new(mine.chain(others));
         let frames: Vec<burst::Frame> =
-            (close.iter().zip(&seen)).map(|(x, s)| burst::Frame { at: x.1, seen: s.as_ref(), per: ruler.mid() }).collect();
-        out.extend(burst::groups(&frames).into_iter().map(|v| v.into_iter().map(|k| close[k].0).collect()));
+            (close.iter().zip(&seen)).map(|(x, s)| burst::Frame { spot: x.1, seen: s.as_ref(), per: ruler.mid() }).collect();
+        out.extend(burst::groups(&frames, &rule).into_iter().map(|v| v.into_iter().map(|k| close[k].0).collect()));
     }
     let out = Arc::new(out);
     if map.fin {

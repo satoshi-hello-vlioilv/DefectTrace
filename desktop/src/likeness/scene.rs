@@ -51,25 +51,37 @@ pub fn scene(r: &Raster) -> Option<(Option<Look>, Scene)> {
     }
     let f = found(r);
     let ink = f.as_ref().map_or_else(|| vec![0f32; gw * gh], |f| coarse(&f.all));
-    // 中央にいちばん近い升目から、つながる升目（ななめも）をたどる
-    let far = |i: usize| ((i % gw) as f64 + 0.5 - gw as f64 / 2.0).hypot((i / gw) as f64 + 0.5 - gh as f64 / 2.0);
-    let first = (0..gw * gh).filter(|&i| ink[i] > 0.0).min_by(|&a, &b| far(a).total_cmp(&far(b)));
-    let mut own = vec![0f32; gw * gh];
-    let mut stack: Vec<usize> = first.filter(|&i| far(i) <= AWAY * gw.max(gh) as f64).into_iter().collect();
-    while let Some(i) = stack.pop() {
-        if own[i] > 0.0 {
-            continue;
-        }
-        own[i] = ink[i];
-        let (x, y) = (i % gw, i / gw);
-        for v in y.saturating_sub(1)..(y + 2).min(gh) {
-            stack.extend((x.saturating_sub(1)..(x + 2).min(gw)).map(|u| v * gw + u).filter(|&j| ink[j] > 0.0 && own[j] == 0.0));
-        }
-    }
+    let own = f.as_ref().map_or_else(|| vec![0f32; gw * gh], |f| coarse(&middle(&f.all, r.w, r.h)));
     Some((f.map(|f| f.look), Scene { size: (r.w, r.h), cell, grid: (gw, gh), tone: tone.into(), ink: ink.into(), own: own.into() }))
 }
 
+/// 当の欠陥だけの濃さ: 中央にいちばん近い画素から、つながる画素（ななめも）をたどる。升目でたどると、すぐ隣の別の欠陥までつながる
+fn middle(all: &[f64], w: usize, h: usize) -> Vec<f64> {
+    let far = |i: usize| ((i % w) as f64 + 0.5 - w as f64 / 2.0).hypot((i / w) as f64 + 0.5 - h as f64 / 2.0);
+    let first = (0..w * h).filter(|&i| all[i] > 0.0).min_by(|&a, &b| far(a).total_cmp(&far(b)));
+    let mut own = vec![0f64; w * h];
+    let mut stack: Vec<usize> = first.filter(|&i| far(i) <= AWAY * w.max(h) as f64).into_iter().collect();
+    stack.iter().for_each(|&i| own[i] = all[i]);
+    while let Some(i) = stack.pop() {
+        let (x, y) = (i % w, i / w);
+        for v in y.saturating_sub(1)..(y + 2).min(h) {
+            for j in v * w + x.saturating_sub(1)..v * w + (x + 2).min(w) {
+                if own[j] == 0.0 && all[j] > 0.0 {
+                    own[j] = all[j];
+                    stack.push(j);
+                }
+            }
+        }
+    }
+    own
+}
+
 impl Scene {
+    /// 升目 1 つの辺（px）
+    pub fn step(&self) -> usize {
+        self.cell
+    }
+
     /// 相手を 1 升ずつずらして重ね、ok がずれ（px。横・縦）を見てよしとした所だけ結果を返す
     pub fn laps<'a>(&'a self, b: &'a Scene, ok: impl Fn(f64, f64) -> bool + 'a) -> impl Iterator<Item = Lap> + 'a {
         let ((aw, ah), (bw, bh)) = ((self.grid.0 as isize, self.grid.1 as isize), (b.grid.0 as isize, b.grid.1 as isize));
