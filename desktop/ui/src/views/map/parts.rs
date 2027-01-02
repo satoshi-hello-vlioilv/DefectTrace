@@ -51,12 +51,25 @@ pub fn image_of(key: &str, full: bool, who: EntityId, cx: &mut App) -> Option<Ar
 
 /// ロット lot（開いていなくてよい）の、まとまり g の画像 key（cab/name）。まだ無ければ読み始め、読めたら who を描き直す。
 pub fn image_in(lot: &str, g: &str, key: &str, full: bool, who: EntityId, cx: &mut App) -> Option<Arc<Image>> {
+    let (cab, name) = key.split_once('/').unwrap_or(("", key));
+    picture_in(lot, g, if full { "/img" } else { "/thumb" }, &[("cab", cab), ("name", name)], who, cx)
+}
+
+/// 開いているロットの、画像を返す問い合わせ path（ask: ロットとまとまりの他の条件）の絵。取り置きと待ち方は画像と同じ。
+pub fn picture_of(path: &'static str, ask: &[(&str, &str)], who: EntityId, cx: &mut App) -> Option<Arc<Image>> {
+    let m = model(cx).read(cx);
+    let (Some(lot), g) = (m.lot.clone(), m.group.clone().unwrap_or_else(|| "img".into())) else { return None };
+    picture_in(&lot.path, &g, path, ask, who, cx)
+}
+
+fn picture_in(lot: &str, g: &str, path: &'static str, ask: &[(&str, &str)], who: EntityId, cx: &mut App) -> Option<Arc<Image>> {
     if !cx.has_global::<Thumbs>() {
         cx.set_global(Thumbs::default());
     }
     let t = cx.global_mut::<Thumbs>();
     t.touch(lot);
-    let k = format!("{lot}|{g}|{}|{key}", if full { "img" } else { "thumb" });
+    let query = crate::api::q(&[&[("lot", lot), ("g", g)], ask].concat());
+    let k = format!("{lot}|{path}|{query}");
     if let Some(v) = t.got.get(&k) {
         if v.is_none() {
             let w = t.wait.entry(k).or_default();
@@ -68,9 +81,7 @@ pub fn image_in(lot: &str, g: &str, key: &str, full: bool, who: EntityId, cx: &m
     }
     t.got.insert(k.clone(), None);
     t.wait.insert(k.clone(), vec![who]);
-    let (cab, name) = key.split_once('/').unwrap_or(("", key));
-    let query = crate::api::q(&[("lot", lot), ("g", g), ("cab", cab), ("name", name)]);
-    let task = api(cx).image(cx, if full { "/img" } else { "/thumb" }, query);
+    let task = api(cx).image(cx, path, query);
     cx.spawn(async move |cx| {
         let r = task.await.ok();
         cx.update(|cx| {

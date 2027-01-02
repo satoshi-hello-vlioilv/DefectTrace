@@ -48,6 +48,8 @@ pub mod col {
     pub const POP_LINE: u32 = 0x9fb3cc;
     /// 一覧の行に指を乗せたとき
     pub const ROW_HOVER: u32 = 0xf3f6fa;
+    /// 選んだ行（pal::ACCBG）の上の灰色の字（pal::SUB では薄い）
+    pub const SUB_ON: u32 = 0x55606d;
     /// 比較の窓（暗い地・帯・字）
     pub const PV_BG: u32 = 0x111317;
     pub const PV_DELTA: u32 = 0x1b2230;

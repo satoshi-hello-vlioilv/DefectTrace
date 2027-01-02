@@ -3,6 +3,7 @@
 //! 各部は GPUI の Entity。作るのは shell（`Views::build`）で、どの部からも `views(cx).viewer` のように取れる
 //! （たとえば画像一覧がダブルクリックで拡大の窓を開く）。開いているロットの状態は `crate::model::model(cx)`。
 
+pub mod alike;
 pub mod calc;
 pub mod classify;
 pub mod compare;
@@ -14,6 +15,7 @@ pub mod layout;
 pub mod lotnav;
 pub mod lottable;
 pub mod map;
+pub mod once;
 pub mod pairs;
 pub mod pins;
 pub mod pitch;
@@ -123,6 +125,7 @@ pub fn all_scenes() -> Vec<Scene> {
         viewer::scenes(),
         map::scenes(),
         pairs::scenes(),
+        once::scenes(),
         pitch::scenes(),
         compare::scenes(),
         lotnav::scenes(),

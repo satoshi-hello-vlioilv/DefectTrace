@@ -13,7 +13,7 @@
 //!
 //! `--sweep` で、撮影の場面を全部なめる（何も起きない画面・印のおかしい画面を探す）。
 //!
-//! `--only 名前,名前` で画面を絞る（通しだけなら `--only flows`）。`--part 1/4` で 4 つに分けて並べて流す。
+//! `--only 名前,名前` で画面を絞る（`--sweep` は場面の名前。通しだけなら `--only flows`）。`--part 1/4` で 4 つに分けて並べて流す。
 
 use super::*;
 use dt_ui::model::Mode;
@@ -134,14 +134,8 @@ fn moved(a: &image::RgbaImage, b: &image::RgbaImage) -> usize {
 }
 
 /// 試験のロットを開き、場面まで進めた窓。場面が無ければ None。
-fn open(
-    backend: &Arc<dyn dt_ui::Backend>,
-    lot: &std::path::Path,
-    home: &std::path::Path,
-    font: &str,
-    i: usize,
-    scene: &str,
-) -> Option<(HeadlessAppContext, AnyWindowHandle)> {
+fn open(beds: &Beds, font: &str, i: usize, scene: &str) -> Option<(HeadlessAppContext, AnyWindowHandle)> {
+    let Bed { backend, home, lot } = beds.of(scene);
     let scenes = dt_ui::views::all_scenes();
     let (mut cx, win) = probe_window(backend.clone(), home.join(format!("ui-prefs-keys-{i}.json")), font);
     let l = Lot::from_path(&lot.to_string_lossy(), "LS3");
@@ -221,6 +215,38 @@ const FLOWS: &[Flow] = &[
         steps: &[K("right"), K("right"), K("right"), K("down"), K("down")],
         want: "3 段目の 4 列目（12 枚目）",
         ok: |cx, _| state(cx).cur == Some(11),
+    },
+    Flow {
+        name: "Space で続きの画像を出し、→ で隣の続きへ",
+        scene: "match-once",
+        steps: &[K("space"), K("right")],
+        want: "続きを出し、次の 1 枚を選んでいる",
+        ok: |cx, s| {
+            let m = model(cx).read(cx);
+            let (a, b) = (s.cur.map(|i| m.items[i].mkey()), m.current().map(|i| i.mkey()));
+            a != b && a.zip(b).is_some_and(|(a, b)| !m.once.folded(&a) && m.once.group(&a) == m.once.group(&b))
+        },
+    },
+    Flow {
+        name: "並べ替えても、続きは代表のすぐ後ろに並ぶ",
+        scene: "match-once-sort",
+        steps: &[K("right"), K("right"), K("right")],
+        want: "3 つ進んでも同じ欠陥の 4 枚目",
+        ok: |cx, s| {
+            let m = model(cx).read(cx);
+            let (a, b) = (s.cur.map(|i| m.items[i].mkey()), m.current().map(|i| i.mkey()));
+            a.zip(b).is_some_and(|(a, b)| m.once.nth(&a) == 1 && m.once.nth(&b) == 4 && m.once.group(&a) == m.once.group(&b))
+        },
+    },
+    Flow {
+        name: "Space をもう一度押すと、たたむ",
+        scene: "match-once-open",
+        steps: &[K("space")],
+        want: "代表を選んだまま、続きが隠れる",
+        ok: |cx, s| {
+            let m = model(cx).read(cx);
+            m.cur == s.cur && m.current().is_some_and(|i| m.once.folded(&i.mkey()))
+        },
     },
     Flow {
         name: "End は最後の画像・その先へは行かない",
@@ -477,21 +503,13 @@ const FLOWS: &[Flow] = &[
 ];
 
 /// 通しを流す（part/parts で分ける）。全部通れば true。
-fn flows(
-    backend: &Arc<dyn dt_ui::Backend>,
-    lot: &std::path::Path,
-    home: &std::path::Path,
-    font: &str,
-    part: usize,
-    parts: usize,
-    only: &Option<Vec<String>>,
-) -> bool {
+fn flows(beds: &Beds, font: &str, part: usize, parts: usize, only: &Option<Vec<String>>) -> bool {
     let (mut ok, mut all, mut bad) = (0, 0, 0);
     for (i, f) in FLOWS.iter().enumerate() {
         if i % parts != part - 1 || only.as_ref().is_some_and(|o| !o.iter().any(|x| x == "flows")) {
             continue;
         }
-        let Some((mut cx, win)) = open(backend, lot, home, font, 100 + i, f.scene) else {
+        let Some((mut cx, win)) = open(beds, font, 100 + i, f.scene) else {
             println!("| 通し: {} | 場面がありません |", f.name);
             all += 1;
             continue;
@@ -517,11 +535,14 @@ fn flows(
 const NOTHING: [&str; 2] = ["splash-fail", "view-pairs"];
 
 /// 撮影の場面を全部なめて、矢印を押しても何も起きない画面・印のおかしい画面・裏の画像が動く画面を探す（測る画面の足し忘れを見つける）。
-fn sweep(backend: &Arc<dyn dt_ui::Backend>, lot: &std::path::Path, home: &std::path::Path, font: &str, part: usize, parts: usize) -> bool {
+fn sweep(beds: &Beds, font: &str, only: Option<&[String]>, part: usize, parts: usize) -> bool {
     let (mut n, mut dead) = (0, 0);
     let names: Vec<&str> = dt_ui::views::all_scenes().iter().map(|s| s.name).collect();
     for (i, scene) in names.iter().enumerate().filter(|(i, _)| i % parts == part - 1) {
-        let Some((mut cx, win)) = open(backend, lot, home, font, 1000 + i, scene) else { continue };
+        if only.is_some_and(|o| !o.iter().any(|x| x == scene)) {
+            continue;
+        }
+        let Some((mut cx, win)) = open(beds, font, 1000 + i, scene) else { continue };
         pump(&mut cx, Duration::from_millis(400), &|_| false);
         let cur = |cx: &mut HeadlessAppContext| {
             cx.update(|cx| (model(cx).read(cx).cur, model(cx).read(cx).mode == Mode::Images, dt_ui::keys::modal_open()))
@@ -551,7 +572,7 @@ fn sweep(backend: &Arc<dyn dt_ui::Backend>, lot: &std::path::Path, home: &std::p
     dead == 0
 }
 
-pub fn run(backend: &Arc<dyn dt_ui::Backend>, lot: &std::path::Path, home: &std::path::Path, out: &std::path::Path, font: &str) -> bool {
+pub fn run(beds: &Beds, out: &std::path::Path, font: &str) -> bool {
     let args: Vec<String> = std::env::args().collect();
     let arg = |n: &str| args.iter().position(|a| a == n).and_then(|i| args.get(i + 1)).cloned();
     let only: Option<Vec<String>> = arg("--only").map(|s| s.split(',').map(str::to_string).collect());
@@ -561,7 +582,7 @@ pub fn run(backend: &Arc<dyn dt_ui::Backend>, lot: &std::path::Path, home: &std:
     // 好きなキーを流して 1 枚撮る
     if let Some(keys) = arg("--keys").map(|k| &*k.leak()) {
         let scene = arg("--scene").unwrap_or_else(|| "lot".into());
-        let Some((mut cx, win)) = open(backend, lot, home, font, 900, &scene) else {
+        let Some((mut cx, win)) = open(beds, font, 900, &scene) else {
             eprintln!("場面 {scene} がありません");
             return false;
         };
@@ -581,14 +602,14 @@ pub fn run(backend: &Arc<dyn dt_ui::Backend>, lot: &std::path::Path, home: &std:
         return true;
     }
     if args.iter().any(|a| a == "--sweep") {
-        return sweep(backend, lot, home, font, part, parts);
+        return sweep(beds, font, only.as_deref(), part, parts);
     }
     let (mut hit, mut all, mut back, mut backs, mut hidden, mut bad) = (0, 0, 0, 0, 0, 0);
     for (i, &(name, scene, at, keys)) in CASES.iter().enumerate() {
         if i % parts != part - 1 || only.as_ref().is_some_and(|o| !o.iter().any(|x| x == scene || x == name)) {
             continue;
         }
-        let Some((mut cx, win)) = open(backend, lot, home, font, i, scene) else {
+        let Some((mut cx, win)) = open(beds, font, i, scene) else {
             println!("| {name} | 場面 {scene} がありません |");
             continue;
         };
@@ -645,6 +666,6 @@ pub fn run(backend: &Arc<dyn dt_ui::Backend>, lot: &std::path::Path, home: &std:
         println!("| {name} | {} |{}", line.join(" / "), faults(&mut bad));
     }
     println!("合計: 効いた {hit}/{all}・戻る {back}/{backs}・裏で動いた {hidden}・印のおかしい所 {bad}");
-    let good = flows(backend, lot, home, font, part, parts, &only);
+    let good = flows(beds, font, part, parts, &only);
     good && hit == all && back == backs && hidden == 0 && bad == 0
 }

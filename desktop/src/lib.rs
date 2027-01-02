@@ -22,6 +22,7 @@ pub mod housekeep;
 pub mod images;
 pub mod install;
 pub mod keep;
+pub mod likeness;
 pub mod locate;
 pub mod lot;
 pub mod lotdsp;

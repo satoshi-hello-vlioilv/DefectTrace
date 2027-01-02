@@ -94,9 +94,14 @@ pub(super) fn gather(app: &App, b: &Value, lot: &str, res: &LotRes, opts: &Opts,
     let g = b["g"].as_str().filter(|g| !g.is_empty()).unwrap_or("img");
     let base = format!("lot={}&g={}", crate::app::quote(lot), crate::app::quote(g));
     let cond = |k: &str| b[k].as_str().filter(|s| !s.is_empty()).map(|s| format!("{base}&{s}")).unwrap_or_else(|| base.clone());
+    let one = b["pairs"].as_str().is_some_and(|q| q.split('&').any(|x| x == "one=1"));
     let mut how = "選んだ画像".to_string();
     if picks.is_empty() {
-        *picks = pick(app, lot, g, res, &at, &order, opts.per_page.min(MAX_IMAGES))?;
+        // 1 つの欠陥が何枚にも写っていれば、代表の 1 枚だけから選ぶ（似た絵で埋めない）
+        let joined = if one { crate::likeness::bursts(app, lot, g)? } else { Default::default() };
+        let rest: HashSet<usize> = joined.iter().flat_map(|v| v[1..].iter().copied()).collect();
+        let lone: Vec<_> = at.iter().filter(|d| !rest.contains(&d.i)).cloned().collect();
+        *picks = pick(app, lot, g, res, &lone, &order, opts.per_page.min(MAX_IMAGES))?;
         how = "所見のある画像・分類ごとに面積の大きい欠陥".into();
     }
     picks.truncate(MAX_IMAGES);

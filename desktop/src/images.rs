@@ -884,6 +884,37 @@ impl JobRef<'_> {
     pub fn original(&self, g: &str, stem: &str, name: &str) -> Result<(String, Vec<u8>), String> {
         self.images.original(self.job, g, stem, name)
     }
+    /// 画像を何枚もほどいて f に渡す（keys: "塊/名前"。答えも同じ並び。読めない画像は None）。
+    /// 塊ごとに 1 つの作業者へ割り振る（同じ CAB を何度も展開しない）
+    pub fn each<T: Send>(&self, g: &str, keys: &[&str], f: impl Fn(&crate::thumb::Raster) -> T + Sync) -> Vec<Option<T>> {
+        let mut units: BTreeMap<&str, Vec<(usize, &str)>> = BTreeMap::new();
+        for (i, k) in keys.iter().enumerate() {
+            if let Some((stem, name)) = k.split_once('/') {
+                units.entry(stem).or_default().push((i, name));
+            }
+        }
+        let units: Vec<_> = units.into_iter().collect();
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let workers = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(1, 8).min(units.len());
+        let mut out: Vec<Option<T>> = (0..keys.len()).map(|_| None).collect();
+        std::thread::scope(|sc| {
+            let work = || {
+                let mut got = vec![];
+                while let Some((stem, names)) = units.get(next.fetch_add(1, Ordering::SeqCst)) {
+                    for (i, name) in names {
+                        let r = self.original(g, stem, name).ok().and_then(|(_, b)| crate::thumb::decode(&b).ok());
+                        got.push((*i, r.map(|r| f(&r))));
+                    }
+                }
+                got
+            };
+            let hs: Vec<_> = (0..workers).map(|_| sc.spawn(work)).collect();
+            for (i, t) in hs.into_iter().flat_map(|h| h.join().unwrap_or_default()) {
+                out[i] = t;
+            }
+        });
+        out
+    }
     pub fn image_head(&self, g: &str, stem: &str, name: &str) -> (i64, i64, i64) {
         self.images.image_head(self.job, g, stem, name)
     }

@@ -18,6 +18,8 @@
 mod ahead;
 #[path = "probes/keys.rs"]
 mod keys;
+#[path = "probes/looks.rs"]
+mod looks;
 #[path = "probes/scroll.rs"]
 mod scroll;
 #[path = "probes/stage.rs"]
@@ -26,6 +28,7 @@ mod stage;
 use dt_core::app::App as Core;
 use dt_ui::model::{model, Lot};
 use gpui::{point, px, size, AnyWindowHandle, HeadlessAppContext, Modifiers, MouseButton, Pixels, PlatformInput, Point};
+use looks::prepare_looks;
 use stage::{prepare, ShootBackend, FAKE};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -34,6 +37,28 @@ use std::time::{Duration, Instant};
 fn parse_size(s: &str) -> Option<(f32, f32)> {
     let (w, h) = s.split_once('x')?;
     Some((w.parse().ok()?, h.parse().ok()?))
+}
+
+/// この字で始まる場面は、画像の一致率の見本のロット（looks::prepare_looks）で撮る。
+const LOOKS: &str = "match-";
+
+/// 場面を出す土台（中身・設定の置き場・開くロット）。
+struct Bed {
+    backend: Arc<dyn dt_ui::Backend>,
+    home: PathBuf,
+    lot: PathBuf,
+}
+
+/// 場面ごとの土台: 一致率の場面（match-）は、本物らしい画像の入った別のロットで出す。
+struct Beds {
+    plain: Bed,
+    looks: Option<Bed>,
+}
+
+impl Beds {
+    fn of(&self, scene: &str) -> &Bed {
+        self.looks.as_ref().filter(|_| scene.starts_with(LOOKS)).unwrap_or(&self.plain)
+    }
 }
 
 /// 撮る場面（名前・動かす物・待つ ms・ロットを開くか）。
@@ -180,18 +205,25 @@ fn main() {
     let probe = arg("--probe");
     std::fs::create_dir_all(&out).expect("出力フォルダを作れません");
     let work = std::env::temp_dir().join(format!("dt-shoot-{}", std::process::id()));
-    let (cfg, home, lot) = prepare(&work);
     let program = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("program");
-    let core = Core::new(cfg, Some(program.clone()));
     let version = dt_core::update::program_version(&program).unwrap_or_else(|| "dev".into());
-    let backend: Arc<dyn dt_ui::Backend> =
-        Arc::new(ShootBackend { core: core.clone(), fake: serde_json::from_str(FAKE).unwrap(), version });
+    let bed = |(cfg, home, lot): (_, PathBuf, PathBuf)| {
+        let core = Core::new(cfg, Some(program.clone()));
+        let b = ShootBackend { core: core.clone(), fake: serde_json::from_str(FAKE).unwrap(), version: version.clone() };
+        (core, Bed { backend: Arc::new(b), home, lot })
+    };
+    let (core, plain) = bed(prepare(&work));
+    let mut beds = Beds { plain, looks: None };
+    let add_looks = |beds: &mut Beds| beds.looks = Some(bed(prepare_looks(&work.join("looks"))).1);
 
     let font = std::env::var("DT_UI_FONT").unwrap_or_else(|_| "IPAPGothic".into());
     let bench = match probe.as_deref() {
-        Some("scroll") => Some(scroll::run(&core, &home, &work, &out, &font)),
-        Some("ahead") => Some(ahead::run(&core, &home, &work, &out, &font)),
-        Some("keys") => Some(keys::run(&backend, &lot, &home, &out, &font)),
+        Some("scroll") => Some(scroll::run(&core, &beds.plain.home, &work, &out, &font)),
+        Some("ahead") => Some(ahead::run(&core, &beds.plain.home, &work, &out, &font)),
+        Some("keys") => {
+            add_looks(&mut beds);
+            Some(keys::run(&beds, &out, &font))
+        }
         _ => None,
     };
     if let Some(ok) = bench {
@@ -200,11 +232,16 @@ fn main() {
     }
     let mut scenes: Vec<Shot> = vec![("start", None, 300, false), ("lot", None, 300, true)];
     scenes.extend(dt_ui::views::all_scenes().into_iter().map(|s| (s.name, Some(s.run), s.settle_ms, true)));
+    let wanted = |name: &str| want.as_ref().is_none_or(|w| w.iter().any(|x| x == name));
+    if scenes.iter().any(|s| s.0.starts_with(LOOKS) && wanted(s.0)) {
+        add_looks(&mut beds);
+    }
     let mut failed = 0;
     for (name, run, settle, open) in scenes {
-        if want.as_ref().is_some_and(|w| !w.iter().any(|x| x == name)) {
+        if !wanted(name) {
             continue;
         }
+        let Bed { backend, home, lot } = beds.of(name);
         for &(w, h) in &sizes {
             let ts = Arc::new(gpui_wgpu::CosmicTextSystem::new(&font));
             let mut cx = HeadlessAppContext::with_platform(ts, Arc::new(dt_ui::Assets), gpui_platform::current_headless_renderer);

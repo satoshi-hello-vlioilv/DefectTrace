@@ -397,12 +397,12 @@ pub fn picker(room: f32, window: &mut Window, cx: &mut App) -> Option<Div> {
         return None;
     }
     let m = model(cx).read(cx);
-    let (shown, total) = (m.shown_count(), m.items.len());
+    let (shown, total, unit) = m.found();
     let ready = m.lot.is_some() && fctx(cx).is_some();
     let on = !chips(cx).is_empty();
-    // とても狭い段では「枚」を省く
+    // とても狭い段では「枚」「件」を省く
     let (word, tiny) = (room >= 560., room < 500.);
-    let unit = if tiny { "" } else { " 枚" };
+    let unit = if tiny { String::new() } else { format!(" {unit}") };
     let count = match (ready, on) {
         (false, _) => String::new(),
         (_, true) => format!("{shown}/{total}{unit} "),
@@ -413,7 +413,7 @@ pub fn picker(room: f32, window: &mut Window, cx: &mut App) -> Option<Div> {
     let btn = fbtn("fPick", format!("⚲ {}{count}▾", if word { "絞り込み " } else { "" }))
         .px(u(if room >= crate::views::topbar::ROOMY { 8. } else { 5. }))
         .when(on, |d| d.border_color(rgb(pal::ACC)).font_weight(FontWeight::BOLD))
-        .tooltip(tip("絞り込み: 登録した条件を選んで重ねる（枚数は 表示中 / ロットの全部）"))
+        .tooltip(tip("絞り込み: 登録した条件を選んで重ねる（数は 表示中 / ロットの全部）"))
         .on_click(move |_, _, cx| fw1.update(cx, |w, cx| w.toggle_pick(cx)));
     let make = ready.then(|| {
         fbtn("fOpen", if room >= 900. { "＋ 条件" } else { "＋" })

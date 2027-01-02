@@ -315,7 +315,8 @@ pub fn load(p: &Path, what: &'static str, by: By, ok: Shape) -> Loaded {
         By::Hand => (p.to_path_buf(), false),
         By::App if !broken => (p.to_path_buf(), false),
         _ => {
-            let to = dir.join(format!("{name}.broken-{}", chrono::Local::now().format("%Y%m%d-%H%M%S%3f")));
+            // マイクロ秒まで付ける（ミリ秒だと、続けて壊れたときに前の物を上書きする）
+            let to = dir.join(format!("{name}.broken-{}", chrono::Local::now().format("%Y%m%d-%H%M%S%6f")));
             let moved = std::fs::create_dir_all(&dir).is_ok() && rename_patiently(p, &to).is_ok();
             trim_broken(&dir, &name);
             if let (true, Some(v)) = (moved, &value) {

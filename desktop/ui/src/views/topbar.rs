@@ -13,7 +13,7 @@ use crate::theme::{fs, pal, u};
 use crate::views::filters::{self, fbtn};
 use crate::views::grid::{print_shown_button, sort_seg, summary_button};
 use crate::views::layout::layout_state;
-use crate::views::{classify, info, lotnav, pins, views, Scene};
+use crate::views::{classify, info, lotnav, once, pins, views, Scene};
 use crate::widgets::{dismiss, float_below, hint, measure, seg, seg_btn, tip, Face, Ruler};
 use gpui::prelude::*;
 use gpui::{div, px, rgb, AnyElement, App, Context, Div, SharedString, Stateful, Subscription, Window};
@@ -193,6 +193,7 @@ impl Render for TopBar {
                     .children(Self::group_seg(pad, cx))
                     .children(filters::picker(self.w.get(), window, cx))
                     .child(div().flex_1())
+                    .children(once::switch(cx))
                     .child(paper),
             )
             .children(narrowed)

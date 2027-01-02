@@ -46,6 +46,10 @@ pub struct CardData<'a> {
     pub value: Option<String>,
     /// 所見の札（値の枠の見出しの右。欠陥の写った画像には重ねない）
     pub note: Option<AnyElement>,
+    /// 重複検出の札（同じ所の左）と、続きの画像を重ねてたたんでいるか・続きの画像の仲間か
+    pub once: Option<AnyElement>,
+    pub stacked: bool,
+    pub mate: bool,
 }
 
 /// カードの選び（版 4.14 の .th.sel: カードの外の 3px の縁〈枠の幅を取らない〉）。
@@ -70,9 +74,9 @@ pub fn height(ts: f32, lines: usize) -> f32 {
 }
 
 /// 字の枠（fieldset と legend）: 線の上に見出しを重ねる。
-/// GPUI は枠の線を中身の後に描くので、見出しは枠の子ではなく後の兄弟にして線を隠す。
-fn fieldset(line: Hsla, legend: impl IntoElement, end: Option<AnyElement>, body: impl IntoElement) -> Div {
-    let plate = || div().px(u(4.)).bg(rgb(pal::CARD)).text_size(u(fs::SM)).line_height(u(18.)).whitespace_nowrap();
+/// GPUI は枠の線を中身の後に描くので、見出しは枠の子ではなく後の兄弟にして線を隠す（ground: カードの地の色）。
+fn fieldset(line: Hsla, ground: u32, legend: impl IntoElement, end: Option<AnyElement>, body: impl IntoElement) -> Div {
+    let plate = || div().px(u(4.)).bg(rgb(ground)).text_size(u(fs::SM)).line_height(u(18.)).whitespace_nowrap();
     div()
         .relative()
         .pt(u(9.))
@@ -102,6 +106,8 @@ fn cell_text(c: &Value, det: &Value, i: usize, cx: &App) -> String {
 /// カードの中身（枠の外の大きさ・選んだ印・ドラッグ・押す は一覧が足す）。
 pub fn card(d: CardData, group: SharedString, on_pairs: Option<AnyElement>, cx: &App) -> Div {
     let it = d.item;
+    // 続けて並べている同じ欠陥の画像は、淡い青の地でつなぐ
+    let ground = if d.mate { pal::ACCBG } else { pal::CARD };
     let side = d.det.and_then(|m| m["scolor"].as_str()).and_then(css_color).unwrap_or(rgb(col::NO_SIDE).into());
     let head: SharedString = match d.det.filter(|m| !m["no"].is_null()) {
         Some(m) => format!("欠陥No:{}", key_of(&m["no"])).into(),
@@ -113,11 +119,16 @@ pub fn card(d: CardData, group: SharedString, on_pairs: Option<AnyElement>, cx: 
     let picture = div().flex().justify_center().child(
         div()
             .size(px(d.ts))
+            .flex()
             .flex_none()
+            .overflow_hidden()
             .bg(rgb(col::IMG_BG))
             .children(d.thumb.map(|t| gpui::img(t).size_full().object_fit(ObjectFit::Contain))),
     );
-    let note = d.note;
+    let note = match (d.once, d.note) {
+        (None, n) => n,
+        (o, n) => Some(div().flex().gap(u(4.)).children(o).children(n).into_any_element()),
+    };
     let meta = match d.det {
         Some(m) => {
             let kc = m["kcolor"].as_str().and_then(css_color).unwrap_or(rgb(pal::TXT).into());
@@ -145,11 +156,11 @@ pub fn card(d: CardData, group: SharedString, on_pairs: Option<AnyElement>, cx: 
                     )
                     .child(div().flex_none().font_family(mono_font()).whitespace_nowrap().child(cell_text(c, m, i, cx)))
             });
-            fieldset(side, legend, note, div().flex().flex_col().children(rows))
+            fieldset(side, ground, legend, note, div().flex().flex_col().children(rows))
         }
         // 対応付けの前も、項目が入る高さの枠を先に出す（値が付いても枠が動かない）
-        None if !d.linked => fieldset(side, div().text_color(rgb(pal::SUB)).child("…"), note, div().h(u(LINE_H * d.lines as f32))),
-        None => fieldset(side, div().text_color(rgb(pal::SUB)).child("欠陥データなし"), note, div()),
+        None if !d.linked => fieldset(side, ground, div().text_color(rgb(pal::SUB)).child("…"), note, div().h(u(LINE_H * d.lines as f32))),
+        None => fieldset(side, ground, div().text_color(rgb(pal::SUB)).child("欠陥データなし"), note, div()),
     };
     // 下の札: ■ 面（面の色・字）・転写候補 n（押すと転写候補の見方へ）／ファイル名
     let face = d.det.map(|m| {
@@ -183,14 +194,32 @@ pub fn card(d: CardData, group: SharedString, on_pairs: Option<AnyElement>, cx: 
         .flex_none()
         .p(u(2.))
         .rounded(u(3.))
-        .bg(rgb(pal::CARD))
+        .bg(rgb(ground))
         .cursor_pointer()
-        .child(fieldset(side, head, None, picture))
+        // 続きの画像をたたんでいるカードは、紙を重ねた形に（右下へずらした 2 枚）
+        .children(d.stacked.then(|| sheet(8.)))
+        .children(d.stacked.then(|| sheet(5.)))
+        .children(d.stacked.then(|| div().absolute().inset_0().rounded(u(3.)).bg(rgb(pal::CARD))))
+        .child(fieldset(side, ground, head, None, picture))
         .child(meta)
         .child(div().flex_1())
         .child(foot)
         .children(d.tag.map(|t| div().absolute().top(u(4.)).right(u(8.)).child(t)))
         .child(ring(d.selected, group))
+}
+
+/// 重ねた紙 1 枚（by px だけ右下へずらす）。
+fn sheet(by: f32) -> Div {
+    div()
+        .absolute()
+        .top(px(by))
+        .left(px(by))
+        .right(px(-by))
+        .bottom(px(-by))
+        .rounded(u(3.))
+        .border_1()
+        .border_color(rgb(pal::SUB))
+        .bg(rgb(pal::LINE))
 }
 
 /// カードの外の縁（outline: 3px・カードから 1px 離す。指を乗せると淡い青）。group はカードの group の名前。

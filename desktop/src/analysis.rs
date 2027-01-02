@@ -28,6 +28,29 @@ fn base(d: &Dat, res: &LotRes, i: usize, x: f64, y: f64, rev: &HashMap<usize, St
            "kind": g("kindID").to_json(), "kname": k.name, "kmark": k.mark, "kcolor": k.color, "img": rev.get(&i)})
 }
 
+/// 連写（1 つの欠陥が続けて何枚にも写った物）のまとめ方。まとめないときは空。
+#[derive(Debug, Default)]
+pub struct Joined {
+    /// 代表でない欠陥（数えない）・代表 → 写った枚数
+    rest: std::collections::HashSet<usize>,
+    shots: HashMap<usize, usize>,
+}
+
+impl Joined {
+    /// groups: 組（代表が先頭）
+    pub fn new(groups: &[Vec<usize>]) -> Joined {
+        let rest = groups.iter().flat_map(|v| v.iter().skip(1).copied()).collect();
+        Joined { rest, shots: groups.iter().filter_map(|v| Some((*v.first()?, v.len()))).collect() }
+    }
+
+    /// 欠陥 1 つの答えに、写った枚数を添える（1 枚だけの物には付けない）
+    fn tag(&self, i: usize, j: &mut Value) {
+        if let Some(n) = self.shots.get(&i) {
+            j["shots"] = json!(n);
+        }
+    }
+}
+
 fn is_defect(d: &Dat, r: &crate::dat::Rec) -> bool {
     d.get(r, "type").map(|t| t.int() == Some(1)).unwrap_or(true)
 }
@@ -37,14 +60,14 @@ fn sub(d: &Dat, r: &crate::dat::Rec, a: &str, b: &str) -> Option<f64> {
 }
 
 /// 表と裏の組（幅方向位置の差が tol mm 以内・長さの差が maxdy m 以内）。rev: 欠陥の番号 → 画像（"cab/name"）。
-pub fn pairs(res: &LotRes, rev: &HashMap<usize, String>, tol: f64, maxdy: Option<f64>, mirror: bool) -> Value {
+pub fn pairs(res: &LotRes, rev: &HashMap<usize, String>, tol: f64, maxdy: Option<f64>, mirror: bool, one: &Joined) -> Value {
     let det = res.dat("DETECT_INFO");
     let sides = res.sides();
     let fg = sides.iter().find(|(_, s)| s.name.contains('表')).map(|(i, _)| *i).unwrap_or(1);
     let bg = sides.iter().find(|(_, s)| s.name.contains('裏')).map(|(i, _)| *i).unwrap_or(0);
     let (mut defects, mut f, mut b) = (vec![], vec![], vec![]);
     for (i, r) in det.records.iter().enumerate() {
-        if !is_defect(&det, r) {
+        if !is_defect(&det, r) || one.rest.contains(&i) {
             continue;
         }
         let Some(x) = sub(&det, r, "x_mm", "base_x") else { continue };
@@ -55,6 +78,7 @@ pub fn pairs(res: &LotRes, rev: &HashMap<usize, String>, tol: f64, maxdy: Option
             Some(w) if w != 0.0 => json!(round_to(w, 2)),
             _ => Value::Null,
         };
+        one.tag(i, &mut j);
         let group = det.get(r, "group").and_then(V::int);
         let d = Defect { i, side: String::new(), group, x: round_to(x, 2), y, w: j["w"].as_f64(), json: j };
         defects.push(d.json.clone());
@@ -200,16 +224,17 @@ pub fn find_pitches<'a>(items: &'a [Defect], c: PitchCond, cap: usize) -> Vec<Ch
 }
 
 /// ピッチ候補（画面の答え）。
-pub fn pitch(res: &LotRes, rev: &HashMap<usize, String>, c: PitchCond) -> Value {
+pub fn pitch(res: &LotRes, rev: &HashMap<usize, String>, c: PitchCond, one: &Joined) -> Value {
     let det = res.dat("DETECT_INFO");
     let mut items = vec![];
     for (i, r) in det.records.iter().enumerate() {
-        if !is_defect(&det, r) {
+        if !is_defect(&det, r) || one.rest.contains(&i) {
             continue;
         }
         let (Some(x), Some(y)) = (sub(&det, r, "x_mm", "base_x"), det.get(r, "y_mm").and_then(V::num)) else { continue };
         let y = round_to(y / 1000.0, 4);
-        let j = base(&det, res, i, x, y, rev);
+        let mut j = base(&det, res, i, x, y, rev);
+        one.tag(i, &mut j);
         let group = det.get(r, "group");
         items.push(Defect {
             i,
