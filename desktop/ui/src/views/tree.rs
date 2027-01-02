@@ -8,6 +8,7 @@
 //! ロット表の窓では、押した節を開いて表の範囲にする（今の範囲の節を押したときだけ畳む）。画像の窓では開く・畳むだけ。
 //! 数万のロットでも止まらないよう、見えている行だけを描く（uniform_list）。
 
+pub(crate) mod bars;
 mod find;
 mod watch;
 
@@ -233,6 +234,8 @@ pub struct TreeView {
     typed: String,
     /// 新着の見張り・前後の送り（watch.rs）
     watch: watch::Watch,
+    /// 行のデータバー（bars.rs）
+    bar: bars::Bars,
 }
 
 /// 木の行を少なくともこの高さは見せる（一覧の置き場を開いても、選んだロットの前後が隠れない。行〈20px〉6 つ分と上下の余白 4px）。
@@ -288,6 +291,7 @@ impl TreeView {
             reveal_to: None,
             typed: String::new(),
             watch: Default::default(),
+            bar: Self::load_bar(cx),
         };
         // 印・所見が変わったら、行の札を描き直す
         cx.observe(&marks(cx), |_, _, cx| cx.notify()).detach();
@@ -725,7 +729,8 @@ impl TreeView {
                 // 「表の範囲」の札が付く行は狭い
                 let rest = tags.split_off(tags.len().min(if is_scope { 2 } else { 4 }));
                 // 4 つ並ぶときは、行の判と同じ 1 字にする（要注意の札を押し出さない）
-                let short = tags.len() > 3;
+                let compact = self.barred();
+                let short = compact || tags.len() > 3;
                 let hidden = rest.len();
                 let more: String = rest.iter().map(|t| format!("\n{} {}", t.1, t.0)).collect();
                 let cnt = (!all.is_empty() || hints > 0).then(|| {
@@ -755,6 +760,7 @@ impl TreeView {
                             let id = SharedString::from(format!("d-{w}-{i}"));
                             let d = div().id(id.clone());
                             let name = if short || w == "要注意" { name } else { w };
+                            let sep = if compact { "" } else { " " };
                             // 押すと、その言葉のロットだけに絞る。絞っている札は塗って × を付け、ほかの札は灰色の線だけにする
                             let on = f == w;
                             d.cursor_pointer()
@@ -770,8 +776,10 @@ impl TreeView {
                                     me.press_word(w, Some(i), win, cx)
                                 }))
                                 .child(match on {
-                                    true => flag(format!("{name} {n} ×"), tone),
-                                    false => flag(format!("{name} {n}"), if word { Tone::Plain } else { tone }),
+                                    // 短くしている間の「画像なし」は、行の札と同じ印
+                                    false if compact && w == "画像なし" => bars::no_image_mark(Some(n)),
+                                    true => flag(format!("{name}{sep}{n} ×"), tone),
+                                    false => flag(format!("{name}{sep}{n}"), if word { Tone::Plain } else { tone }),
                                 })
                         }))
                         // 入りきらない札があることは示す（中身は指したときの字に）。絞っている間は × の分だけ狭いので出さない（日の名前を省かない）
@@ -909,6 +917,16 @@ impl TreeView {
                 .whitespace_nowrap()
                 .child(t)
         };
+        // この PC の印・所見の数
+        let (state, notes) = self.mark_of(n, cx);
+        // 判は、行の前の字下げの余白に置く
+        // 所見のある判（✎注）は幅が広い。気づきの判・続きの線と並んで入らない行だけ、足りない分の余白を足す（どちらも隠さない）
+        let left = if hint_on { scout::STAMP_W } else { scout::STAMP_W / 2. + 4. };
+        let wide = match crate::marks::stamp_w(state, self.is_fresh(&n.path), notes) {
+            w if w > 0. && (hint_on || span.is_some()) => u(HINT_X + left + w + 1.5),
+            _ => px(0.),
+        };
+        let gutter = lot_gutter(n.depth).max(wide);
         let mut spans: Vec<AnyElement> = vec![];
         let mut flags: Vec<AnyElement> = vec![];
         let tipx = match &n.sum {
@@ -944,12 +962,15 @@ impl TreeView {
                     }
                 }
                 flush(&mut run, &mut spans);
-                flags = lot_flags(&s.flags, i);
-                s.tip.clone()
+                let names;
+                (flags, names) = lot_flags(&s.flags, i, self.barred());
+                if let Some(own) = self.split_items(s, f32::from(gutter), &names, cx) {
+                    spans = own;
+                }
+                s.tip.clone() + &self.bar_tip(s, cx)
             }
         };
-        // この PC の印・所見の数
-        let (state, notes) = self.mark_of(n, cx);
+        let bare = flags.is_empty();
         let (path, eq) = (n.path.clone(), n.eq.clone());
         // 行は木の幅いっぱいまで（狭い欄では、旗は残して、時刻・材質などの字の方を … で省く）
         let row = div()
@@ -959,7 +980,7 @@ impl TreeView {
             .h(u(20.))
             .flex()
             .items_center()
-            .gap(u(6.))
+            .gap(u(if self.barred() { bars::GAP } else { 6. }))
             .pl(px(4.))
             .pr(u(4.))
             .rounded(px(3.))
@@ -984,15 +1005,11 @@ impl TreeView {
             })
             .children(spans)
             // 旗は右へ寄せる（版 4.14 の .fl{margin-left:auto}。詰め物を挟むと、その最小の幅と間の 1 つ分〈約 10px〉だけ字が先に削られた）
-            .when(!flags.is_empty(), |d| d.child(div().ml_auto().flex().flex_none().items_center().gap(u(6.)).children(flags)));
-        // 判は、行の前の字下げの余白に置く
-        // 所見のある判（✎注）は幅が広い。気づきの判・続きの線と並んで入らない行だけ、足りない分の余白を足す（どちらも隠さない）
-        let left = if hint_on { scout::STAMP_W } else { scout::STAMP_W / 2. + 4. };
-        let wide = match crate::marks::stamp_w(state, self.is_fresh(&n.path), notes) {
-            w if w > 0. && (hint_on || span.is_some()) => u(HINT_X + left + w + 1.5),
-            _ => px(0.),
-        };
-        let gutter = lot_gutter(n.depth).max(wide);
+            .when(!flags.is_empty(), |d| {
+                let gap = if self.barred() { bars::TAG_GAP } else { 6. };
+                d.child(div().ml_auto().flex().flex_none().items_center().gap(u(gap)).children(flags))
+            })
+            .children(self.row_bar(n.sum.as_ref(), cx).map(|c| div().when(bare, |d| d.ml_auto()).flex_none().child(c)));
         let stamp = crate::marks::stamp(ElementId::Name(format!("ls-{i}").into()), state, self.is_fresh(&n.path), notes);
         // 気づきの判は、印の判の左
         let hint_stamp = hint_on.then(|| {
@@ -1052,10 +1069,10 @@ fn lot_gutter(depth: usize) -> gpui::Pixels {
 }
 
 /// ロットの旗（多量 n・✓・上限／HDD・⏱・画像なし）。どれも字と説明を持つ（色だけで区別しない）。
-fn lot_flags(f: &Value, i: usize) -> Vec<AnyElement> {
-    let mut out: Vec<AnyElement> = vec![];
+fn lot_flags(f: &Value, i: usize, short: bool) -> (Vec<AnyElement>, Vec<Option<String>>) {
+    let (mut out, mut names): (Vec<AnyElement>, Vec<Option<String>>) = (vec![], vec![]);
     if !f.is_object() {
-        return out;
+        return (out, names);
     }
     let nm = f["overload_names"][0].as_str().unwrap_or("多量").to_string();
     let wrap = |k: &str, t: String, e: gpui::Div| {
@@ -1063,30 +1080,41 @@ fn lot_flags(f: &Value, i: usize) -> Vec<AnyElement> {
     };
     let ov = f["overload"].as_i64();
     if let Some(n) = ov.filter(|n| *n > 0) {
-        out.push(wrap("o", format!("{nm} {n}件：検査計の処理落ち（画像未保存など）の可能性"), flag(format!("{nm} {n}"), Tone::Alert)));
+        let t = if short { format!("{}{n}", nm.chars().next().unwrap_or('多')) } else { format!("{nm} {n}") };
+        names.push(Some(t.clone()));
+        out.push(wrap("o", format!("{nm} {n}件：検査計の処理落ち（画像未保存など）の可能性"), flag(t, Tone::Alert)));
     } else if f["overload_defined"] == true && ov == Some(0) {
-        out.push(wrap("o0", format!("{nm} 0件"), div().px(px(2.)).text_size(u(fs::XS)).text_color(rgb(pal::OK)).child("✓")));
+        names.push(Some("✓".into()));
+        out.push(wrap(
+            "o0",
+            format!("{nm} 0件"),
+            div().px(px(if short { 1. } else { 2. })).text_size(u(fs::XS)).text_color(rgb(pal::OK)).child("✓"),
+        ));
     }
     if let Some(n) = f["detect_max_status"].as_i64().filter(|n| *n > 0) {
         let what = if n == 2 { "HDD容量オーバー" } else { "欠陥最大数オーバー" };
-        out.push(wrap(
-            "m",
-            format!("{what}（INSP_INFO.detect_max_status={n}）：以降の欠陥が記録されていない可能性"),
-            flag(if n == 2 { "HDD" } else { "上限" }, Tone::Alert),
-        ));
+        let t = match (n == 2, short) {
+            (true, _) => "HDD",
+            (_, true) => "限",
+            _ => "上限",
+        };
+        names.push(Some(t.into()));
+        out.push(wrap("m", format!("{what}（INSP_INFO.detect_max_status={n}）：以降の欠陥が記録されていない可能性"), flag(t, Tone::Alert)));
     }
     if f["time_warn"] == true {
         let d = if f["time_max_diff"].is_null() { "?".into() } else { f["time_max_diff"].to_string() };
+        names.push(Some("⏱".into()));
         out.push(wrap("t", format!("フォルダ名の時刻と検査開始/終了時刻が一致しません（差 {d} 分）"), flag("⏱", Tone::Warn)));
     }
     if no_image(f) {
+        names.push((!short).then(|| "画像なし".into()));
         out.push(wrap(
             "n",
             "画像なし: 検出画像が 0 件（良品などで画像を残していない）。確かめる画像はありません。多量・上限のロットには付けません（画像を残せなかった可能性があるため）".into(),
-            flag("画像なし", Tone::Plain),
+            if short { bars::no_image_mark(None) } else { flag("画像なし", Tone::Plain) },
         ));
     }
-    out
+    (out, names)
 }
 
 impl TreeView {
@@ -1138,10 +1166,11 @@ impl TreeView {
 }
 
 impl Render for TreeView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let f = self.filter.read(cx).value().trim().to_lowercase();
         self.rows = self.visible_rows_for(Some(&f), cx);
         self.spans = self.spans_for(Some(&f), cx);
+        self.measure_bar(w, cx);
         self.do_reveal(cx);
         let table = model(cx).read(cx).mode == Mode::Table;
         let scope = if table {
@@ -1198,7 +1227,8 @@ impl Render for TreeView {
                     .items_center()
                     .gap(u(4.))
                     .child(div().flex_1().min_w_0().child(crate::widgets::field(&self.filter, Input::new(&self.filter).cleanable(true))))
-                    .child(list_btn),
+                    .child(list_btn)
+                    .children(self.bar_btn(w, cx)),
             )
             .children(
                 (!f.is_empty() && !self.nodes.is_empty() && self.word_hit(&self.nodes[0], &f, cx).is_none() && self.find == Find::None)
@@ -1217,6 +1247,7 @@ impl Render for TreeView {
             });
         let n = self.rows.len();
         let (gutter, bar) = crate::widgets::vbar_auto(&self.scroll);
+        self.bar.side = f32::from(gutter);
         let list = uniform_list(
             "tree",
             n,
@@ -1231,7 +1262,9 @@ impl Render for TreeView {
         .pr(gutter);
         // 木がはみ出すときは送りの棒を出す（ほかのブロックの中身〈layout.rs の block_body〉と同じ widgets::vbar_auto。
         // 無いと、隠れた行〈2 つ目のロット・ほかの設備〉が無いように見える。版 5.0.0 の採点で見つけた）
-        let list = div().relative().flex_1().min_h_0().child(list).children(bar);
+        let list =
+            div().relative().flex_1().min_h_0().child(list).children(bar).child(measure(self.bar.wide.clone(), true, cx.entity_id()));
+        let short = self.barred();
         let legend = div()
             .flex()
             .flex_none()
@@ -1248,18 +1281,25 @@ impl Render for TreeView {
             .children(
                 // 上の段は中身のこと、下の段はこの PC の印（低い窓でも木の行を隠さないよう、2 段に収める）
                 [
-                    (&[("画像なし", Tone::Plain)][..], "良品など"),
-                    (&[("多量 n", Tone::Alert), ("上限", Tone::Alert)][..], "記録落ち・要確認"),
-                    (&[("新", Tone::Info)][..], "新着"),
-                    (&[("済", Tone::Ok)][..], "確認済"),
-                    (&[("注", Tone::Warn)][..], "要注意"),
-                    (&[("✎", Tone::Warn)][..], "所見"),
-                    (&[("気", Tone::Hint)][..], "気づき"),
+                    if short {
+                        (vec![bars::no_image_mark(None)], "画像なし")
+                    } else {
+                        (vec![flag("画像なし", Tone::Plain)], "良品など")
+                    },
+                    if short {
+                        (vec![flag("多n", Tone::Alert), flag("限", Tone::Alert)], "多量・上限")
+                    } else {
+                        (vec![flag("多量 n", Tone::Alert), flag("上限", Tone::Alert)], "記録落ち・要確認")
+                    },
+                    (vec![flag("新", Tone::Info)], "新着"),
+                    (vec![flag("済", Tone::Ok)], "確認済"),
+                    (vec![flag("注", Tone::Warn)], "要注意"),
+                    (vec![flag("✎", Tone::Warn)], "所見"),
+                    (vec![flag("気", Tone::Hint)], "気づき"),
                 ]
-                .map(|(flags, what)| {
-                    let flags = flags.iter().map(|(t, tone)| flag(*t, *tone));
-                    div().flex().items_center().gap(u(4.)).whitespace_nowrap().children(flags).child(what)
-                }),
+                .into_iter()
+                .chain(self.bar.far.then(|| (vec![bars::far_sample()], "突出")))
+                .map(|(flags, what)| div().flex().items_center().gap(u(4.)).whitespace_nowrap().children(flags).child(what)),
             );
         // 上と下の高さを測る（変われば描き直し、欄の最小の高さに入れる）
         let head = head.relative().child(measure(self.head_h.clone(), false, cx.entity_id()));
@@ -1379,6 +1419,21 @@ pub fn scenes() -> Vec<Scene> {
                 })
             },
             settle_ms: 400,
+        },
+        // データバー: 出していない・欠陥数・検査長・選ぶ並びを開いた
+        Scene { name: "tree-bar-none", run: |_, cx| bars::pretend("", cx), settle_ms: 700 },
+        Scene { name: "tree-bar", run: |_, cx| bars::pretend("欠陥数", cx), settle_ms: 700 },
+        Scene { name: "tree-bar-len", run: |_, cx| bars::pretend("検査長", cx), settle_ms: 700 },
+        Scene {
+            name: "tree-bar-pick",
+            run: |_, cx| {
+                bars::pretend("欠陥数", cx);
+                views(cx).tree.update(cx, |t, cx| {
+                    t.bar.menu = true;
+                    cx.notify();
+                })
+            },
+            settle_ms: 700,
         },
         Scene {
             name: "tree-scope",
