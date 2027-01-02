@@ -20,7 +20,7 @@ use super::*;
 use serde::{Deserialize, Serialize};
 
 /// 絞り込みの色（青緑。LotScope の --teal。条件の数・絞っている列の見出し・値で絞る段の字）
-pub const TEAL: u32 = 0x2f7d78;
+pub const TEAL: u32 = crate::theme::pal::XFER;
 pub const TEAL_BG: u32 = 0xe3f1ef;
 pub const TEAL_LINE: u32 = 0x9ccbc5;
 

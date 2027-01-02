@@ -73,6 +73,8 @@ pub struct App {
     session: crate::presence::Session,
     /// 画像の特徴（仕分け・物差しの推定。ロット・画像の組ごとに最近の 3 つ）
     feats: Mutex<Vec<(LotKey, Arc<LotFeats>)>>,
+    /// 欠陥の見た目の控え（画像の一致率。src/likeness）
+    pub(crate) looks: crate::likeness::Looks,
     /// 確認の印と所見（この PC だけ。src/marks.rs）
     pub marks: crate::marks::Marks,
     /// 転写・ピッチ計算のマスタ（10 秒覚える。src/calc.rs）
@@ -165,13 +167,13 @@ pub fn unquote(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-struct Args(Vec<(String, String)>);
+pub(crate) struct Args(Vec<(String, String)>);
 
 impl Args {
-    fn get(&self, k: &str) -> Option<&str> {
+    pub(crate) fn get(&self, k: &str) -> Option<&str> {
         self.0.iter().find(|(a, _)| a == k).map(|(_, v)| v.as_str())
     }
-    fn req(&self, k: &str) -> Result<&str, Reply> {
+    pub(crate) fn req(&self, k: &str) -> Result<&str, Reply> {
         self.get(k).ok_or_else(|| Reply::error(400, &format!("{k} がありません")))
     }
 }
@@ -182,7 +184,7 @@ fn strs(v: &Value) -> Vec<String> {
 }
 
 /// 1 つの名前か（区切り・.. を含まない）。
-fn safe_part(x: &str) -> Result<&str, Reply> {
+pub(crate) fn safe_part(x: &str) -> Result<&str, Reply> {
     if x.is_empty() || x == "." || x == ".." || x.contains(['/', '\\']) {
         return Err(Reply::error(400, "名前が正しくありません"));
     }
@@ -273,6 +275,7 @@ impl App {
             fresh_sigs: Default::default(),
             session: Default::default(),
             feats: Default::default(),
+            looks: Default::default(),
             calc: Default::default(),
             lotdsp,
             quality,
@@ -319,7 +322,7 @@ impl App {
         crate::filters::Store { home: self.cfg.home.clone(), shared: self.shared_dir() }
     }
 
-    /// ロットの画像の特徴を計算する（覚えがあれば使う）。CAB ごとに 1 つの作業者へ割り振る（同じ CAB を何度も展開しない）
+    /// ロットの画像の特徴を計算する（覚えがあれば使う）
     pub fn lot_feats(&self, lot: &str, g: &str) -> Result<Arc<LotFeats>, Reply> {
         use crate::classify::{data_feature_kind, estimate_scale, image_features, FeatDef, IMG_FEATS};
         let job = self.images.job(Path::new(lot), true).map_err(|e| Reply::error(404, &e))?;
@@ -330,43 +333,8 @@ impl App {
         if let Some((_, f)) = self.feats.hold().iter().find(|(k, f)| *k == ck && f.keys.len() == keys.len()) {
             return Ok(f.clone());
         }
-        let jr = job.with(&self.images);
-        let workers = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(1, 8);
-        let mut img: Vec<Option<crate::classify::ImageFeat>> = (0..keys.len()).map(|_| None).collect();
-        let starts: Vec<usize> = units
-            .iter()
-            .scan(0, |s, (_, ns)| {
-                let at = *s;
-                *s += ns.len();
-                Some(at)
-            })
-            .collect();
-        std::thread::scope(|sc| {
-            let hs: Vec<_> = (0..workers)
-                .map(|w| {
-                    let (units, starts, jr) = (&units, &starts, &jr);
-                    sc.spawn(move || {
-                        let mut out = vec![];
-                        for (u, (stem, ns)) in units.iter().enumerate().filter(|(u, _)| u % workers == w) {
-                            for (k, n) in ns.iter().enumerate() {
-                                let f = jr
-                                    .original(g, stem, n)
-                                    .ok()
-                                    .and_then(|(_, b)| crate::thumb::decode(&b).ok())
-                                    .map(|r| image_features(&r));
-                                out.push((starts[u] + k, f));
-                            }
-                        }
-                        out
-                    })
-                })
-                .collect();
-            for h in hs {
-                for (i, f) in h.join().unwrap_or_default() {
-                    img[i] = f;
-                }
-            }
-        });
+        let names: Vec<&str> = keys.iter().map(String::as_str).collect();
+        let mut img: Vec<Option<crate::classify::ImageFeat>> = job.with(&self.images).each(g, &names, image_features);
         // 欠陥データの欄（数の欄。番号・どの件も同じ欄は除く）
         let res = self.lotres(lot)?;
         let det = res.dat("DETECT_INFO");
@@ -800,7 +768,7 @@ impl App {
         }
     }
 
-    fn lotres(&self, path: &str) -> Result<Arc<LotRes>, Reply> {
+    pub(crate) fn lotres(&self, path: &str) -> Result<Arc<LotRes>, Reply> {
         self.lots.get(path, &self.cfg, self.program.as_ref()).map_err(|e| Reply::error(404, &e))
     }
 
@@ -871,6 +839,8 @@ impl App {
             (m, p) if p.starts_with("/api/report/") => crate::report::api(self, m, p, &b),
             ("GET", "/api/pairs") => self.pairs(&a),
             ("GET", "/api/pitch") => self.pitch(&a),
+            ("POST", "/api/likeness") => crate::likeness::api(self, &b),
+            ("GET", "/api/likeness/img") => crate::likeness::picture(self, &a),
             ("GET", "/img") => self.image(&a, false),
             ("GET", "/thumb") => self.image(&a, true),
             // 読めなかった設定などの知らせ（見出しの下の帯）

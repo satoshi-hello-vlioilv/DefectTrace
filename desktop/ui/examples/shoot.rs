@@ -18,6 +18,8 @@
 mod ahead;
 #[path = "probes/keys.rs"]
 mod keys;
+#[path = "probes/looks.rs"]
+mod looks;
 #[path = "probes/scroll.rs"]
 mod scroll;
 #[path = "probes/stage.rs"]
@@ -26,6 +28,7 @@ mod stage;
 use dt_core::app::App as Core;
 use dt_ui::model::{model, Lot};
 use gpui::{point, px, size, AnyWindowHandle, HeadlessAppContext, Modifiers, MouseButton, Pixels, PlatformInput, Point};
+use looks::prepare_looks;
 use stage::{prepare, ShootBackend, FAKE};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -35,6 +38,9 @@ fn parse_size(s: &str) -> Option<(f32, f32)> {
     let (w, h) = s.split_once('x')?;
     Some((w.parse().ok()?, h.parse().ok()?))
 }
+
+/// この字で始まる場面は、画像の一致率の見本のロット（looks::prepare_looks）で撮る。
+const LOOKS: &str = "match-";
 
 /// 撮る場面（名前・動かす物・待つ ms・ロットを開くか）。
 type Shot = (&'static str, Option<fn(&mut gpui::Window, &mut gpui::App)>, u64, bool);
@@ -185,7 +191,7 @@ fn main() {
     let core = Core::new(cfg, Some(program.clone()));
     let version = dt_core::update::program_version(&program).unwrap_or_else(|| "dev".into());
     let backend: Arc<dyn dt_ui::Backend> =
-        Arc::new(ShootBackend { core: core.clone(), fake: serde_json::from_str(FAKE).unwrap(), version });
+        Arc::new(ShootBackend { core: core.clone(), fake: serde_json::from_str(FAKE).unwrap(), version: version.clone() });
 
     let font = std::env::var("DT_UI_FONT").unwrap_or_else(|_| "IPAPGothic".into());
     let bench = match probe.as_deref() {
@@ -200,11 +206,26 @@ fn main() {
     }
     let mut scenes: Vec<Shot> = vec![("start", None, 300, false), ("lot", None, 300, true)];
     scenes.extend(dt_ui::views::all_scenes().into_iter().map(|s| (s.name, Some(s.run), s.settle_ms, true)));
+    let wanted = |name: &str| want.as_ref().is_none_or(|w| w.iter().any(|x| x == name));
+    // 一致率の場面は、本物らしい画像の入った別のロットで撮る
+    let looks = scenes.iter().any(|s| s.0.starts_with(LOOKS) && wanted(s.0)).then(|| {
+        let (cfg, home, lot) = prepare_looks(&work.join("looks"));
+        let b = ShootBackend {
+            core: Core::new(cfg, Some(program.clone())),
+            fake: serde_json::from_str(FAKE).unwrap(),
+            version: version.clone(),
+        };
+        (Arc::new(b) as Arc<dyn dt_ui::Backend>, home, lot)
+    });
     let mut failed = 0;
     for (name, run, settle, open) in scenes {
-        if want.as_ref().is_some_and(|w| !w.iter().any(|x| x == name)) {
+        if !wanted(name) {
             continue;
         }
+        let (backend, home, lot) = match &looks {
+            Some((b, h, l)) if name.starts_with(LOOKS) => (b, h, l),
+            _ => (&backend, &home, &lot),
+        };
         for &(w, h) in &sizes {
             let ts = Arc::new(gpui_wgpu::CosmicTextSystem::new(&font));
             let mut cx = HeadlessAppContext::with_platform(ts, Arc::new(dt_ui::Assets), gpui_platform::current_headless_renderer);

@@ -10,6 +10,7 @@ use super::{CalcMode, CalcView};
 use crate::keys::{KeySpot, Spot};
 use crate::prefs::{pref, set_pref};
 use crate::theme::{fs, mono_font, pal, u};
+use crate::views::alike::Band;
 use crate::views::map::parts::{face_tag, mark_span, thumb_box_in};
 use crate::views::pairs::Defect;
 use crate::widgets::{btn_link, btn_mini, tip};
@@ -80,6 +81,8 @@ impl CalcView {
             (false, true) => format!("{n} / {all} 組"),
             (false, false) => format!("{n} 組"),
         };
+        let count =
+            if !loading && self.cands.iter().any(|c| c.rate.is_some()) { format!("{count}・一致率の高い順") } else { count };
         let pager = (!loading && !folded && pages > 1).then(|| {
             let step = |id: &'static str, label: &'static str, on: bool, d: isize, cx: &mut Context<Self>| {
                 let me = cx.entity();
@@ -203,6 +206,8 @@ impl CalcView {
 
     /// 組 1 つ（位置と B − A の見出し・基準 A と候補 B の画像・面と分類）。押すと A・B に入れて計算する。used: いま欄に入っている組。
     fn cand_card(&self, i: usize, c: &SoilCand, used: bool, lot: Option<&str>, th: (f32, f32), cx: &mut Context<Self>) -> Stateful<Div> {
+        // 選んだ札・指した札は薄い青になるので、従の字は濃い灰で
+        use crate::views::map::data::col::SUB_ON;
         let me = cx.entity();
         let who = cx.entity_id();
         let side = |tag: &'static str, d: &Defect, cx: &mut Context<Self>| {
@@ -221,9 +226,23 @@ impl CalcView {
                         .child(div().flex_none().font_weight(FontWeight::BOLD).text_color(rgb(pal::XFER)).child(tag))
                         .child(face_tag(&d.side, cx))
                         .child(mark_span(&d.kmark, &d.kcolor))
-                        .child(div().min_w_0().overflow_hidden().text_color(rgb(pal::SUB)).child(d.kname.clone())),
+                        .child(div().min_w_0().overflow_hidden().text_color(rgb(SUB_ON)).child(d.kname.clone())),
                 )
         };
+        // 画像の一致率（右端。名前は説明に出す）
+        let rate = c.rate.map(|t| {
+            let b = Band::of(t);
+            div()
+                .id(SharedString::from(format!("calcCandSim{i}")))
+                .tooltip(tip(format!(
+                    "基準と候補の画像がどれだけ似ているか: {t}%（{}）。上の表の一致率〈転写距離の一致〉とは別の数",
+                    b.name()
+                )))
+                .ml_auto()
+                .font_weight(FontWeight::BOLD)
+                .text_color(rgb(if b == Band::Far { SUB_ON } else { b.ink() }))
+                .child(format!("画像一致 {t}%"))
+        });
         div()
             .id(SharedString::from(format!("calcCand{i}")))
             .key_spot(SharedString::from(format!("calcCand{i}")), Spot::default())
@@ -253,13 +272,21 @@ impl CalcView {
                     .font_family(mono_font())
                     .whitespace_nowrap()
                     .child(div().font_weight(FontWeight::BOLD).child(format!("{:.2} → {:.2}", c.a, c.b)))
-                    .child(div().text_size(u(fs::XS)).text_color(rgb(pal::SUB)).child("m")),
+                    .child(div().text_size(u(fs::XS)).text_color(rgb(SUB_ON)).child("m")),
             )
-            .child(div().mt(u(-4.)).text_size(u(fs::SM)).whitespace_nowrap().child(if used {
-                div().font_weight(FontWeight::BOLD).text_color(rgb(pal::ACC)).child("✓ 汚れ位置 A・B に入力中")
-            } else {
-                div().font_family(mono_font()).text_color(rgb(pal::SUB)).child(format!("B−A {:+.2} m", c.dy()))
-            }))
+            .child(
+                div()
+                    .flex()
+                    .mt(u(-4.))
+                    .text_size(u(fs::SM))
+                    .whitespace_nowrap()
+                    .child(if used {
+                        div().font_weight(FontWeight::BOLD).text_color(rgb(pal::ACC)).child("✓ A・B に入力中")
+                    } else {
+                        div().font_family(mono_font()).text_color(rgb(SUB_ON)).child(format!("B−A {:+.2}", c.dy()))
+                    })
+                    .children(rate),
+            )
             .child(div().flex().items_center().gap(u(4.)).child(side("A", &c.base, cx)).child(side("B", &c.cand, cx)))
     }
 }

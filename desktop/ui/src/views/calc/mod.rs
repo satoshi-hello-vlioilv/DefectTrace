@@ -87,6 +87,8 @@ pub struct CalcView {
     cands: Vec<SoilCand>,
     link_task: Option<Task<()>>,
     cands_task: Option<Task<()>>,
+    /// 候補の画像の一致率を聞いている
+    rate_task: Option<Task<()>>,
     /// 下部の帯の頁（0 から）・帯の幅（入る枚数を決める。測る）
     dock_page: usize,
     dock_w: std::rc::Rc<std::cell::Cell<f32>>,
@@ -232,6 +234,7 @@ impl CalcView {
             cands: vec![],
             link_task: None,
             cands_task: None,
+            rate_task: None,
             dock_page: 0,
             dock_w: Default::default(),
             result: None,
@@ -1099,6 +1102,27 @@ fn open_calc(cx: &mut App) {
     model(cx).update(cx, |m, cx| m.set_mode(Mode::Calc, cx));
 }
 
+/// 撮影の用意: 開いているロットを計算していて、検査計の転写候補の 2 つ目を汚れ位置 A・B に入れた。
+fn shoot_linked(w: &mut Window, cx: &mut App) {
+    open_calc(cx);
+    // 試験のロットは画像のある組が少ないので、転写候補の場面と同じく画像ありのみを外す
+    crate::views::views(cx).pairs.update(cx, |p, cx| p.set_img_only(false, cx));
+    import_fixture(w, cx);
+    let h = w.window_handle();
+    cx.spawn(async move |cx| {
+        cx.background_executor().timer(std::time::Duration::from_millis(700)).await;
+        let _ = h.update(cx, |_, _, cx| {
+            let open = open_lot_no(cx).unwrap_or_else(|| "L2610-0042".into());
+            shoot_rename_lot(&open, cx);
+        });
+        cx.background_executor().timer(std::time::Duration::from_millis(900)).await;
+        let _ = h.update(cx, |_, w, cx| {
+            crate::views::views(cx).calc.update(cx, |c, cx| c.pick_cand(1, w, cx));
+        });
+    })
+    .detach();
+}
+
 /// 撮影の場面（examples/shoot.rs が撮る）。
 pub fn scenes() -> Vec<Scene> {
     vec![
@@ -1201,29 +1225,9 @@ pub fn scenes() -> Vec<Scene> {
             settle_ms: 1500,
         },
         // 開いているロットと同じロットを計算している（検査計の転写候補から汚れ位置 A・B を入れた）
-        Scene {
-            name: "calc-linked",
-            run: |w, cx| {
-                open_calc(cx);
-                // 試験のロットは画像のある組が少ないので、転写候補の場面と同じく画像ありのみを外す
-                crate::views::views(cx).pairs.update(cx, |p, cx| p.set_img_only(false, cx));
-                import_fixture(w, cx);
-                let h = w.window_handle();
-                cx.spawn(async move |cx| {
-                    cx.background_executor().timer(std::time::Duration::from_millis(700)).await;
-                    let _ = h.update(cx, |_, _, cx| {
-                        let open = open_lot_no(cx).unwrap_or_else(|| "L2610-0042".into());
-                        shoot_rename_lot(&open, cx);
-                    });
-                    cx.background_executor().timer(std::time::Duration::from_millis(900)).await;
-                    let _ = h.update(cx, |_, w, cx| {
-                        crate::views::views(cx).calc.update(cx, |c, cx| c.pick_cand(1, w, cx));
-                    });
-                })
-                .detach();
-            },
-            settle_ms: 2600,
-        },
+        Scene { name: "calc-linked", run: shoot_linked, settle_ms: 2600 },
+        // 同じ場面を、画像のある組が多い見本のロットで（候補に画像の一致率が付き、基準ごとに似ている順に並ぶ）
+        Scene { name: "match-calc", run: shoot_linked, settle_ms: 2600 },
         // 別のロット（DL2）を開いていて、計算の画面でロット番号を直に引いた: 検査データを逆引きして結び付けた（同じロット番号が 2 回）
         Scene {
             name: "calc-link-found",

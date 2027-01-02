@@ -28,7 +28,7 @@ pub mod pal {
     // 良い・悪い
     pub const OK: u32 = 0x2e7d32;
     pub const OK_SOFT: u32 = 0xe3f3ea;
-    pub const OK_INK: u32 = 0x1c7c4a;
+    pub const OK_INK: u32 = 0x1a7846;
     pub const NG: u32 = 0xc62828;
     pub const DANGER: u32 = 0xc0392b;
     pub const DANGER_BG: u32 = 0xfdeeec;
@@ -49,7 +49,7 @@ pub mod pal {
     pub const AMBER_INK: u32 = 0x6b4a0f;
     pub const WARN_INK: u32 = 0x8a5a00;
     // 転写・ピッチの見出しの色（ロット表）
-    pub const XFER: u32 = 0x2f7d78;
+    pub const XFER: u32 = 0x28706b;
     pub const PITCH: u32 = 0x3f7d55;
     pub const META: u32 = 0x3c4b5c;
     /// 気づき（機械が見つけた物。人が付けた印の緑・琥珀と混ざらない、すみれ色）

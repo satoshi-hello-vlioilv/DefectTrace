@@ -8,6 +8,7 @@ use crate::api::{api, q};
 use crate::model::{model, ModelEvent, Ph, View};
 use crate::prefs::set_pref;
 use crate::theme::{fs, mono_font, pal, u};
+use crate::views::alike::{self, Band};
 use crate::views::map::data::col;
 use crate::views::map::parts::{
     self, face_tag, fld, fmt2, input_el, input_text, mark_span, num_input, pbar, psum, remembered, sgn, thumb_box,
@@ -138,18 +139,35 @@ impl Roll {
 const ROLLS: usize = 3;
 
 /// 並び（個数の多い順・長さ方向順・ピッチ順・ばらつきの小さい順）。
-pub const SORTS: [(&str, &str); 4] = [("n", "個数の多い順"), ("y", "長さ方向順"), ("p", "ピッチ順"), ("dev", "ばらつきの小さい順")];
+pub const SORTS: [(&str, &str); 5] =
+    [("n", "個数の多い順"), ("sim", "一致率の高い順"), ("y", "長さ方向順"), ("p", "ピッチ順"), ("dev", "ばらつきの小さい順")];
 /// 欠け許容（途中の欠陥が検出されていない間隔を、連続とみなす回数）。
 const SKIPS: [(&str, &str); 4] = [("0", "なし"), ("1", "1"), ("2", "2"), ("3", "3")];
 
+/// 列の画像の一致率（％。None: 比べられない）: 列全体と、欠陥ごとの仲間との近さ（低い物は、たまたま混じった別の欠陥かもしれない）。
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ChainSim {
+    pub total: Option<u8>,
+    pub members: Vec<Option<u8>>,
+}
+
+impl ChainSim {
+    fn parse(v: &Value) -> ChainSim {
+        let n = |v: &Value| v.as_u64().map(|x| x.min(100) as u8);
+        ChainSim { total: n(&v["total"]), members: v["members"].as_array().into_iter().flatten().map(n).collect() }
+    }
+}
+
 /// 出す候補（chains の位置）の並び（版 4.14 の pitchRows）。
-pub fn rows_of(d: &PitchData, img_only: bool, sort: &str) -> Vec<usize> {
+pub fn rows_of(d: &PitchData, sims: &[ChainSim], img_only: bool, sort: &str) -> Vec<usize> {
     if !d.ok {
         return vec![];
     }
     let mut rows: Vec<usize> = (0..d.chains.len()).filter(|&i| !img_only || d.chains[i].members.iter().all(|m| m.img.is_some())).collect();
     let c = |i: &usize| &d.chains[*i];
+    let rate = |i: &usize| sims.get(*i).and_then(|s| s.total);
     match sort {
+        "sim" => rows.sort_by(|a, b| rate(b).cmp(&rate(a)).then(c(a).y0.total_cmp(&c(b).y0))),
         "y" => rows.sort_by(|a, b| c(a).y0.total_cmp(&c(b).y0)),
         "p" => rows.sort_by(|a, b| c(a).pitch.total_cmp(&c(b).pitch)),
         "dev" => rows.sort_by(|a, b| c(a).dev.total_cmp(&c(b).dev)),
@@ -161,6 +179,11 @@ pub fn rows_of(d: &PitchData, img_only: bool, sort: &str) -> Vec<usize> {
 /// ピッチ候補（中央）。
 pub struct PitchView {
     data: Option<Arc<PitchData>>,
+    /// 候補ごとの画像の一致率（data.chains と同じ順。まだなら空）
+    sims: Vec<ChainSim>,
+    sims_task: Option<Task<()>>,
+    /// 一致率を聞けなかった（次に読み直すときに聞き直す）
+    sims_err: bool,
     /// 候補ごとの、径の近いロール（data.chains と同じ順。まだなら空）と、径の許容（%）
     rolls: Vec<Vec<Roll>>,
     roll_tol: f64,
@@ -255,6 +278,9 @@ impl PitchView {
         .detach();
         PitchView {
             data: None,
+            sims: vec![],
+            sims_task: None,
+            sims_err: false,
             rolls: vec![],
             roll_tol: 0.0,
             rolls_task: None,
@@ -322,6 +348,7 @@ impl PitchView {
                         me.data = Some(Arc::new(PitchData::parse(&d)));
                         me.err = None;
                         me.load_rolls(cx);
+                        me.load_sims(cx);
                         me.sel = None;
                         me.rebuild(cx);
                         me.pick_wanted(cx);
@@ -351,6 +378,27 @@ impl PitchView {
                 let list = |v: &Value| v.as_array().into_iter().flatten().map(Roll::parse).collect();
                 me.rolls = v["rolls"].as_array().into_iter().flatten().map(list).collect();
                 cx.notify();
+            });
+        }));
+    }
+
+    /// 候補ごとの画像の一致率を聞く。
+    fn load_sims(&mut self, cx: &mut Context<Self>) {
+        (self.sims, self.sims_task, self.sims_err) = (vec![], None, false);
+        let m = model(cx).read(cx);
+        let (Some(d), Some(lot), g) = (self.data.clone(), m.lot.clone(), m.group.clone().unwrap_or_else(|| "img".into())) else { return };
+        if d.chains.is_empty() {
+            return;
+        }
+        let chains: Vec<Vec<i64>> = d.chains.iter().map(|c| c.members.iter().map(|m| m.i).collect()).collect();
+        let t = api(cx).send_long(cx, "POST", "/api/likeness", serde_json::json!({"lot": lot.path, "g": g, "chains": chains}));
+        self.sims_task = Some(cx.spawn(async move |this, cx| {
+            let r = t.await;
+            let _ = this.update(cx, |me, cx| {
+                (me.sims_task, me.sims_err) = (None, r.is_err());
+                let v = r.unwrap_or_default();
+                me.sims = v["chains"].as_array().into_iter().flatten().map(ChainSim::parse).collect();
+                me.rebuild(cx);
             });
         }));
     }
@@ -404,7 +452,7 @@ impl PitchView {
     }
 
     fn rebuild(&mut self, cx: &mut Context<Self>) {
-        self.rows = self.data.as_ref().map(|d| rows_of(d, self.img_only, self.sort)).unwrap_or_default();
+        self.rows = self.data.as_ref().map(|d| rows_of(d, &self.sims, self.img_only, self.sort)).unwrap_or_default();
         crate::views::map::redraw(cx);
         cx.notify();
     }
@@ -535,6 +583,8 @@ impl PitchView {
             "長さ方向(m)",
             "面積(mm2)",
             "前との間隔(m)",
+            "仲間との一致率(%)",
+            "列の一致率(%)",
             "画像",
         ]
         .iter()
@@ -544,6 +594,7 @@ impl PitchView {
         for (ri, &ci) in self.rows.iter().enumerate() {
             let c = &d.chains[ci];
             for (k, m) in c.members.iter().enumerate() {
+                let sim = |f: &dyn Fn(&ChainSim) -> Option<u8>| self.sims.get(ci).and_then(f).map(|v| v.to_string()).unwrap_or_default();
                 out.push(vec![
                     (ri + 1).to_string(),
                     parts::side_name(&c.side, cx),
@@ -559,6 +610,8 @@ impl PitchView {
                     num_text(m.y),
                     n(m.a),
                     if k > 0 { c.intervals.get(k - 1).map(|v| num_text(*v)).unwrap_or_default() } else { String::new() },
+                    sim(&|s| s.members.get(k).copied().flatten()),
+                    sim(&|s| s.total),
                     m.img.clone().unwrap_or_default(),
                 ]);
             }
@@ -698,19 +751,9 @@ impl PitchView {
         } else {
             by.iter().map(|(s, n)| format!("{} {n}", parts::side_name(s, cx))).collect::<Vec<_>>().join("・")
         };
-        let c = &d.cond;
-        let num = |v: &Value| v.as_f64().map(num_text).unwrap_or_else(|| text_of(v));
-        let n = c["n"].as_u64().unwrap_or(0);
-        let pmax = if c["pmax"].is_null() { "以上".to_string() } else { format!("〜{}m", num(&c["pmax"])) };
-        let skip = c["skip"].as_u64().filter(|s| *s > 0).map(|s| format!("・欠け許容{s}")).unwrap_or_default();
-        let cond = format!(
-            "件（{sides}） ／ 条件：同一面・幅差 ±{}mm・ピッチ差 ±{}m・{n}ピッチ以上（{}個以上）・ピッチ {}m{pmax}{skip}{}",
-            num(&c["tol"]),
-            num(&c["ytol"]),
-            n + 1,
-            num(&c["pmin"]),
-            if d.fin { "" } else { "（画像展開中）" }
-        );
+        // 条件は上の欄に出ているので繰り返さない。欄から読み取りにくい「何個並べば候補か」だけを言う
+        let n = d.cond["n"].as_u64().unwrap_or(0);
+        let cond = format!("件（{sides}） ／ 同じ面に {} 個以上並ぶ物{}", n + 1, if d.fin { "" } else { "（画像展開中）" });
         Some(psum(vec![("ピッチ候補 ".into(), false), (self.rows.len().to_string(), true), (cond, false)]))
     }
 
@@ -730,12 +773,19 @@ impl PitchView {
         let mut out: Vec<AnyElement> = vec![];
         for &ci in &self.rows {
             let c = &d.chains[ci];
+            let sims = self.sims.get(ci);
+            // 位置は合うのに、仲間と見た目が違う物（列がまるごと似ていないときは、仲間が無いので 1 つずつは疑わない）
+            let mates = sims.filter(|s| s.total.is_some_and(|t| Band::of(t) != Band::Far));
+            let odd_of = |k: usize| mates.and_then(|s| s.members.get(k).copied().flatten()).filter(|t| Band::of(*t) == Band::Far);
+            let odd_n = (0..c.members.len()).filter(|k| odd_of(*k).is_some()).count();
             let gsel = self.sel.is_some_and(|s| s.0 == ci);
             // 鎖が欄に入りきらないときは、欠陥のカードと間隔を縮めて 1 段に収める（それでも入らなければ次の段へ折り返す）
             let small = Strip::fit(c.members.len(), self.list_w.get());
             let mut strip: Vec<AnyElement> = vec![];
             for (k, m) in c.members.iter().enumerate() {
                 let on = self.sel == Some((ci, k));
+                let near = sims.and_then(|s| s.members.get(k).copied().flatten());
+                let odd = odd_of(k).is_some();
                 let me2 = me.clone();
                 strip.push(
                     div()
@@ -747,7 +797,14 @@ impl PitchView {
                         .w(u(small.card))
                         .p(u(3.))
                         .border_2()
-                        .border_color(if on { rgb(col::PAIR).into() } else { gpui::transparent_black() })
+                        .border_color(if on {
+                            rgb(col::PAIR).into()
+                        } else if odd {
+                            rgb(pal::AMBER).into()
+                        } else {
+                            gpui::transparent_black()
+                        })
+                        .when(odd && !on, |d| d.border_dashed())
                         .rounded(u(4.))
                         .bg(rgb(pal::CARD))
                         .tooltip(tip(format!("No.{} {}  幅 {}mm  長さ {:.3}m", m.no, m.kname, fmt2(m.x), m.y)))
@@ -779,7 +836,7 @@ impl PitchView {
                                 .font_family(mono_font())
                                 .text_size(u(fs::XS))
                                 .line_height(u(14.))
-                                .text_color(rgb(pal::SUB))
+                                .text_color(rgb(super::map::data::col::SUB_ON))
                                 .whitespace_nowrap()
                                 .child(format!("{:.2} m", m.y)),
                         )
@@ -788,10 +845,23 @@ impl PitchView {
                                 .font_family(mono_font())
                                 .text_size(u(fs::XS))
                                 .line_height(u(14.))
-                                .text_color(rgb(pal::SUB))
+                                .text_color(rgb(super::map::data::col::SUB_ON))
                                 .whitespace_nowrap()
                                 .child(format!("{} mm", fmt2(m.x))),
                         )
+                        .children(near.map(|t| {
+                            div()
+                                .text_size(u(fs::XS))
+                                .line_height(u(15.))
+                                .font_weight(FontWeight::BOLD)
+                                .whitespace_nowrap()
+                                .text_color(rgb(match Band::of(t) {
+                                    _ if odd => pal::WARN_INK,
+                                    Band::Far => col::SUB_ON,
+                                    b => b.ink(),
+                                }))
+                                .child(if odd { format!("⚠ 別物？ {t}%") } else { format!("一致 {t}%") })
+                        }))
                         .into_any_element(),
                 );
                 if k < c.intervals.len() {
@@ -834,7 +904,7 @@ impl PitchView {
                 }
             }
             let b = |t: String| div().text_color(rgb(pal::TXT)).font_family(mono_font()).font_weight(FontWeight::BOLD).child(t);
-            let item = || div().flex().items_baseline().gap(u(3.)).whitespace_nowrap();
+            let item = || div().flex().items_center().gap(u(3.)).whitespace_nowrap();
             let skipped = c.gaps.iter().any(|g| *g > 1);
             let me3 = me.clone();
             let pitch_m = c.pitch;
@@ -850,7 +920,7 @@ impl PitchView {
             let head = div()
                 .flex()
                 .flex_wrap()
-                .items_baseline()
+                .items_center()
                 .gap_x(u(16.))
                 .gap_y(u(4.))
                 .mb(u(6.))
@@ -864,6 +934,23 @@ impl PitchView {
                         .child(b(format!("{:.3}", c.pitch)).text_size(u(fs::LG)).text_color(rgb(col::PITCH)))
                         .child("m"),
                 )
+                .when(self.sims_task.is_some(), |d| d.child(item().child("一致率を計算中…")))
+                .when(self.sims_err, |d| d.child(item().child("一致率を出せませんでした")))
+                .children(sims.and_then(|s| s.total).map(|t| {
+                    item()
+                        .id(SharedString::from(format!("ptSim-{ci}")))
+                        .tooltip(tip(format!("列の欠陥どうしの近さの平均。{}", alike::ABOUT)))
+                        .child("一致率")
+                        .child(alike::rate(t, fs::LG))
+                }))
+                .children(Some(odd_n).filter(|n| *n > 0).map(|n| {
+                    item()
+                        .id(SharedString::from(format!("ptOdd-{ci}")))
+                        .tooltip(tip("位置は並ぶが、ほかの欠陥と見た目が違う物の数（破線の枠）。たまたま混じった別の欠陥かもしれません"))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(rgb(pal::WARN_INK))
+                        .child(format!("⚠ 別物？ {n} 個"))
+                }))
                 .child(item().child("個数").child(b(c.n.to_string())).child(format!(
                     "（{}ピッチ{}）",
                     c.n.saturating_sub(1),
@@ -986,6 +1073,15 @@ pub fn scenes() -> Vec<Scene> {
             },
             settle_ms: 800,
         },
+        // 本物らしい画像のロット（画像の一致率）
+        Scene {
+            name: "match-pitch",
+            run: |_, cx| {
+                model(cx).update(cx, |m, cx| m.set_view(View::Pitch, cx));
+                views(cx).pitch.update(cx, |p, cx| p.step(0, 0, cx));
+            },
+            settle_ms: 1500,
+        },
     ]
 }
 
@@ -1002,10 +1098,15 @@ mod tests {
             {"side": 2, "pitch": 1.0, "n": 5, "dev": 0.002, "y0": 10.0, "intervals": [], "gaps": [], "members": [m(5, true)]},
         ]}));
         assert_eq!(d.chains[0].gaps, vec![1, 1, 2]);
-        assert_eq!(rows_of(&d, false, "n"), vec![1, 0]);
-        assert_eq!(rows_of(&d, false, "y"), vec![1, 0]);
-        assert_eq!(rows_of(&d, false, "dev"), vec![1, 0]);
-        assert_eq!(rows_of(&d, false, "p"), vec![1, 0]);
-        assert_eq!(rows_of(&d, true, "n"), vec![1]);
+        assert_eq!(rows_of(&d, &[], false, "n"), vec![1, 0]);
+        assert_eq!(rows_of(&d, &[], false, "y"), vec![1, 0]);
+        assert_eq!(rows_of(&d, &[], false, "dev"), vec![1, 0]);
+        assert_eq!(rows_of(&d, &[], false, "p"), vec![1, 0]);
+        assert_eq!(rows_of(&d, &[], true, "n"), vec![1]);
+        // 一致率の高い順（比べられない列は後ろ）
+        let sim = |v: Value| ChainSim::parse(&v);
+        let sims = [sim(json!({"total": 88, "members": [94, 61, null]})), sim(json!({"total": null, "members": []}))];
+        assert_eq!(sims[0].members, vec![Some(94), Some(61), None]);
+        assert_eq!(rows_of(&d, &sims, false, "sim"), vec![0, 1]);
     }
 }

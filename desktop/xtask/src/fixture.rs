@@ -368,6 +368,11 @@ pub fn bmp(w: usize, h: usize, seed: u64) -> Vec<u8> {
         }
         pixels.extend(row);
     }
+    bmp_of(w, h, &pixels)
+}
+
+/// 明るさの並び（1 行は 4 の倍数のバイト）を 8 ビットの BMP にする
+fn bmp_of(w: usize, h: usize, pixels: &[u8]) -> Vec<u8> {
     let pal: Vec<u8> = (0..=255u8).flat_map(|i| [i, i, i, 0]).collect();
     let off = (14 + 40 + pal.len()) as u32;
     let mut out = b"BM".to_vec();
@@ -540,14 +545,7 @@ pub fn make_ls3(root: &Path, name: &str, n_cab: usize, per_cab: usize, w: usize,
     let lot = lot_dir(root, "LS3", name);
     let base = Time::parse(name);
     let mut rnd = Random::from_text(name);
-    mkdir(&lot.join("cond"));
-    mkdir(&lot.join("option"));
-    write(&lot.join("cond").join("COND01.xml"), cond_xml(LS3_KINDS, COMMENTS));
-    write(&lot.join("cond").join("Common.xml"), common_xml(&[("裏面", "30,90,168"), ("表面", "200,60,40")]));
-    let cams: &[(u32, u32)] = &[(0, 560), (560, 1120), (1120, 1700)];
-    write(&lot.join("cond").join("SystemCond.xml"), system_xml(&[("0", cams), ("1", cams)]));
-    write(&lot.join("option").join("InspectDataInfo.xml"), sjis(&defs_xml()));
-    write(&lot.join("option").join("InspCondDef.xml"), INSP_DEF);
+    ls3_conds(&lot);
     let n_img = n_cab * per_cab;
     let recs = detects_for(base, n_img.max(40), &mut rnd);
     write_dat(&lot.join("DETECT_INFO.dat"), "DETECT_INFO", &recs, None);
@@ -596,8 +594,26 @@ pub fn make_ls3(root: &Path, name: &str, n_cab: usize, per_cab: usize, w: usize,
         }
         write_dat(&lot.join("FM_IMAGE_LINK.DAT"), "FM_IMAGE_LINK", &fl, None);
     }
+    ls3_sums(&lot, base, &recs, n_img);
+    lot
+}
+
+/// LS3 のロットの定義（分類・面・カメラ・項目の名前）
+fn ls3_conds(lot: &Path) {
+    mkdir(&lot.join("cond"));
+    mkdir(&lot.join("option"));
+    write(&lot.join("cond").join("COND01.xml"), cond_xml(LS3_KINDS, COMMENTS));
+    write(&lot.join("cond").join("Common.xml"), common_xml(&[("裏面", "30,90,168"), ("表面", "200,60,40")]));
+    let cams: &[(u32, u32)] = &[(0, 560), (560, 1120), (1120, 1700)];
+    write(&lot.join("cond").join("SystemCond.xml"), system_xml(&[("0", cams), ("1", cams)]));
+    write(&lot.join("option").join("InspectDataInfo.xml"), sjis(&defs_xml()));
+    write(&lot.join("option").join("InspCondDef.xml"), INSP_DEF);
+}
+
+/// LS3 のロットの検査の記録（件数・統計）
+fn ls3_sums(lot: &Path, base: Time, recs: &[Rec], n_img: usize) {
     let mut cc = vec![0i64; 8];
-    for r in &recs {
+    for r in recs {
         let k = int_of(r, "kindID");
         if int_of(r, "type") == 1 && k < 8 {
             cc[k as usize] += 1;
@@ -627,6 +643,63 @@ pub fn make_ls3(root: &Path, name: &str, n_cab: usize, per_cab: usize, w: usize,
     let mask: Rec = vec![("date_time", ticks(base.plus_minutes(-2), 2, true)), ("mask", Val::L(vec![3, 5]))];
     write_dat(&lot.join("SLIT_MASK_STAT.dat"), "SLIT_MASK_STAT", &[mask], None);
     write(&lot.join("notes.txt"), b"memo");
+}
+
+/// 欠陥 1 つとその画像（px: 幅・高さ・明るさ〈記録の順。検査計の画像は上の行から入っている〉）
+pub struct Spot {
+    /// 面（0: 裏・1: 表）
+    pub side: i64,
+    pub x: f64,
+    pub y: f64,
+    pub kind: i64,
+    /// 幅・長さ（mm）
+    pub size: (f64, f64),
+    pub px: (usize, usize, Vec<u8>),
+}
+
+/// 決めた欠陥と画像を並べた LS3 のロット（画像の一致率の試験と、画面の撮影に使う）
+pub fn make_spots(root: &Path, name: &str, spots: &[Spot]) -> PathBuf {
+    let lot = lot_dir(root, "LS3", name);
+    let base = Time::parse(name);
+    ls3_conds(&lot);
+    let recs: Vec<Rec> = (0i64..)
+        .zip(spots)
+        .map(|(i, s)| {
+            vec![
+                ("detectNo", Val::I(i + 1)),
+                ("type", Val::I(1)),
+                ("kindID", Val::I(s.kind)),
+                ("group", Val::I(s.side)),
+                ("camera", Val::I(s.side * 3 + floordiv(s.x, 560.0) as i64)),
+                ("x_mm", Val::F(round3(100.0 + s.x))),
+                ("base_x", Val::F(100.0)),
+                ("x_end", Val::F(100.0 + 1650.0)),
+                ("y_mm", Val::F(round3(s.y * 1000.0))),
+                ("width_mm", Val::F(round3(s.size.0))),
+                ("length_mm", Val::F(round3(s.size.1))),
+                ("area_mm", Val::F(round3(s.size.0 * s.size.1 * 0.7))),
+                ("line_speed", Val::F(250.0)),
+                ("datetime", ticks(base.plus_seconds(30.0 + s.y * 0.24), 2, true)),
+                ("image_id", Val::I(70000 + i * 3)),
+            ]
+        })
+        .collect();
+    write_dat(&lot.join("DETECT_INFO.dat"), "DETECT_INFO", &recs, None);
+    let files: Vec<(String, Vec<u8>)> = (0..)
+        .zip(spots)
+        .map(|(i, Spot { px: (w, h, px), .. })| {
+            let pixels: Vec<u8> = px.chunks(*w).flat_map(|r| r.iter().copied().chain(std::iter::repeat_n(0, (4 - w % 4) % 4))).collect();
+            (format!("{i}.bmp"), bmp_of(*w, *h, &pixels))
+        })
+        .collect();
+    mkdir(&lot.join("img"));
+    write(&lot.join("img").join("0000.cab"), cab(&files));
+    let links: Vec<Rec> = (0i64..)
+        .zip(&recs)
+        .map(|(i, r)| vec![("image_fileno", Val::I(i)), ("detect_recno", Val::I(i)), ("image_id", Val::I(int_of(r, "image_id")))])
+        .collect();
+    write_dat(&lot.join("IMAGE_LINK.dat"), "IMAGE_LINK", &links, None);
+    ls3_sums(&lot, base, &recs, spots.len());
     lot
 }
 

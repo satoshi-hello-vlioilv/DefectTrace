@@ -11,7 +11,7 @@ use super::{data, CalcView};
 use crate::api::{api, q};
 use crate::model::{model, Mode};
 use crate::prefs::pref;
-use crate::views::pairs::{groups_of, Defect, PairsData};
+use crate::views::pairs::{groups_of, sims_of, Defect, PairsData, Sims};
 use crate::views::views;
 use gpui::{App, Context, Window};
 use serde_json::{json, Value};
@@ -95,6 +95,8 @@ pub struct SoilCand {
     pub dx: f64,
     pub base: Defect,
     pub cand: Defect,
+    /// 画像の一致率（％。まだ・比べられないときは None）
+    pub rate: Option<u8>,
 }
 
 impl SoilCand {
@@ -104,18 +106,20 @@ impl SoilCand {
     }
 }
 
-/// 転写候補の組を、汚れ位置の候補の並び（基準の欠陥の長さ方向順・基準ごとに長さ差の小さい順）にする。front: 表基準。
-pub fn soil_cands_of(d: &PairsData, front: bool) -> Vec<SoilCand> {
-    groups_of(d, front, false, "y")
+/// 転写候補の組を、汚れ位置の候補の並びにする（転写候補の一覧と同じ、画像の似ている順。まだ比べていなければ、基準の欠陥の長さ方向順）。front: 表基準。
+pub fn soil_cands_of(d: &PairsData, sims: &Sims, front: bool) -> Vec<SoilCand> {
+    let mut out: Vec<SoilCand> = groups_of(d, sims, front, false, "y")
         .into_iter()
         .flat_map(|g| {
             let base = d.defects[&g.base].clone();
             g.cands.into_iter().filter_map(move |c| {
                 let cand = d.defects.get(&c.d)?.clone();
-                Some(SoilCand { a: base.y, b: cand.y, dx: c.dx, base: base.clone(), cand })
+                Some(SoilCand { a: base.y, b: cand.y, dx: c.dx, base: base.clone(), cand, rate: c.rate() })
             })
         })
-        .collect()
+        .collect();
+    out.sort_by_key(|c| std::cmp::Reverse(c.rate));
+    out
 }
 
 /// 工程の作業日（「26/09/17 17:16:31」「2026/09/17」）から、検査データを探す日の範囲（最初の日の前日〜最後の日の 30 日後。"YYYY-MM-DD"）。
@@ -261,6 +265,7 @@ impl CalcView {
     /// 結び付けたロットの転写候補を読む（条件は「転写候補」の見方と同じ物を使う）。
     fn load_cands(&mut self, cx: &mut Context<Self>) {
         self.cands.clear();
+        self.rate_task = None;
         let Some(l) = self.link.lot().cloned() else {
             self.cands_task = None;
             return;
@@ -278,13 +283,30 @@ impl CalcView {
                 }
                 me.cands_task = None;
                 me.dock_page = 0;
-                me.cands = match r {
-                    Ok(v) => soil_cands_of(&PairsData::parse(&v), front),
-                    Err(_) => vec![],
-                };
+                me.cands.clear();
+                if let Ok(v) = r {
+                    let d = PairsData::parse(&v);
+                    me.cands = soil_cands_of(&d, &Sims::new(), front);
+                    me.rate_cands(d, l.path, front, cx);
+                }
                 cx.notify();
             });
         }));
+    }
+
+    /// 候補に画像の一致率を付け、似ている順に並べる（画像を読むので、候補を先に出してから。聞けなければ付けない）。
+    fn rate_cands(&mut self, d: PairsData, lot: String, front: bool, cx: &mut Context<Self>) {
+        self.rate_task = sims_of(&d, &lot, "img", &Sims::new(), cx).map(|t| {
+            cx.spawn(async move |this, cx| {
+                let Ok(sims) = t.await else { return };
+                let _ = this.update(cx, |me, cx| {
+                    if me.link.lot().map(|x| &x.path) == Some(&lot) {
+                        me.cands = soil_cands_of(&d, &sims, front);
+                        cx.notify();
+                    }
+                });
+            })
+        });
     }
 
     /// 帯に出している候補 i を汚れ位置 A（基準）・B（候補）に入れて計算する。
@@ -354,12 +376,12 @@ mod tests {
         let d = PairsData::parse(&json!({"ok": true, "front": 1, "back": 2, "nf": 2, "nb": 2,
             "defects": [def(0, 1, 30.0), def(1, 1, 10.0), def(2, 2, 31.0), def(3, 2, 12.0)],
             "pairs": [[0, 2, 0.5, 1.0], [1, 2, -0.2, 21.0], [1, 3, 0.1, 2.0]]}));
-        let c = soil_cands_of(&d, true);
+        let c = soil_cands_of(&d, &Sims::new(), true);
         // 基準（表）の長さ方向順、基準ごとに長さ差の小さい順。A は基準・B は候補の位置
         assert_eq!(c.iter().map(|c| (c.a, c.b)).collect::<Vec<_>>(), vec![(10.0, 12.0), (10.0, 31.0), (30.0, 31.0)]);
         assert_eq!(c[0].dy(), 2.0);
         // 裏基準なら A は裏の欠陥
-        let c = soil_cands_of(&d, false);
+        let c = soil_cands_of(&d, &Sims::new(), false);
         assert_eq!(c.first().map(|c| (c.a, c.b)), Some((12.0, 10.0)));
     }
 }
