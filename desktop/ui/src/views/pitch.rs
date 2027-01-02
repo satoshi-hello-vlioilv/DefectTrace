@@ -266,7 +266,7 @@ impl PitchView {
                 me.reload = None;
                 cx.notify();
             }
-            ModelEvent::LinkReady => me.load(cx),
+            ModelEvent::LinkReady | ModelEvent::OnceChanged => me.load(cx),
             ModelEvent::ViewChanged => {
                 if model(cx).read(cx).view == View::Pitch {
                     window.focus(&me.focus, cx);
@@ -324,6 +324,7 @@ impl PitchView {
             ("pmin", &v(&self.pmin)),
             ("pmax", &v(&self.pmax)),
             ("skip", self.skip),
+            crate::views::pairs::once_arg(cx),
         ])
     }
 
@@ -554,6 +555,7 @@ impl PitchView {
 
     /// MAP で押した欠陥を含む候補を選ぶ。
     pub fn pick_defect(&mut self, i: i64, cx: &mut Context<Self>) {
+        let i = model(cx).read(cx).once.lead(i);
         let hit = self
             .data
             .as_ref()
@@ -849,6 +851,13 @@ impl PitchView {
                                 .whitespace_nowrap()
                                 .child(format!("{} mm", fmt2(m.x))),
                         )
+                        .children((m.shots > 1).then(|| {
+                            div()
+                                .text_size(u(fs::XS))
+                                .line_height(u(15.))
+                                .text_color(rgb(super::map::data::col::SUB_ON))
+                                .child(format!("⧉ {}枚", m.shots))
+                        }))
                         .children(near.map(|t| {
                             div()
                                 .text_size(u(fs::XS))

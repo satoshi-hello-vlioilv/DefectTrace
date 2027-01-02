@@ -22,7 +22,7 @@ use crate::keys::Dir;
 use crate::model::{key_of, model, Item, ModelEvent, View};
 use crate::prefs::{pref, set_pref};
 use crate::theme::{fs, mono_font, pal, u, ui_font};
-use crate::views::{classify, pairs, report, views, DragImages, DragPreview, Scene};
+use crate::views::{classify, once, pairs, report, views, DragImages, DragPreview, Scene};
 use crate::widgets::{btn, btn_primary, empty, measure, seg, seg_btn, select_field, select_opt, tip, Face, Ruler};
 use gpui::prelude::*;
 use gpui::{
@@ -560,6 +560,7 @@ impl GridView {
                 let its = by_rank.get(&rank).map(Vec::as_slice).unwrap_or(&[]);
                 let n = count(c);
                 let shown: Vec<usize> = its.iter().copied().filter(|&i| m.shown(&m.items[i])).collect();
+                let hits = m.once.count(shown.iter().map(|&i| &m.items[i]));
                 let state = match c["state"].as_str() {
                     Some("done") => CabState::Done,
                     Some("error") => CabState::Error,
@@ -571,6 +572,8 @@ impl GridView {
                 }
                 let text = match state {
                     CabState::Done if narrowed => format!("{} / {n}枚", shown.len()),
+                    // 重複を 1 件にまとめていれば、欠陥の件数と元の枚数（続きの画像を出していても件数は同じ）
+                    CabState::Done if hits < n => format!("{hits}件（{n}枚）"),
                     CabState::Done => format!("{n}枚"),
                     CabState::Error => "失敗".into(),
                     CabState::Run => "読込中".into(),
@@ -1033,7 +1036,10 @@ impl GridView {
                 };
                 head_line(&r, brief.as_deref())
             }
-            None => div().text_size(u(fs::SM)).text_color(rgb(pal::SUB)).child(format!("{} 枚", model(cx).read(cx).shown_count())),
+            None => {
+                let (n, _, unit) = model(cx).read(cx).found();
+                div().text_size(u(fs::SM)).text_color(rgb(pal::SUB)).child(format!("{n} {unit}"))
+            }
         };
         div()
             .flex()
@@ -1129,6 +1135,9 @@ impl GridView {
             tag,
             value,
             note: crate::marks::note_tag(&it.g, &key, cx).map(|t| t.into_any_element()),
+            once: once::card_tag(&it, cx),
+            stacked: mh.read(cx).once.folded(&key),
+            mate: mh.read(cx).once.mate(&key),
         };
         let el = card::card(data, SharedString::from(format!("card-{i}")), badge, cx)
             .id(("card", i))

@@ -196,13 +196,6 @@ impl Spec {
         }
     }
 
-    /// 画像の中心からずらした物（大きな汚れが隣の画像にまたがる所）
-    fn shifted(&self, dx: f64) -> Spec {
-        let mut s = self.clone();
-        s.bits.iter_mut().for_each(|b| b.x += dx);
-        s
-    }
-
     /// 引き伸ばす前に占める広がり（中心から端まで）
     fn reach(&self) -> f64 {
         self.bits.iter().map(|b| b.x.hypot(b.y) + b.half * 1.1 + b.r * 1.8 + b.soft).fold(0.0, f64::max)
@@ -273,6 +266,19 @@ impl Spec {
             ox += rnd.range(-0.5, 0.5) * far / px.0;
             oy += rnd.range(-0.5, 0.5) * far / px.1;
         }
+        self.expose(px, flip, band, (w, h), (ox, oy), rnd)
+    }
+
+    /// 欠陥の中心が画像の at（px）に来るように写す
+    fn expose(
+        &self,
+        px: (f64, f64),
+        flip: Flip,
+        band: bool,
+        (w, h): (usize, usize),
+        (ox, oy): (f64, f64),
+        rnd: &mut Lcg,
+    ) -> (Raster, (f64, f64)) {
         // ごく稀に、別の欠陥が同じ画像に混ざる
         let other = (rnd.unit() < MIXED).then(|| {
             let a = rnd.range(0.0, TAU);
@@ -306,6 +312,68 @@ impl Spec {
         let size = (mm(x0, x1, px.0), mm(y0, y1, px.1));
         (Raster { w, h, ch: 1, px: out }, size)
     }
+}
+
+/// 近くで続けて写した 1 枚: 検出した位置（mm）・画像・検査計が測る大きさ（mm）
+pub struct Snap {
+    pub at: (f64, f64),
+    pub image: Raster,
+    pub size: (f64, f64),
+}
+
+/// 1 つの大きな欠陥が、中心をずらして何枚にも写った物。検出の位置は、画像の中央が指す所から少しゆれる
+pub fn burst(s: &Spec, n: usize, px: (f64, f64), flip: Flip, rnd: &mut Lcg) -> Vec<Snap> {
+    let size = (rnd.range(90.0, 150.0) as usize, rnd.range(90.0, 130.0) as usize);
+    let (w, h) = (size.0 as f64 * px.0, size.1 as f64 * px.1);
+    // 中心は、運転方向へ、欠陥の上を少しずつ進む（欠陥の外までは行かない）
+    let (top, tail) = (-s.reach() * (1.0 + s.pull.0) * 0.7, s.reach() * (1.0 + s.pull.1) * 0.7);
+    let run = ((tail - top) * rnd.range(0.4, 0.9)).min((n - 1) as f64 * 0.7 * h);
+    let (mid, slant) = ((top + tail) / 2.0, rnd.range(-0.25, 0.25) * s.reach());
+    (0..n)
+        .map(|k| {
+            let t = k as f64 / (n - 1).max(1) as f64 - 0.5;
+            let c = (t * slant + rnd.range(-0.03, 0.03) * w, mid + t * run + rnd.range(-0.03, 0.03) * h);
+            let turn = |v: f64, on: bool| if on { -v } else { v };
+            let o = (w / 2.0 - turn(c.0, flip & 1 != 0), h / 2.0 - turn(c.1, flip & 2 != 0));
+            let (r, mm) = s.expose(px, flip, false, size, (o.0 / px.0, o.1 / px.1), rnd);
+            Snap { at: (c.0 + rnd.range(-0.5, 0.5), c.1 + rnd.range(-1.0, 1.0)), image: r, size: mm }
+        })
+        .collect()
+}
+
+/// 近くにあるがくっついていない、2 つの別の欠陥（twin: 同じロールの傷のように見た目がそっくり）。→ 2 つと中心の差 mm（長さ方向に near の間）
+pub fn neighbors(twin: bool, near: (f64, f64), rnd: &mut Lcg) -> (Spec, Spec, (f64, f64)) {
+    loop {
+        let a = Spec::new(rnd);
+        let b = if twin { a.copy(0.75, rnd) } else { Spec::new(rnd) };
+        let gap = (rnd.range(-1.0, 1.0) * if twin { 1.0 } else { 8.0 }, rnd.range(near.0, near.1));
+        // 中心を結ぶ線の上で、どちらの濃さも無い所が続けば離れている
+        let clear = |k: usize| {
+            let t = k as f64 / 200.0;
+            a.at(gap.0 * t, gap.1 * t).abs().max(b.at(gap.0 * (t - 1.0), gap.1 * (t - 1.0)).abs()) < 0.02
+        };
+        if (0..200).filter(|&k| clear(k)).count() as f64 / 200.0 * gap.0.hypot(gap.1) > 0.8 {
+            return (a, b, gap);
+        }
+    }
+}
+
+/// 近くに並んだ 2 つの別の欠陥（gap: 中心の差 mm）。1 枚に両方が入ることもある
+pub fn beside((a, b, gap): (Spec, Spec, (f64, f64)), px: (f64, f64), rnd: &mut Lcg) -> Vec<Snap> {
+    let size = (rnd.range(90.0, 150.0) as usize, rnd.range(90.0, 130.0) as usize);
+    [(&a, &b, 1.0), (&b, &a, -1.0)]
+        .into_iter()
+        .map(|(me, other, side)| {
+            let o = (size.0 as f64 / 2.0, size.1 as f64 / 2.0);
+            let (mut r, mm) = me.expose(px, 0, false, size, o, rnd);
+            for (i, v) in r.px.iter_mut().enumerate() {
+                let (x, y) = (((i % size.0) as f64 - o.0) * px.0 - gap.0 * side, ((i / size.0) as f64 - o.1) * px.1 - gap.1 * side);
+                *v = (*v as f64 + other.contrast * other.at(x, y)).clamp(0.0, 255.0) as u8;
+            }
+            let c = if side > 0.0 { (0.0, 0.0) } else { gap };
+            Snap { at: (c.0 + rnd.range(-0.5, 0.5), c.1 + rnd.range(-1.0, 1.0)), image: r, size: mm }
+        })
+        .collect()
 }
 
 /// 写した欠陥 1 つ（見た目の控え〈見分けられなければ None〉と、欠陥データの大きさ mm）
@@ -348,7 +416,7 @@ pub fn lot(n: usize, transfer: bool, fine: f64, seed: u64) -> Lot {
 /// 比べる形に（物差しは、写した物どうしから推し量る）
 pub fn shots(v: &[Photo]) -> Vec<Option<Shot<'_>>> {
     let ruler = Ruler::new(v.iter().filter_map(|p| Some((p.0.as_ref()?, p.1))));
-    v.iter().map(|p| p.0.as_ref().map(|l| (l, ruler.per(l, p.1)))).collect()
+    v.iter().map(|p| p.0.as_ref().map(|l| Shot::new(l, ruler.per(l, p.1)))).collect()
 }
 
 /// 列 1 つ（同じロールの傷が n 個。stray 個は、たまたま混じった別の欠陥〈後ろ側〉）
@@ -381,7 +449,7 @@ pub struct Placed {
 }
 
 /// 見本のロット（画面の撮影と試験）: 表から裏へ転写した 5 組・それぞれの近くにたまたまある裏の欠陥・同じロールの傷の列（後ろの 1 つは別物）・
-/// たまたま等間隔に並んだ別物の列・2 枚にまたがる大きな汚れ・ほかの欠陥。裏の画像は左右が逆に写る
+/// たまたま等間隔に並んだ別物の列・ほかの欠陥・表で 4 枚、裏へ転写した側で 3 枚に写った大きな汚れ 1 つ。裏の画像は左右が逆に写る
 pub fn sample() -> Vec<Placed> {
     let mut rnd = Lcg(2027);
     let mut out: Vec<Placed> = vec![];
@@ -412,13 +480,18 @@ pub fn sample() -> Vec<Placed> {
         let (s, dx) = (Spec::new(&mut rnd), rnd.range(-3.5, 3.5));
         put(&s, false, 905.0 + dx, 2210.0 + k as f64 * 2.204 + rnd.range(-0.02, 0.02), &mut rnd);
     }
-    let big = Spec::of(5, &mut rnd);
-    for d in [-4.0, 4.0] {
-        put(&big.shifted(-d), true, 1480.0 + d, 820.0, &mut rnd);
-    }
     for _ in 0..12 {
         let (s, x, y) = (Spec::new(&mut rnd), rnd.range(40.0, 1600.0), rnd.range(20.0, 2990.0));
         put(&s, rnd.unit() < 0.5, x, y, &mut rnd);
+    }
+    // 大きな汚れと、それが裏へ転写した物。どちらも中心をずらして何枚にも写る
+    let mut rnd = Lcg(77);
+    let big = Spec::of(5, &mut rnd);
+    for (front, x, y, n) in [(true, 1480.0, 820.0, 4), (false, 1481.2, 832.9, 3)] {
+        let (px, flip, s) = if front { ((0.1, 0.12), 0, big.clone()) } else { ((0.12, 0.1), 1, big.copy(0.7, &mut rnd)) };
+        for p in burst(&s, n, px, flip, &mut rnd) {
+            out.push(Placed { front, x: x + p.at.0, y: y + p.at.1 / 1000.0, kind: 2, size: p.size, image: p.image });
+        }
     }
     out
 }

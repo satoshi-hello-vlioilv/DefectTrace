@@ -5,7 +5,7 @@ use crate::keys::{self, Dir, Go, Leave, Typing};
 use crate::model::{model, Mode, ModelEvent, View};
 use crate::theme::{fs, mono_font, pal, u};
 use crate::views::layout::{layout_state, LayoutState};
-use crate::views::{close_top, lotnav, views, Overlay, Views};
+use crate::views::{close_top, lotnav, once, views, Overlay, Views};
 use crate::widgets::{btn_ghost, count_badge, tip, DragEnd};
 use gpui::prelude::*;
 use gpui::{
@@ -660,6 +660,8 @@ impl MainView {
             _ => {}
         }
         let back = if mode == Mode::Images { "Esc 画像へ戻る" } else { "Esc 表へ戻る" };
+        // 選んでいる欠陥が何枚にも写っているときだけ
+        let more = if model(cx).read(cx).once_key().is_some() { " / Space 続きの画像" } else { "" };
         if typing.is_some() && self.views.calc.read(cx).is_editing() {
             return "Enter 下の行へ / ↑↓ 上下の行へ / Esc 直すのを終える".into();
         }
@@ -707,10 +709,10 @@ impl MainView {
             // 候補が 1 つも無いときは、効かないキーを出さない
             (_, View::Pairs) if self.views.pairs.read(cx).is_empty() => lots,
             (_, View::Pitch) if self.views.pitch.read(cx).is_empty() => lots,
-            (_, View::Pairs) => format!("↑↓ 候補を選ぶ / Enter 並べて見る / {lots}"),
+            (_, View::Pairs) => format!("↑↓ 候補を選ぶ / Enter 並べて見る{more} / {lots}"),
             (_, View::Pitch) => format!("↑↓ 候補 / ←→ その中の欠陥 / Enter 拡大 / {lots}"),
             (_, View::Compare) => format!("↑↓ 行を選ぶ / {lots}"),
-            _ => format!("↑↓←→ 画像を選ぶ（Shift 続けて選ぶ） / Enter 拡大 / {lots} / Ctrl+C コピー / Ctrl+P 印刷 / Ctrl+K 計算"),
+            _ => format!("↑↓←→ 画像を選ぶ（Shift 続けて選ぶ） / Enter 拡大{more} / {lots} / Ctrl+C コピー / Ctrl+P 印刷 / Ctrl+K 計算"),
         }
     }
 
@@ -897,11 +899,15 @@ impl Render for MainView {
             }))
             .on_action(cx.listener(|me, l: &Leave, w, cx| me.leave_input(l.dir, w, cx)))
             .on_action(cx.listener(|_, _: &PressSpot, w, cx| {
-                if !keys::marked() {
+                // 印の付いた物を押す。無ければ、選んでいる欠陥の続きの画像を出す・たたむ
+                let more = !keys::modal_open() && model(cx).read(cx).once_key().is_some();
+                if !keys::marked() && !more {
                     return cx.propagate();
                 }
-                w.defer(cx, |w, cx| {
-                    keys::press(w, cx);
+                w.defer(cx, move |w, cx| {
+                    if !keys::press(w, cx) && more {
+                        once::toggle(cx);
+                    }
                 });
             }))
             .on_action(cx.listener(|_, _: &OpenViewer, w, cx| w.defer(cx, enter)))

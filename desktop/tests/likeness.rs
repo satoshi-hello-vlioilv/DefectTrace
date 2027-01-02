@@ -27,15 +27,35 @@ fn transfers_and_roll_marks_stand_out() {
     let got = a["pairs"].as_array().unwrap();
     assert_eq!(got.len(), pairs.len(), "聞いた組と同じ数・同じ並び");
     let total = |i: usize| got[i][0].as_i64().unwrap_or(-1);
+    // 後ろの 7 枚は、何枚にも写った大きな汚れ（下で見る）
+    let n = spots.len();
+    let big = |v: &Value| v["pairs"].as_array().unwrap().iter().filter(|x| x[0].as_u64().unwrap() as usize >= n - 7).count();
     // 転写した 5 組（長さ差 12.9 m）はどれも 80% 以上で、同じ基準のほかの候補より高い
     let (mut seen, mut top) = (0, 0);
-    for (i, x) in pairs.iter().enumerate().filter(|(_, x)| (x[3].as_f64().unwrap() - 12.9).abs() < 0.01) {
+    for (i, x) in pairs
+        .iter()
+        .enumerate()
+        .filter(|(i, x)| ids[*i][0].as_u64().unwrap() < n as u64 - 7 && (x[3].as_f64().unwrap() - 12.9).abs() < 0.01)
+    {
         let rest = pairs.iter().enumerate().filter(|(j, y)| *j != i && y[0] == x[0]).map(|(j, _)| total(j)).max().unwrap_or(-1);
         assert!(total(i) >= 80, "転写した組 {x}: {}%", total(i));
         seen += 1;
         top += (total(i) > rest) as usize;
     }
     assert_eq!((seen, top), (5, 5));
+
+    // 大きな汚れは、表で 4 枚・裏で 3 枚に写っている。1 つと数えると、4×3 の組が 1 組になり、ほかの組は変わらない
+    let g = ask(&app, "GET", "/api/bursts", &q, Value::Null);
+    let mut ids: Vec<Vec<i64>> =
+        (g["groups"].as_array().unwrap().iter()).map(|v| v.as_array().unwrap().iter().map(|i| i.as_i64().unwrap()).collect()).collect();
+    ids.iter_mut().for_each(|v| v.sort());
+    ids.sort();
+    assert_eq!(ids, [(n as i64 - 7..n as i64 - 3).collect::<Vec<_>>(), (n as i64 - 3..n as i64).collect()], "連写の組");
+    let one = ask(&app, "GET", "/api/pairs", &format!("{q}&tol=5&one=1"), Value::Null);
+    assert!(big(&p) >= 10 && big(&one) == 1, "まとめる前 {} 組・後 {} 組", big(&p), big(&one));
+    assert_eq!(one["pairs"].as_array().unwrap().len(), pairs.len() - big(&p) + 1);
+    assert_eq!((one["nf"].as_u64().unwrap() + 3, one["nb"].as_u64().unwrap() + 2), (p["nf"].as_u64().unwrap(), p["nb"].as_u64().unwrap()));
+    assert!(one["defects"].as_array().unwrap().iter().any(|d| d["shots"] == 4));
 
     let p = ask(&app, "GET", "/api/pitch", &format!("{q}&tol=5&ytol=0.06&n=3&pmin=0.1&skip=0"), Value::Null);
     let chains = p["chains"].as_array().unwrap();

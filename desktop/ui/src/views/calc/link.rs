@@ -272,8 +272,14 @@ impl CalcView {
         };
         let p = |k: &str, d: &str| pref::<String>(cx, k).unwrap_or_else(|| d.to_string());
         let front = p("pBase", "front") != "back";
-        let query =
-            q(&[("lot", &l.path), ("g", "img"), ("tol", &p("pTol", "5")), ("maxdy", &p("pMaxDy", "")), ("mirror", &p("pMirror", "0"))]);
+        let query = q(&[
+            ("lot", &l.path),
+            ("g", "img"),
+            ("tol", &p("pTol", "5")),
+            ("maxdy", &p("pMaxDy", "")),
+            ("mirror", &p("pMirror", "0")),
+            crate::views::pairs::once_arg(cx),
+        ]);
         let t = api(cx).get(cx, "/api/pairs", query);
         self.cands_task = Some(cx.spawn(async move |this, cx| {
             let r = t.await;

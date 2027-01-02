@@ -13,7 +13,7 @@ use crate::views::map::data::col;
 use crate::views::map::parts::{
     self, face_tag, fld, fmt2, input_el, input_text, mark_span, num_input, pbar, psum, remembered, sgn, thumb_box,
 };
-use crate::views::{views, Scene};
+use crate::views::{once, views, Scene};
 use crate::widgets::{btn, btn_primary, check_label, empty, measure, seg, seg_btn, tip};
 use dt_core::text::{num_text, text_of};
 use gpui::prelude::*;
@@ -47,6 +47,8 @@ pub struct Defect {
     pub kmark: String,
     pub kcolor: String,
     pub img: Option<String>,
+    /// 続けて写った枚数（重複検出を 1 件と数えているとき。ふつうは 1）
+    pub shots: usize,
 }
 
 impl Defect {
@@ -62,6 +64,7 @@ impl Defect {
             kmark: text_of(&v["kmark"]),
             kcolor: text_of(&v["kcolor"]),
             img: v["img"].as_str().map(str::to_string),
+            shots: v["shots"].as_u64().unwrap_or(1) as usize,
         }
     }
 }
@@ -158,7 +161,12 @@ pub fn sims_of(d: &PairsData, lot: &str, g: &str, known: &Sims, cx: &App) -> Opt
     if ask.is_empty() {
         return None;
     }
-    let t = api(cx).send_long(cx, "POST", "/api/likeness", serde_json::json!({"lot": lot, "g": g, "pairs": ask}));
+    let t = api(cx).send_long(
+        cx,
+        "POST",
+        "/api/likeness",
+        serde_json::json!({"lot": lot, "g": g, "pairs": ask, "one": model(cx).read(cx).once.on}),
+    );
     Some(cx.background_spawn(async move {
         let v = t.await?;
         Ok(ask.iter().enumerate().map(|(i, p)| (*p, Sim::parse(&v["pairs"][i]))).collect())
@@ -342,6 +350,11 @@ impl PairsView {
                 cx.notify();
             }
             ModelEvent::LinkReady => me.load(cx),
+            ModelEvent::OnceChanged => {
+                // 比べる画像の選び方が変わるので、一致率も聞き直す
+                me.sims.clear();
+                me.load(cx);
+            }
             ModelEvent::ViewChanged => {
                 if model(cx).read(cx).view == View::Pairs {
                     window.focus(&me.focus, cx);
@@ -392,7 +405,12 @@ impl PairsView {
     /// 探す条件（問い合わせの字。1 枚まとめも同じ条件で数える）。
     pub fn conditions(&self, cx: &App) -> String {
         let tol = input_text(&self.tol, cx).parse::<f64>().unwrap_or(0.0).max(0.0);
-        q(&[("tol", &num_text(tol)), ("maxdy", &input_text(&self.maxdy, cx)), ("mirror", if self.mirror { "1" } else { "0" })])
+        q(&[
+            ("tol", &num_text(tol)),
+            ("maxdy", &input_text(&self.maxdy, cx)),
+            ("mirror", if self.mirror { "1" } else { "0" }),
+            once_arg(cx),
+        ])
     }
 
     /// /api/pairs を読む。
@@ -582,6 +600,7 @@ impl PairsView {
 
     /// MAP で押した欠陥を含む候補を選ぶ（基準なら最初の候補、候補なら その組）。
     pub fn pick_defect(&mut self, i: i64, _window: &mut Window, cx: &mut Context<Self>) {
+        let i = model(cx).read(cx).once.lead(i);
         if let Some(gi) = self.plist.iter().position(|g| g.base == i) {
             self.select(gi, 0, cx);
             return;
@@ -594,6 +613,7 @@ impl PairsView {
 
     /// 画像のカードの札から: 基準をその欠陥の面にし、画像ありのみを外して、その欠陥の候補を選ぶ。
     fn show_of(&mut self, d: i64, cx: &mut Context<Self>) {
+        let d = model(cx).read(cx).once.lead(d);
         let Some(data) = self.data.clone() else { return };
         let Some(def) = data.defects.get(&d) else { return };
         let front = def.side == data.front;
@@ -1115,7 +1135,15 @@ impl PairsView {
                     .min_w_0()
                     .items_center()
                     .gap_x(u(if low { 8. } else { 12. }))
-                    .child(div().flex().items_center().gap(u(6.)).child(face_tag(&base.side, cx)).child(name_of(base)))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(u(6.))
+                            .child(face_tag(&base.side, cx))
+                            .child(name_of(base))
+                            .children(once::row_tag(&format!("b{gi}"), base, cx)),
+                    )
                     .child(place_of(base, pal::SUB).flex_wrap().gap_x(u(if low { 8. } else { 12. })).text_size(u(fs::SM))),
             )
             .child(fold.unwrap_or_else(n))
@@ -1137,11 +1165,14 @@ impl PairsView {
                 .child(div().text_size(u(fs::XS)).line_height(u(15.)).whitespace_nowrap().text_color(rgb(ink)).child(t))
         };
         let (pa, pm, pb) = match sim {
-            Some(s) => (
-                alike::picture(g.base, c.d, Pic::Cut(0), k.who, cx),
-                Some(alike::picture(g.base, c.d, Pic::Over(s.flip, k.face), k.who, cx)),
-                alike::picture(c.d, g.base, Pic::Cut(s.flip), k.who, cx),
-            ),
+            Some(s) => {
+                let (a, b) = s.pics(self.front);
+                (
+                    alike::picture(a, b, Pic::Cut(0), k.who, cx),
+                    Some(alike::picture(a, b, Pic::Over(s.flip, k.face), k.who, cx)),
+                    alike::picture(b, a, Pic::Cut(s.flip), k.who, cx),
+                )
+            }
             None => (
                 thumb_box(base.img.as_deref(), side, side, false, k.who, cx),
                 None,
@@ -1174,8 +1205,9 @@ impl PairsView {
         let n = k.dys.iter().filter(|d| (*d - c.dy).abs() <= SAME_DY).count();
         (!c.far() && n > 1).then(|| {
             crate::widgets::flag(format!("同じ距離 {n}組"), crate::widgets::Tone::Plain)
-                .bg(rgb(pal::PANE))
-                .border_color(rgb(pal::ACC))
+                // 押せない札なので、押せる札（白地に青い枠）と見分けられるように淡い地だけにする
+                .bg(rgb(pal::ACCBG))
+                .border_color(rgb(pal::ACCBG))
                 .text_color(rgb(pal::ACC))
                 .id(SharedString::from(format!("same-{id}")))
                 .tooltip(tip(format!(
@@ -1208,16 +1240,26 @@ impl PairsView {
             .gap(u(1.))
             .child(div().flex().items_center().gap(u(5.)).child(face_tag(&e.side, cx)).child(name_of(e)))
             .child(place_of(e, ink).flex_col().gap(u(0.)).text_size(u(fs::XS)).line_height(u(15.)))
+            .children(once::row_tag(id, e, cx).map(|t| div().flex().mt(u(2.)).child(t)))
             .children(self.dup_of(k, id, c))
     }
 
     /// 基準 1 つ: 見出しの 1 行と、候補 1 組ごとの行。
     fn group_rows(&self, k: &Ctx, gi: usize, g: &Group, cx: &mut Context<Self>) -> AnyElement {
         let head = self.base_line(k, gi, g, cx);
-        let rows: Vec<AnyElement> = (0..self.shown(g)).map(|ci| self.row(k, gi, g, ci, cx)).collect();
+        // 一致率で比べた 2 枚（基準の続きには、いちばん上の候補と比べた 1 枚を書く）
+        let used = |ci: usize| g.cands[ci].sim.flatten().map(|s| s.pics(self.front));
+        let more = once::row_shots(&format!("sb{gi}"), &k.d.defects[&g.base], used(0).map(|p| p.0), k.who, cx);
+        let rows: Vec<AnyElement> = (0..self.shown(g))
+            .flat_map(|ci| {
+                let shots = once::row_shots(&format!("sc{gi}-{ci}"), &k.d.defects[&g.cands[ci].d], used(ci).map(|p| p.1), k.who, cx);
+                [Some(self.row(k, gi, g, ci, cx)), shots.map(|s| s.into_any_element())].into_iter().flatten()
+            })
+            .collect();
         self.frame(gi, cx)
             .flex_col()
             .child(head.when(!rows.is_empty(), |d| d.border_b_1().border_color(rgb(pal::LINE2))))
+            .children(more)
             .children(rows)
             .into_any_element()
     }
@@ -1493,18 +1535,19 @@ impl PairViewer {
         let (p1, p2, p3) = (pv.clone(), pv.clone(), cx.entity());
         let sim = c.sim.flatten();
         let has_sim = sim.is_some();
+        let (pa, pb) = sim.map_or((base.i, cand.i), |s| s.pics(p.front));
         let align = has_sim && p.align;
         let face = if p.front { "front" } else { "back" };
-        let pane = |d: &Defect, role: &'static str, cut: Option<(i64, u8)>, cx: &mut App| {
-            let pic = cut.map(|(with, flip)| alike::picture(d.i, with, Pic::Cut(flip), who, cx));
+        let pane = |d: &Defect, role: &'static str, cut: Option<(i64, i64, u8)>, cx: &mut App| {
+            let pic = cut.map(|(i, with, flip)| alike::picture(i, with, Pic::Cut(flip), who, cx));
             pv_side(d, role, pic, who, cx)
         };
         let flip = sim.map_or(0, |s| s.flip);
-        let left = pane(&base, "基準", align.then_some((cand.i, 0)), cx);
+        let left = pane(&base, "基準", align.then_some((pa, pb, 0)), cx);
         let turned = ["候補", "候補・左右を逆に表示", "候補・上下を逆に表示", "候補・上下左右を逆に表示"][flip as usize & 3];
-        let right = pane(&cand, if align { turned } else { "候補" }, align.then_some((base.i, flip)), cx);
+        let right = pane(&cand, if align { turned } else { "候補" }, align.then_some((pb, pa, flip)), cx);
         let mid = sim.filter(|_| align).map(|s| {
-            let pic = alike::picture(base.i, cand.i, Pic::Over(s.flip, face), who, cx).size_full().bg(gpui::transparent_black());
+            let pic = alike::picture(pa, pb, Pic::Over(s.flip, face), who, cx).size_full().bg(gpui::transparent_black());
             pv_pane(
                 rgb(pal::HEAD_LINE).into(),
                 div().text_size(u(14.)).font_weight(FontWeight::BOLD).child("重ねた絵"),
@@ -1863,8 +1906,14 @@ fn fill_calc(a: f64, b: f64, search: bool, w: &mut Window, cx: &mut App) {
     model(cx).update(cx, |m, cx| m.set_mode(crate::model::Mode::Calc, cx));
 }
 
+/// 重複検出を 1 件と数えるか（転写候補・ピッチ候補の問い合わせの字）。
+pub fn once_arg(cx: &App) -> (&'static str, &'static str) {
+    ("one", if model(cx).read(cx).once.on { "1" } else { "0" })
+}
+
 /// 欠陥（DETECT_INFO の番号 d）の転写候補の数（画像のカードの「転写候補 n」の札。無ければ 0）。
 pub fn pair_count(d: i64, cx: &App) -> usize {
+    let d = model(cx).read(cx).once.lead(d);
     cx.try_global::<crate::views::Views>().and_then(|v| v.pairs.read(cx).pair_n.get(&d).copied()).unwrap_or(0)
 }
 
@@ -1911,7 +1960,7 @@ mod tests {
     #[test]
     fn the_likest_candidate_comes_first() {
         let mut d = data();
-        let sim = |total| Some(Sim { total, shape: total, size: total, dark: total, flip: 0 });
+        let sim = |total| Some(Sim { total, shape: total, size: total, dark: total, flip: 0, at: (0, 0) });
         // 基準 1 の候補: 2（長さ差 21・よく似ている）と 3（長さ差 2・画像なし＝比べられない）
         let sims = Sims::from([((0, 2), sim(40)), ((1, 2), sim(90))]);
         let g = groups_of(&d, &sims, true, false, "sim");

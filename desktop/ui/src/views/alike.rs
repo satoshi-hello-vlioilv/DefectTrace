@@ -15,13 +15,31 @@ pub struct Sim {
     pub size: u8,
     pub dark: u8,
     pub flip: u8,
+    /// 比べた 2 枚の欠陥の番号（表・裏）。何枚にも写った欠陥では、いちばん近い 2 枚（代表とは限らない）
+    pub at: (i64, i64),
 }
 
 impl Sim {
-    /// 答えの [一致率, 形, 大きさ, 濃さ, 向き]（比べられない組は null）。
+    /// 答えの [一致率, 形, 大きさ, 濃さ, 向き, 表, 裏]（比べられない組は null）。
     pub fn parse(v: &Value) -> Option<Sim> {
         let n = |i: usize| v[i].as_u64().map(|x| x.min(100) as u8);
-        Some(Sim { total: n(0)?, shape: n(1)?, size: n(2)?, dark: n(3)?, flip: n(4)? })
+        Some(Sim {
+            total: n(0)?,
+            shape: n(1)?,
+            size: n(2)?,
+            dark: n(3)?,
+            flip: n(4)?,
+            at: (v[5].as_i64().unwrap_or(-1), v[6].as_i64().unwrap_or(-1)),
+        })
+    }
+
+    /// 比べた 2 枚の欠陥の番号（基準・候補。front: 表が基準か）
+    pub fn pics(&self, front: bool) -> (i64, i64) {
+        if front {
+            self.at
+        } else {
+            (self.at.1, self.at.0)
+        }
     }
 
     /// 重ねるときの向き（小さな絵の下の字）。
@@ -30,7 +48,7 @@ impl Sim {
     }
 }
 
-/// 一致率の帯（試しの組で、80% 以上は同じ物の 7〜8 割・別物の 1〜2%、65% 以上は同じ物の 9 割・別物の 1〜2 割。examples/matchbench.rs）。
+/// 一致率の帯（試しの組で、80% 以上は同じ物の 8 割・別物の 1〜3%、65% 以上は同じ物の 9 割・別物の 1〜2 割。examples/matchbench.rs）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Band {
     Far,
@@ -75,7 +93,7 @@ impl Band {
 }
 
 /// 一致率の説明（どこでも同じ字）。
-pub const ABOUT: &str = "画像の欠陥どうしの近さ（形 4・大きさ 4・濃さ 2 の重みの平均）。位置は含みません。丸い点のように形に特徴が無い欠陥は、別物でも高く出ます";
+pub const ABOUT: &str = "画像の欠陥どうしの近さ（形 6・大きさ 2.5・濃さ 1.5 の重みの平均）。位置は含みません。丸い点のように形に特徴が無い欠陥は、別物でも高く出ます";
 
 /// 数と帯（87% よく似ている）。big: 数の大きさ。
 pub fn rate(total: u8, big: f32) -> Div {
@@ -179,8 +197,8 @@ mod tests {
 
     #[test]
     fn answers_and_bands() {
-        let s = Sim::parse(&json!([87, 100, 90, 57, 1])).unwrap();
-        assert_eq!((s.total, s.shape, s.size, s.dark, s.flip), (87, 100, 90, 57, 1));
+        let s = Sim::parse(&json!([87, 100, 90, 57, 1, 4, 9])).unwrap();
+        assert_eq!((s.total, s.shape, s.size, s.dark, s.flip, s.at), (87, 100, 90, 57, 1, (4, 9)));
         assert_eq!(Sim::parse(&Value::Null), None, "比べられない組");
         let b = |t| Band::of(t);
         assert_eq!((b(80), b(79), b(65), b(64)), (Band::Near, Band::Mid, Band::Mid, Band::Far));

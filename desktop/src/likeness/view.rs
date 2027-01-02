@@ -12,14 +12,14 @@ const ROOM: f64 = 1.7;
 /// 切り出す欠陥 1 つ: 画像・控えと大きさ・向き。
 pub struct Cut<'a> {
     pub image: &'a Raster,
-    pub shot: Shot<'a>,
+    pub shot: &'a Shot<'a>,
     pub flip: Flip,
 }
 
 impl Cut<'_> {
     /// 1 px の大きさ（mm。分からなければ 1）。
     fn per(&self) -> (f64, f64) {
-        let p = self.shot.1;
+        let p = self.shot.per;
         if p.0 > 0.0 && p.1 > 0.0 {
             p
         } else {
@@ -29,13 +29,13 @@ impl Cut<'_> {
 
     /// 欠陥の大きい方の辺（mm）。
     fn reach(&self) -> f64 {
-        let (p, l) = (self.per(), self.shot.0);
+        let (p, l) = (self.per(), self.shot.look);
         (l.w * p.0).max(l.h * p.1)
     }
 
     /// 欠陥の重心を真ん中に、1 辺 span mm の四角を SIDE×SIDE で読む（v: 画像と同じ並びの値・画像の外は out）。
     fn sample(&self, v: &[f64], span: f64, out: f64) -> Vec<f64> {
-        let ((px, py), l, r) = (self.per(), self.shot.0, self.image);
+        let ((px, py), l, r) = (self.per(), self.shot.look, self.image);
         let step = span / SIDE as f64;
         let at = |k: usize, turn: bool| (k as f64 + 0.5 - SIDE as f64 / 2.0) * step * if turn { -1.0 } else { 1.0 };
         let mut o = Vec::with_capacity(SIDE * SIDE);
@@ -60,7 +60,7 @@ impl Cut<'_> {
 
 /// 切り出した絵（濃淡のまま。span は 2 つの大きい方に合わせるので、並べると大きさの違いも見える）。
 pub fn cut(me: &Cut, other: &Cut) -> Raster {
-    let px = me.sample(&gray(me.image), me.reach().max(other.reach()) * ROOM, me.shot.0.ground);
+    let px = me.sample(&gray(me.image), me.reach().max(other.reach()) * ROOM, me.shot.look.ground);
     Raster { w: SIDE, h: SIDE, ch: 1, px: px.into_iter().map(|v| v.round().clamp(0.0, 255.0) as u8).collect() }
 }
 
@@ -69,7 +69,7 @@ pub fn laid(a: &Cut, b: &Cut, ink: [[u8; 3]; 2]) -> Raster {
     let span = a.reach().max(b.reach()) * ROOM;
     // 濃さを自分の濃さで割って 0〜1 に（片方が薄くても形を見比べられる）
     let soak = |c: &Cut| -> Vec<f64> {
-        let l = c.shot.0;
+        let l = c.shot.look;
         let v = smooth(&gray(c.image), c.image.w, c.image.h, l.blur);
         // 欠陥の範囲から外れた所（地のざらつき・隣の別の欠陥）は塗らない
         let (step, per) = (span / SIDE as f64, c.per());

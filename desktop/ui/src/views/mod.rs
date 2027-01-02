@@ -15,6 +15,7 @@ pub mod layout;
 pub mod lotnav;
 pub mod lottable;
 pub mod map;
+pub mod once;
 pub mod pairs;
 pub mod pins;
 pub mod pitch;
@@ -124,6 +125,7 @@ pub fn all_scenes() -> Vec<Scene> {
         viewer::scenes(),
         map::scenes(),
         pairs::scenes(),
+        once::scenes(),
         pitch::scenes(),
         compare::scenes(),
         lotnav::scenes(),

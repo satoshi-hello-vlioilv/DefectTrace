@@ -75,6 +75,7 @@ pub struct App {
     feats: Mutex<Vec<(LotKey, Arc<LotFeats>)>>,
     /// 欠陥の見た目の控え（画像の一致率。src/likeness）
     pub(crate) looks: crate::likeness::Looks,
+    pub(crate) joined: crate::likeness::Joined,
     /// 確認の印と所見（この PC だけ。src/marks.rs）
     pub marks: crate::marks::Marks,
     /// 転写・ピッチ計算のマスタ（10 秒覚える。src/calc.rs）
@@ -276,6 +277,7 @@ impl App {
             session: Default::default(),
             feats: Default::default(),
             looks: Default::default(),
+            joined: Default::default(),
             calc: Default::default(),
             lotdsp,
             quality,
@@ -837,6 +839,7 @@ impl App {
             }
             // 印刷・PDF（report/mod.rs の api）
             (m, p) if p.starts_with("/api/report/") => crate::report::api(self, m, p, &b),
+            ("GET", "/api/bursts") => self.bursts(&a),
             ("GET", "/api/pairs") => self.pairs(&a),
             ("GET", "/api/pitch") => self.pitch(&a),
             ("POST", "/api/likeness") => crate::likeness::api(self, &b),
@@ -1456,6 +1459,21 @@ impl App {
         ))
     }
 
+    /// GET /api/bursts?lot&g → 1 つの欠陥が続けて何枚にも写った物の組 {ok, groups: [[代表, ほか…], …], final}（欠陥は DETECT_INFO の番号）
+    fn bursts(&self, a: &Args) -> R {
+        let (lot, g) = (a.req("lot")?, safe_part(a.get("g").unwrap_or("img"))?);
+        let fin = self.image_map(lot, g)?.fin;
+        Ok(Reply::json(&json!({"ok": true, "groups": *crate::likeness::bursts(self, lot, g)?, "final": fin})))
+    }
+
+    /// 連写（1 つの欠陥が何枚にも写った物）を 1 件と数えるか（one=1）。→ 代表でない欠陥の番号 → 代表
+    fn joined(&self, a: &Args, lot: &str, g: &str) -> Result<analysis::Joined, Reply> {
+        if a.get("one") != Some("1") {
+            return Ok(Default::default());
+        }
+        Ok(analysis::Joined::new(&crate::likeness::bursts(self, lot, g)?))
+    }
+
     fn pairs(&self, a: &Args) -> R {
         let lot = a.req("lot")?;
         let g = safe_part(a.get("g").unwrap_or("img"))?;
@@ -1470,7 +1488,7 @@ impl App {
             ));
         }
         let m = self.image_map(lot, g)?;
-        let mut v = analysis::pairs(&res, &m.rev(), tol, maxdy, mirror);
+        let mut v = analysis::pairs(&res, &m.rev(), tol, maxdy, mirror, &self.joined(a, lot, g)?);
         v["final"] = json!(m.fin);
         Ok(Reply::json(&v))
     }
@@ -1502,7 +1520,7 @@ impl App {
             ));
         }
         let m = self.image_map(lot, g)?;
-        let mut v = analysis::pitch(&res, &m.rev(), c);
+        let mut v = analysis::pitch(&res, &m.rev(), c, &self.joined(a, lot, g)?);
         v["final"] = json!(m.fin);
         Ok(Reply::json(&v))
     }

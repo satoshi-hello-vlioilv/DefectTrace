@@ -46,6 +46,10 @@ pub struct CardData<'a> {
     pub value: Option<String>,
     /// 所見の札（値の枠の見出しの右。欠陥の写った画像には重ねない）
     pub note: Option<AnyElement>,
+    /// 重複検出の札（同じ所の左）と、続きの画像を重ねてたたんでいるか・続きの画像の仲間か
+    pub once: Option<AnyElement>,
+    pub stacked: bool,
+    pub mate: bool,
 }
 
 /// カードの選び（版 4.14 の .th.sel: カードの外の 3px の縁〈枠の幅を取らない〉）。
@@ -113,11 +117,16 @@ pub fn card(d: CardData, group: SharedString, on_pairs: Option<AnyElement>, cx: 
     let picture = div().flex().justify_center().child(
         div()
             .size(px(d.ts))
+            .flex()
             .flex_none()
+            .overflow_hidden()
             .bg(rgb(col::IMG_BG))
             .children(d.thumb.map(|t| gpui::img(t).size_full().object_fit(ObjectFit::Contain))),
     );
-    let note = d.note;
+    let note = match (d.once, d.note) {
+        (None, n) => n,
+        (o, n) => Some(div().flex().gap(u(4.)).children(o).children(n).into_any_element()),
+    };
     let meta = match d.det {
         Some(m) => {
             let kc = m["kcolor"].as_str().and_then(css_color).unwrap_or(rgb(pal::TXT).into());
@@ -185,12 +194,31 @@ pub fn card(d: CardData, group: SharedString, on_pairs: Option<AnyElement>, cx: 
         .rounded(u(3.))
         .bg(rgb(pal::CARD))
         .cursor_pointer()
+        // 続きの画像をたたんでいるカードは、紙を重ねた形に（右下へずらした 2 枚）
+        .children(d.stacked.then(|| sheet(8.)))
+        .children(d.stacked.then(|| sheet(5.)))
+        .children(d.stacked.then(|| div().absolute().inset_0().rounded(u(3.)).bg(rgb(pal::CARD))))
+        .when(d.mate, |d| d.bg(rgb(pal::ACCBG)))
         .child(fieldset(side, head, None, picture))
         .child(meta)
         .child(div().flex_1())
         .child(foot)
         .children(d.tag.map(|t| div().absolute().top(u(4.)).right(u(8.)).child(t)))
         .child(ring(d.selected, group))
+}
+
+/// 重ねた紙 1 枚（by px だけ右下へずらす）。
+fn sheet(by: f32) -> Div {
+    div()
+        .absolute()
+        .top(px(by))
+        .left(px(by))
+        .right(px(-by))
+        .bottom(px(-by))
+        .rounded(u(3.))
+        .border_1()
+        .border_color(rgb(pal::SUB))
+        .bg(rgb(pal::LINE))
 }
 
 /// カードの外の縁（outline: 3px・カードから 1px 離す。指を乗せると淡い青）。group はカードの group の名前。

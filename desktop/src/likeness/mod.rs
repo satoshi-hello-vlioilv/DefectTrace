@@ -5,12 +5,12 @@
 //! 合否や原因を決める物ではなく、見比べる順を決める手がかり。
 //!
 //! 画像 1 枚から「見た目の控え」（Look）を作り、控えどうしを比べる（画像を何度も読まない）:
-//! - 形: 欠陥の濃淡を、重心と広がりをそろえた 24×24 の升目に写して重ねる × 細長さの近さ（大きさと濃さの違いは形に入れない）
+//! - 形: 重なり・細長さ・傾き・尾の偏りなど（form.rs）。一致率の主役
 //! - 大きさ: 幅と長さの広がり（標準偏差）の積の比の平方根。画素の数を、同じ面の中央値の物差し（mm/px）で mm に直す
 //! - 濃さ: 周りとの明るさの差の比。明と暗が逆なら 0
 //!
-//! 一致率は、この 3 つの重みつきの平均（形 4・大きさ 4・濃さ 2。転写は巻くたびに薄くなるので、濃さは軽く見る）。
-//! 掛け合わせるより見分けがよく、見た人が内訳から確かめられる（examples/matchbench.rs で比べた）。
+//! 一致率は、この 3 つの重みつきの平均（形 6・大きさ 2.5・濃さ 1.5。形を主役にする。転写は巻くたびに薄くなるので、濃さは軽く見る）。
+//! 見た人が内訳から確かめられる。比べ方と重みは examples/matchbench.rs で測って決めた。
 //!
 //! 主な欠陥は 0.5〜1.2 mm² と小さく、縁がぼけているので（bench.rs の頭）、次の 3 つで端の 1 画素・濃さの違いに強くしてある:
 //! 欠陥の範囲を「その欠陥の濃さの何割か」で切る・大きさを端から端でなく広がりで見る・升目を隣とならす。
@@ -19,28 +19,30 @@
 //! （向きを 1 つに決めて比べても、見分けはほとんど変わらない）。同じ面のピッチでは向きを変えない。
 
 pub mod bench;
+pub mod burst;
+mod form;
+mod scene;
 mod serve;
 #[cfg(test)]
 mod tests;
 mod view;
 
+pub use form::Shot;
+use form::{form, FINE, SPAN};
+pub use scene::{scene, Lap, Scene};
 pub(crate) use serve::picture;
-pub use serve::{api, Looks};
+pub use serve::{api, bursts, Joined, Looks};
 
 use crate::thumb::Raster;
 
-/// 形を写す升目の数（1 辺）。
-pub const N: usize = 24;
-/// 升目が覆う広がり（標準偏差の何倍まで。一様な円は 2 倍で縁）。
-const SPAN: f64 = 2.4;
 /// 「地からはっきり分かれた」とみなす濃さ（地のばらつきの何倍か）。
 const CLEAR: f64 = 4.0;
 
 /// 欠陥 1 つの見た目の控え。
 #[derive(Debug, Clone, PartialEq)]
 pub struct Look {
-    /// 濃淡（欠陥の中の濃さの平均を 128 とした、N×N）
-    map: Box<[u8]>,
+    /// 濃淡（横と縦をそれぞれ広がりでそろえた FINE×FINE。欠陥の中の濃さの平均が 128）
+    fine: Box<[u8]>,
     /// 画像の上の幅・長さ（px）
     pub w: f64,
     pub h: f64,
@@ -105,6 +107,17 @@ struct Part {
 
 /// 画像から見た目の控えを作る。欠陥が周りと見分けられなければ None。
 pub fn look(r: &Raster) -> Option<Look> {
+    found(r).map(|p| p.look)
+}
+
+/// 画像から拾った欠陥: 主な物の控え・画像に写っている同じ明暗の欠陥ぜんぶの画素ごとの濃さ（外は 0）・濃さが地のばらつきの何倍か。
+struct Found {
+    look: Look,
+    all: Vec<f64>,
+    clear: f64,
+}
+
+fn found(r: &Raster) -> Option<Found> {
     if r.w < 8 || r.h < 8 || r.px.len() < r.w * r.h * r.ch {
         return None;
     }
@@ -112,12 +125,10 @@ pub fn look(r: &Raster) -> Option<Look> {
     // ざらつきをならしてから拾う。細かくならして地からはっきり分かれなければ（薄いしみは切れ切れに拾われる）、広くならして拾い直す
     let g = gray(r);
     let fine = pick(&smooth(&g, r.w, r.h, 1), r.w, r.h, 1);
-    if let Some((l, clear)) = &fine {
-        if *clear >= CLEAR {
-            return Some(l.clone());
-        }
+    if fine.as_ref().is_some_and(|f| f.clear >= CLEAR) {
+        return fine;
     }
-    pick(&smooth(&g, r.w, r.h, WIDE), r.w, r.h, WIDE).map(|x| x.0).or(fine.map(|x| x.0))
+    pick(&smooth(&g, r.w, r.h, WIDE), r.w, r.h, WIDE).or(fine)
 }
 
 /// 地 bg から thr より離れた画素のまとまり（上下左右につながる、同じ明暗の物）。→ まとまりと、画素ごとの番号（0: 地）
@@ -212,8 +223,8 @@ fn ground(g: &[f64], w: usize, h: usize, lag: usize) -> (f64, f64) {
     (one.at(0.5), wide(&one).max(1.0))
 }
 
-/// ならした濃淡 g（縦横 2k+1 画素の平均）から欠陥を拾う。→ 控えと、濃さが地のばらつきの何倍か
-fn pick(g: &[f64], w: usize, h: usize, k: usize) -> Option<(Look, f64)> {
+/// ならした濃淡 g（縦横 2k+1 画素の平均）から欠陥を拾う。
+fn pick(g: &[f64], w: usize, h: usize, k: usize) -> Option<Found> {
     let (bg, sigma) = ground(g, w, h, 2 * k + 2);
     // 1 度目: 地からはっきり離れた所を拾い、いちばん目立つまとまり（濃さの合計が大きい物）を決める
     let min = ((w * h) as f64 * 0.0005).max(4.0) as usize;
@@ -238,12 +249,12 @@ fn pick(g: &[f64], w: usize, h: usize, k: usize) -> Option<(Look, f64)> {
     let used: Vec<bool> = std::iter::once(false)
         .chain(parts.iter().map(|p| p.id == main.id || (inside(p) && p.mass >= main.mass * 0.12 && near(p))))
         .collect();
-    let c = |i: usize| if used[label[i] as usize] { (g[i] - bg).abs() } else { 0.0 };
+    let depth: Vec<f64> = (0..w * h).map(|i| if used[label[i] as usize] { (g[i] - bg).abs() } else { 0.0 }).collect();
     let (mut m, mut sx, mut sy, mut sxx, mut syy, mut area) = (0f64, 0f64, 0f64, 0f64, 0f64, 0usize);
     let (mut x0, mut y0, mut x1, mut y1) = (w, h, 0, 0);
     for y in 0..h {
         for x in 0..w {
-            let v = c(y * w + x);
+            let v = depth[y * w + x];
             if v > 0.0 {
                 let (fx, fy) = (x as f64, y as f64);
                 m += v;
@@ -267,56 +278,35 @@ fn pick(g: &[f64], w: usize, h: usize, k: usize) -> Option<(Look, f64)> {
             if x < 0.0 || y < 0.0 || x >= w as f64 || y >= h as f64 {
                 0.0
             } else {
-                c(y as usize * w + x as usize)
+                depth[y as usize * w + x as usize]
             }
         };
         let (ax, ay) = (x - fx, y - fy);
         (p(fx, fy) * (1.0 - ax) + p(fx + 1.0, fy) * ax) * (1.0 - ay) + (p(fx, fy + 1.0) * (1.0 - ax) + p(fx + 1.0, fy + 1.0) * ax) * ay
     };
-    // 升目 1 つを 3×3 の点の平均で埋める（升目が画素より大きいときに、細い所を飛ばさない）
-    let step = |k: usize, d: f64, c: f64| c + ((k as f64 + 0.5) / (N * 3) as f64 * 2.0 - 1.0) * SPAN * d;
-    let map: Vec<f64> = (0..N * N)
+    // 升目 1 つを 2×2 の点の平均で埋める（升目が画素より大きいときに、細い所を飛ばさない）
+    let step = |k: usize, d: f64, c: f64| c + ((k as f64 + 0.5) / (FINE * 2) as f64 * 2.0 - 1.0) * SPAN * d;
+    let fine = (0..FINE * FINE)
         .map(|k| {
-            let (gx, gy) = (k % N * 3, k / N * 3);
-            let s: f64 = (0..9).map(|q| at(step(gx + q % 3, dx, cx), step(gy + q / 3, dy, cy))).sum();
-            (s / 9.0 / mean * 128.0).min(255.0)
+            let (gx, gy) = (k % FINE * 2, k / FINE * 2);
+            let s: f64 = (0..4).map(|q| at(step(gx + q % 2, dx, cx), step(gy + q / 2, dy, cy))).sum();
+            (s / 4.0 / mean * 128.0).round().min(255.0) as u8
         })
         .collect();
-    // 隣の升目とならす（小さな欠陥・細い線は、1 画素のずれや傾きの違いだけで重ならなくなる）
-    let map = smooth(&map, N, N, 1).into_iter().map(|v| v.round() as u8).collect();
-    Some((
-        Look {
-            map,
-            w: (x1 - x0 + 1) as f64,
-            h: (y1 - y0 + 1) as f64,
-            dev: (dx, dy),
-            cut,
-            dark: main.sign * mean,
-            at: (cx, cy),
-            ground: bg,
-            blur: k,
-        },
-        mean / sigma,
-    ))
-}
-
-/// 重なりの割合（同じ升目の小さい方の合計 ÷ 大きい方の合計）。
-fn overlap(a: &Look, b: &Look, f: Flip) -> f64 {
-    let (mut lo, mut hi) = (0u32, 0u32);
-    for y in 0..N {
-        let yb = if f & 2 != 0 { N - 1 - y } else { y };
-        let (ra, rb) = (&a.map[y * N..(y + 1) * N], &b.map[yb * N..(yb + 1) * N]);
-        let mut add = |p: u8, q: u8| {
-            lo += p.min(q) as u32;
-            hi += p.max(q) as u32;
-        };
-        if f & 1 != 0 {
-            ra.iter().zip(rb.iter().rev()).for_each(|(p, q)| add(*p, *q));
-        } else {
-            ra.iter().zip(rb).for_each(|(p, q)| add(*p, *q));
-        }
-    }
-    lo as f64 / hi.max(1) as f64
+    let look = Look {
+        fine,
+        w: (x1 - x0 + 1) as f64,
+        h: (y1 - y0 + 1) as f64,
+        dev: (dx, dy),
+        cut,
+        dark: main.sign * mean,
+        at: (cx, cy),
+        ground: bg,
+        blur: k,
+    };
+    let shown: Vec<bool> = std::iter::once(false).chain(parts.iter().map(inside)).collect();
+    let all = (0..w * h).map(|i| if shown[label[i] as usize] { (g[i] - bg).abs() } else { 0.0 }).collect();
+    Some(Found { look, all, clear: mean / sigma })
 }
 
 /// 小さい方 ÷ 大きい方（どちらかが 0 以下なら 0）。
@@ -326,11 +316,6 @@ fn ratio(a: f64, b: f64) -> f64 {
     } else {
         0.0
     }
-}
-
-/// 重なりの割合を 0〜1 に直す（別物どうしでも重心をそろえれば半分ほどは重なるので、そこを 0 に近くする）。
-fn shape_of(o: f64) -> f64 {
-    ((o - 0.35) / 0.55).clamp(0.0, 1.0)
 }
 
 /// 1 画素の大きさ（mm。幅・長さ）。欠陥データの大きさを画像の上の大きさで割った値の、同じ面の中央値。
@@ -351,6 +336,15 @@ impl Ruler {
             }
         };
         Ruler((mid(&mut x), mid(&mut y)))
+    }
+
+    /// 1 画素の大きさの中央値（幅・長さ mm。測れる欠陥が足りなければ (0, 0)）
+    pub fn mid(&self) -> (f64, f64) {
+        if self.0 .0 > 0.0 && self.0 .1 > 0.0 {
+            self.0
+        } else {
+            (0.0, 0.0)
+        }
     }
 
     /// この欠陥の画像の 1 画素の大きさ。中央値から、画素の拾い方では言えないほど離れているときは、その欠陥の値を使う
@@ -374,20 +368,15 @@ impl Ruler {
     }
 }
 
-/// 比べる欠陥 1 つ: 見た目の控えと、1 画素の大きさ（幅・長さ mm。分からなければ 0）。
-pub type Shot<'a> = (&'a Look, (f64, f64));
-
 /// 見た目の近さ。turned: 左右・上下が逆に写っているかもしれない（転写の表と裏）。
-pub fn compare(a: Shot, b: Shot, turned: bool) -> Match {
-    let flips: &[Flip] = if turned { &[0, 1, 2, 3] } else { &[0] };
-    let (o, flip) = flips.iter().map(|&f| (overlap(a.0, b.0, f), f)).fold((-1.0, 0), |m, x| if x.0 > m.0 { x } else { m });
-    let (pa, pb) = if a.1 .0 > 0.0 && b.1 .0 > 0.0 { (a.1, b.1) } else { ((1.0, 1.0), (1.0, 1.0)) };
-    // 升目は縦と横を別々に伸び縮みさせてあるので、細長さ（縦横の比）の違いを掛ける（点と線を「形が同じ」と言わない）
-    let ((aw, ah), (bw, bh)) = ((a.0.dev.0 * pa.0, a.0.dev.1 * pa.1), (b.0.dev.0 * pb.0, b.0.dev.1 * pb.1));
-    let shape = shape_of(o) * ratio(aw * bh, ah * bw);
+pub fn compare(a: &Shot, b: &Shot, turned: bool) -> Match {
+    let mm = a.per.0 > 0.0 && b.per.0 > 0.0;
+    let ((aw, ah), (bw, bh)) = (a.spread(mm), b.spread(mm));
+    let (shape, flip) = form(a, b, ratio(aw * bh, ah * bw), if turned { &[0, 1, 2, 3] } else { &[0] });
     let size = ratio(aw * ah, bw * bh).sqrt();
-    let dark = if a.0.dark * b.0.dark > 0.0 { ratio(a.0.dark.abs(), b.0.dark.abs()) } else { 0.0 };
-    Match { total: 0.4 * shape + 0.4 * size + 0.2 * dark, shape, size, dark, flip }
+    let (da, db) = (a.look.dark, b.look.dark);
+    let dark = if da * db > 0.0 { ratio(da.abs(), db.abs()) } else { 0.0 };
+    Match { total: 0.6 * shape + 0.25 * size + 0.15 * dark, shape, size, dark, flip }
 }
 
 /// 列の中で見比べる相手の数の上限（長い列でも、かかる時間が個数の 2 乗にならないように）。
@@ -395,7 +384,7 @@ const PEERS: usize = 24;
 
 /// 同じ面に並ぶ欠陥の列: 1 つずつ、仲間との一致率の中央値（1 つだけ別の欠陥が混じると、その 1 つが低く出る）。
 /// 画像の無い・見分けられない欠陥は None。比べられる物が 2 つ未満なら全部 None
-pub fn chain(items: &[Option<Shot>]) -> Vec<Option<f64>> {
+pub fn chain(items: &[Option<&Shot>]) -> Vec<Option<f64>> {
     let at: Vec<usize> = (0..items.len()).filter(|&i| items[i].is_some()).collect();
     let step = at.len().div_ceil(PEERS).max(1);
     let peers: Vec<usize> = at.iter().copied().step_by(step).collect();
